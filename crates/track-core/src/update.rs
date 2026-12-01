@@ -159,3 +159,62 @@ pub fn current_app_bundle() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     exe.ancestors().find(|p| p.extension().and_then(|e| e.to_str()) == Some("app")).map(Path::to_path_buf)
 }
+
+// Windows: updating through the installer the release carries (packaging/windows/track.iss).
+
+/// The release's Windows installer (attached by .github/workflows/windows-release.yml).
+pub fn installer_url(version: &str) -> String {
+    format!("https://github.com/nemooon/track/releases/download/v{version}/Track-{version}-setup.exe")
+}
+
+/// Where the downloaded installer for `version` is kept until it runs.
+pub fn installer_download_path(version: &str) -> PathBuf {
+    std::env::temp_dir().join(format!("Track-{version}-setup.exe"))
+}
+
+/// Whether the installer put `exe` in place (its uninstaller sits beside it). A copy from the
+/// zip is not, so it keeps the download page (an installer would add a second copy elsewhere).
+pub fn installed_by_installer(exe: &Path) -> bool {
+    exe.parent().is_some_and(|dir| dir.join("unins000.exe").is_file())
+}
+
+/// Downloads the installer for `version` to [`installer_download_path`] and checks it looks like
+/// a Windows program (the release is reached over HTTPS from GitHub).
+pub fn download_installer(version: &str) -> Result<PathBuf, String> {
+    let path = installer_download_path(version);
+    let partial = path.with_extension("exe.part");
+    let _ = std::fs::remove_file(&partial);
+    let output = crate::fsx::no_console(&mut Command::new(CURL))
+        .args(["-fsSL", "--max-time", "600", "-o"])
+        .arg(&partial)
+        .arg(installer_url(version))
+        .output()
+        .map_err(|e| format!("インストーラーをダウンロードできませんでした: {e}"))?;
+    if !output.status.success() {
+        let _ = std::fs::remove_file(&partial);
+        return Err(format!("バージョン{version}のインストーラーをダウンロードできませんでした。リリースの公開直後は、Windows版の用意に少し時間がかかります。\n\n{}", command_error(&output)));
+    }
+    check_installer(&partial)?;
+    std::fs::rename(&partial, &path).map_err(|e| format!("インストーラーを保存できませんでした: {e}"))?;
+    Ok(path)
+}
+
+/// A Windows program of a believable size (not an error page saved by mistake).
+pub fn check_installer(path: &Path) -> Result<(), String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("インストーラーを読めませんでした: {e}"))?;
+    if bytes.len() < 1_000_000 || !bytes.starts_with(b"MZ") {
+        let _ = std::fs::remove_file(path);
+        return Err("ダウンロードしたファイルがインストーラーではありませんでした。".into());
+    }
+    Ok(())
+}
+
+/// The installer's arguments for an update: a progress window only (no questions; a running
+/// Track is closed), and Track opened again at the end (`/relaunch=1`, see track.iss).
+pub const INSTALLER_UPDATE_ARGS: [&str; 4] = ["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/relaunch=1"];
+
+/// Starts the downloaded installer and returns without waiting: Track quits right after, so the
+/// installer can replace it.
+pub fn start_installer(path: &Path) -> Result<(), String> {
+    Command::new(path).args(INSTALLER_UPDATE_ARGS).spawn().map(drop).map_err(|e| format!("インストーラーを起動できませんでした: {e}"))
+}

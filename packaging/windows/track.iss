@@ -61,6 +61,8 @@ Root: HKCU; Subkey: "Environment"; ValueType: expandsz; ValueName: "Path"; Value
 
 [Run]
 Filename: "{app}\Track.exe"; Description: "Track を起動する"; Flags: nowait postinstall skipifsilent
+; An update started from Track's 「アップデート」 (/SILENT /relaunch=1) opens Track again.
+Filename: "{app}\Track.exe"; Flags: nowait; Check: RelaunchAfterUpdate
 
 [UninstallDelete]
 ; The install folder itself, once the uninstaller has emptied it.
@@ -114,6 +116,11 @@ begin
       MsgBox('Track を終了できませんでした。Track を閉じてから、もう一度試してください。', mbError, MB_OK);
     Result := False;
   end;
+end;
+
+function RelaunchAfterUpdate(): Boolean;
+begin
+  Result := WizardSilent() and (ExpandConstant('{param:relaunch|0}') = '1');
 end;
 
 { Installing over a running Track. }

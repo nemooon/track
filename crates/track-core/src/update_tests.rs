@@ -117,3 +117,36 @@ fn not_installed_by_homebrew_without_its_caskroom() {
     fs::create_dir_all(missing.join("other/1.0/Other.app")).unwrap();
     assert!(!installed_by_homebrew(&[missing.as_path()], &app), "Homebrew without Track");
 }
+
+#[test]
+fn the_windows_installer_comes_from_the_release() {
+    assert_eq!(crate::update::installer_url("0.9.0"), "https://github.com/nemooon/track/releases/download/v0.9.0/Track-0.9.0-setup.exe");
+    assert!(crate::update::installer_download_path("0.9.0").ends_with("Track-0.9.0-setup.exe"));
+    assert!(crate::update::INSTALLER_UPDATE_ARGS.contains(&"/relaunch=1"));
+}
+
+/// Only a Track the installer put in place (its uninstaller beside it) updates itself.
+#[test]
+fn installed_by_installer_looks_for_the_uninstaller() {
+    let d = tempfile::tempdir().unwrap();
+    let exe = d.path().join("Track.exe");
+    fs::write(&exe, b"MZ").unwrap();
+    assert!(!crate::update::installed_by_installer(&exe), "from the zip");
+    fs::write(d.path().join("unins000.exe"), b"MZ").unwrap();
+    assert!(crate::update::installed_by_installer(&exe));
+}
+
+/// An error page saved instead of the installer is refused (and removed).
+#[test]
+fn a_downloaded_installer_must_be_a_windows_program() {
+    let d = tempfile::tempdir().unwrap();
+    let page = d.path().join("page.exe");
+    fs::write(&page, b"<html>Not Found</html>").unwrap();
+    assert!(crate::update::check_installer(&page).is_err());
+    assert!(!page.exists());
+    let exe = d.path().join("ok.exe");
+    let mut bytes = b"MZ".to_vec();
+    bytes.resize(1_200_000, 0);
+    fs::write(&exe, bytes).unwrap();
+    assert!(crate::update::check_installer(&exe).is_ok());
+}

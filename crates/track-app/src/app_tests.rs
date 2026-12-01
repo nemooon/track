@@ -557,8 +557,8 @@ fn open_update(cx: &mut gpui::VisualTestContext, latest: Result<&'static str, &'
     open_update_from(cx, latest, install, true)
 }
 
-/// The same, for a Track installed by Homebrew (`homebrew`) or from the zip or DMG.
-fn open_update_from(cx: &mut gpui::VisualTestContext, latest: Result<&'static str, &'static str>, install: Result<(), &'static str>, homebrew: bool) -> (gpui::VisualTestContext, std::rc::Rc<std::cell::Cell<u32>>) {
+/// The same, for a Track that updates itself (`self_update`: Homebrew, the installer) or not (the zip or DMG).
+fn open_update_from(cx: &mut gpui::VisualTestContext, latest: Result<&'static str, &'static str>, install: Result<(), &'static str>, self_update: bool) -> (gpui::VisualTestContext, std::rc::Rc<std::cell::Cell<u32>>) {
     use crate::ui::update::{UpdateSource, set_source};
     use track_core::update::Release;
     let installs = std::rc::Rc::new(std::cell::Cell::new(0));
@@ -567,7 +567,8 @@ fn open_update_from(cx: &mut gpui::VisualTestContext, latest: Result<&'static st
             UpdateSource {
                 fetch: std::sync::Arc::new(move || latest.map(|v| Release { version: v.into(), notes: "## 変更\n- 速くなった".into(), url: "https://example.invalid".into() }).map_err(str::to_string)),
                 install: std::sync::Arc::new(move |_| install.map_err(str::to_string)),
-                homebrew,
+                finish: std::sync::Arc::new(|_| Ok(crate::ui::update::AfterUpdate::Restart)),
+                self_update,
             },
             cx,
         )
@@ -853,4 +854,37 @@ fn windows_app_menu_has_the_menu_bar_items(cx: &mut TestAppContext) {
     for id in ["app-menu-settings", "app-menu-report", "app-menu-quit"] {
         assert!(cx.debug_bounds(id).is_some(), "{id}");
     }
+}
+
+/// 「再起動」 that can't go ahead (Windows: the installer won't start) says why and offers the
+/// update again, instead of closing Track.
+#[gpui::test]
+fn a_failed_restart_is_explained(cx: &mut TestAppContext) {
+    use crate::ui::update::{UpdateSource, set_source};
+    use track_core::update::Release;
+    let (_app, cx) = open_app(cx);
+    cx.update(|_, cx| {
+        set_source(
+            UpdateSource {
+                fetch: std::sync::Arc::new(|| Ok(Release { version: "9.0.0".into(), notes: String::new(), url: "https://example.invalid".into() })),
+                install: std::sync::Arc::new(|_| Ok(())),
+                finish: std::sync::Arc::new(|_| Err("インストーラーを起動できませんでした".into())),
+                self_update: true,
+            },
+            cx,
+        )
+    });
+    click_sel(cx, "app-menu");
+    click_sel(cx, "app-menu-update");
+    let (handle, _) = cx.update(|_, cx| crate::ui::update::update_window(cx)).expect("update window");
+    let mut ucx = gpui::VisualTestContext::from_window(handle, cx);
+    ucx.run_until_parked();
+    let b = ucx.debug_bounds("update-install").expect("アップデート");
+    ucx.simulate_click(b.center(), gpui::Modifiers::none());
+    ucx.run_until_parked();
+    let b = ucx.debug_bounds("update-restart").expect("再起動");
+    ucx.simulate_click(b.center(), gpui::Modifiers::none());
+    ucx.run_until_parked();
+    assert!(ucx.debug_bounds("update-error").is_some(), "the reason");
+    assert!(ucx.debug_bounds("update-install").is_some(), "もう一度アップデート");
 }
