@@ -60,7 +60,7 @@ fn refuses_to_run_outside_the_copy_db(cx: &mut TestAppContext) {
     settle(cx);
     let (loaded, err) = app.read_with(cx, |a, cx| (a.state.read(cx).data.is_some(), a.state.read(cx).error.clone()));
     assert!(!loaded);
-    assert!(err.unwrap_or_default().contains(".track-gpui"));
+    assert!(err.unwrap_or_default().contains(&track_core::guard::dev_data_dir().display().to_string()));
     assert!(!dir.path().join("track.db").exists(), "the guard must stop before creating a DB");
 }
 

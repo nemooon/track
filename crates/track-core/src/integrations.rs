@@ -3,7 +3,6 @@
 //! installs them as `track-dev` so the real `track` skill and command are never touched.
 use crate::error::{CoreError, Result};
 use std::io::{ErrorKind, Write};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 const SKILL: &str = include_str!("../../../integrations/codex/track/SKILL.md");
@@ -136,7 +135,7 @@ fn write_atomic(destination: &Path, text: &str) -> Result<()> {
     let name = destination.file_name().and_then(|n| n.to_str()).ok_or_else(|| fail("ファイル名が不正です".into()))?;
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
     let tmp = parent.join(format!(".{name}.{}-{stamp}.tmp", std::process::id()));
-    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o644).open(&tmp)?;
+    let mut f = crate::fsx::with_mode(std::fs::OpenOptions::new().write(true).create_new(true), 0o644).open(&tmp)?;
     f.write_all(text.as_bytes())?;
     f.sync_all()?;
     drop(f);

@@ -38,7 +38,7 @@ impl Default for PersistState {
 
 impl PersistState {
     pub fn default_path() -> PathBuf {
-        dirs::home_dir().unwrap_or_default().join(".track-gpui").join("gpui-prototype.json")
+        track_core::guard::dev_data_dir().join("gpui-prototype.json")
     }
 
     /// Missing or unreadable files yield the defaults.

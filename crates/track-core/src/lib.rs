@@ -7,6 +7,7 @@ pub mod dates;
 pub mod edit;
 pub mod db;
 pub mod error;
+pub mod fsx;
 pub mod guard;
 pub mod holidays;
 pub mod integrations;

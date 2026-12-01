@@ -360,7 +360,7 @@ mod tests {
                     walk(&path, out);
                 } else if path.extension().is_some_and(|x| x == "rs") {
                     let name = path.to_string_lossy().to_string();
-                    if name.ends_with("ui/theme.rs") || name.ends_with("_tests.rs") {
+                    if path.ends_with("ui/theme.rs") || name.ends_with("_tests.rs") {
                         continue;
                     }
                     for (i, line) in std::fs::read_to_string(&path).unwrap().lines().enumerate() {
@@ -385,7 +385,7 @@ mod tests {
                     walk(&path, needle, out);
                 } else if path.extension().is_some_and(|x| x == "rs") {
                     let name = path.to_string_lossy().to_string();
-                    if name.ends_with("ui/theme.rs") || name.ends_with("_tests.rs") {
+                    if path.ends_with("ui/theme.rs") || name.ends_with("_tests.rs") {
                         continue;
                     }
                     for (i, line) in std::fs::read_to_string(&path).unwrap().lines().enumerate() {

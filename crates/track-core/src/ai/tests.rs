@@ -17,12 +17,14 @@ fn prompt_matches_server_text() {
 #[test]
 fn custom_command_reads_stdout() {
     let mut progress = Vec::new();
-    let p = custom::CustomCommand { executable: "/bin/cat".into(), args: vec![], timeout: Duration::from_secs(10) };
+    let (exe, args) = echo_stdin();
+    let p = custom::CustomCommand { executable: exe.into(), args, timeout: Duration::from_secs(10) };
     let out = p.generate(AiMode::NoteTitle, "メモ", &mut |pr| progress.push(pr)).unwrap();
     assert_eq!(out, build_prompt(AiMode::NoteTitle, "メモ").trim());
     assert_eq!(progress[0].message, "カスタムコマンドを実行しています…");
 }
 
+#[cfg(unix)]
 #[test]
 fn custom_command_timeout() {
     let p = custom::CustomCommand { executable: "/bin/sleep".into(), args: vec!["5".into()], timeout: Duration::from_millis(300) };
@@ -32,12 +34,14 @@ fn custom_command_timeout() {
     assert!(err.to_string().contains("以内に完了しませんでした"), "{err}");
 }
 
+#[cfg(unix)]
 #[test]
 fn custom_command_reports_stderr_on_failure() {
     let p = custom::CustomCommand { executable: "/bin/sh".into(), args: vec!["-c".into(), "echo bad >&2; exit 3".into()], timeout: Duration::from_secs(10) };
     assert_eq!(p.generate(AiMode::NoteTitle, "x", &mut |_| {}).unwrap_err().to_string(), "bad");
 }
 
+#[cfg(unix)]
 #[test]
 fn custom_command_empty_output_is_error() {
     let p = custom::CustomCommand { executable: "/usr/bin/true".into(), args: vec![], timeout: Duration::from_secs(10) };
@@ -100,6 +104,7 @@ fn provider_from_config_picks_kind() {
     assert_eq!(provider_from_config(&missing).generate(AiMode::NoteTitle, "x", &mut |_| {}).unwrap_err().to_string(), "設定したコマンドが見つからないか、実行できません。");
 }
 
+#[cfg(unix)]
 #[test]
 fn codex_runs_executable_and_reads_final_message() {
     use std::os::unix::fs::PermissionsExt;
@@ -121,6 +126,7 @@ fn codex_runs_executable_and_reads_final_message() {
     assert_eq!(err.to_string(), "Codexへログインしていません。ターミナルで「codex login」を実行してください。");
 }
 
+#[cfg(unix)]
 fn fake_exe(dir: &std::path::Path, name: &str, body: &str) -> std::path::PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let p = dir.join(name);
@@ -135,9 +141,9 @@ fn status_texts_match_server() {
     let custom = |exe: &str| AppConfig { ai_provider: "custom-command".into(), ai_command_executable: exe.into(), ..Default::default() };
     let s = provider_from_config(&custom("")).status();
     assert_eq!((s.provider, s.label.as_str(), s.available, s.detail.as_str()), ("custom-command", "カスタムコマンド", false, "実行可能なコマンドを指定してください。"));
-    let s = provider_from_config(&custom("/bin/cat")).status();
+    let s = provider_from_config(&custom(echo_stdin().0)).status();
     assert!(s.available);
-    assert_eq!(s.detail, "標準入力でプロンプトを渡します（/bin/cat）。");
+    assert_eq!(s.detail, format!("標準入力でプロンプトを渡します（{}）。", echo_stdin().0));
     let s = codex::Codex::new(None, None).status();
     assert_eq!((s.label.as_str(), s.available), ("Codex", false));
     assert_eq!(s.detail, "codex実行ファイルが見つかりません。Codexへログイン後、実行ファイルを指定してください。");
@@ -146,11 +152,17 @@ fn status_texts_match_server() {
     let s = codex::Codex::new(Some("/x/codex".into()), Some("gpt-6".into())).status();
     assert!(s.detail.contains("モデル: gpt-6、"));
     let s = apple::AppleIntelligence::with_helper(None).status();
-    assert_eq!((s.label.as_str(), s.available, s.detail.as_str()), ("Apple Intelligence", false, "Apple Intelligenceヘルパーが見つかりません。"));
+    let missing = if cfg!(target_os = "macos") { "Apple Intelligenceヘルパーが見つかりません。" } else { "macOSでのみ利用できます。" };
+    assert_eq!((s.label.as_str(), s.available, s.detail.as_str()), ("Apple Intelligence", false, missing));
     let s = apple::AppleIntelligence::with_helper(Some("/Applications/Track.app/Contents/Resources/TrackAIHelper.app".into())).status();
-    assert_eq!((s.available, s.detail.as_str()), (true, "端末内モデルを使用します。"));
+    if cfg!(target_os = "macos") {
+        assert_eq!((s.available, s.detail.as_str()), (true, "端末内モデルを使用します。"));
+    } else {
+        assert_eq!((s.available, s.detail.as_str()), (false, "macOSでのみ利用できます。"));
+    }
 }
 
+#[cfg(unix)]
 #[test]
 fn codex_models_from_app_server() {
     let dir = tempfile::tempdir().unwrap();
@@ -177,6 +189,7 @@ sleep 5
     assert_eq!(cat.detail, "Codexから取得したモデル候補です。表示中は5分ごとに自動更新します。");
 }
 
+#[cfg(unix)]
 #[test]
 fn codex_models_fall_back_to_cache() {
     let dir = tempfile::tempdir().unwrap();
@@ -216,4 +229,48 @@ fn the_helper_is_looked_for_beside_the_app_first() {
         "/Users/me/Applications/Track.app/Contents/Resources/TrackAIHelper.app".into(),
     ]), "an installed Track.app last");
     assert_eq!(apple::helper_candidates(None, home).len(), 2);
+}
+
+/// A command that copies stdin to stdout: `cat`, or `findstr "^"` on Windows (which ends the
+/// last line with CRLF; the response is trimmed).
+fn echo_stdin() -> (&'static str, Vec<String>) {
+    if cfg!(windows) { (r"C:\Windows\System32\findstr.exe", vec!["^".into()]) } else { ("/bin/cat", vec![]) }
+}
+
+#[cfg(windows)]
+const CMD: &str = r"C:\Windows\System32\cmd.exe";
+
+#[cfg(windows)]
+#[test]
+fn custom_command_timeout_windows() {
+    let args = vec!["/c".into(), "ping -n 6 127.0.0.1 >nul".into()];
+    let p = custom::CustomCommand { executable: CMD.into(), args, timeout: Duration::from_millis(300) };
+    let started = std::time::Instant::now();
+    let err = p.generate(AiMode::NoteTitle, "x", &mut |_| {}).unwrap_err();
+    assert!(started.elapsed() < Duration::from_secs(3));
+    assert!(err.to_string().contains("以内に完了しませんでした"), "{err}");
+}
+
+#[cfg(windows)]
+#[test]
+fn custom_command_reports_stderr_and_exit_code_on_failure_windows() {
+    let p = custom::CustomCommand { executable: CMD.into(), args: vec!["/c".into(), "echo bad>&2& exit 3".into()], timeout: Duration::from_secs(10) };
+    assert_eq!(p.generate(AiMode::NoteTitle, "x", &mut |_| {}).unwrap_err().to_string(), "bad");
+    let p = custom::CustomCommand { executable: CMD.into(), args: vec!["/c".into(), "exit 3".into()], timeout: Duration::from_secs(10) };
+    assert_eq!(p.generate(AiMode::NoteTitle, "x", &mut |_| {}).unwrap_err().to_string(), "コマンドが終了コード 3で終了しました。");
+}
+
+#[cfg(windows)]
+#[test]
+fn custom_command_empty_output_is_error_windows() {
+    let p = custom::CustomCommand { executable: CMD.into(), args: vec!["/c".into(), "rem".into()], timeout: Duration::from_secs(10) };
+    assert_eq!(p.generate(AiMode::NoteTitle, "x", &mut |_| {}).unwrap_err().to_string(), "AIから応答がありませんでした。");
+}
+
+/// A bare name is found with a `PATHEXT` extension (`cmd` → `cmd.exe`).
+#[cfg(windows)]
+#[test]
+fn bare_names_resolve_with_pathext() {
+    let found = process::resolve_executable("cmd", std::path::Path::new(r"C:\nowhere")).expect("cmd.exe on PATH");
+    assert!(found.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")), "{found:?}");
 }

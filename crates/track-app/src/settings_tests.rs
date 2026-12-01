@@ -479,7 +479,7 @@ fn switch_provider_and_save_config(cx: &mut TestAppContext) {
     let (mut scx, a) = ai_section(cx);
     click(&mut scx, "ai-provider-custom-command");
     let (exe, args) = a.read_with(&scx, |a, _| (a.command_executable.clone(), a.command_args.clone()));
-    set_input(&mut scx, &exe, "/bin/cat");
+    set_input(&mut scx, &exe, crate::testing::SOME_EXE);
     scx.update(|w, cx| args.update(cx, |t, cx| t.set_value("-a\n\n -b ", w, cx)));
     scx.run_until_parked();
     click(&mut scx, "ai-save");
@@ -487,7 +487,7 @@ fn switch_provider_and_save_config(cx: &mut TestAppContext) {
     wait_io(cx);
     let v = config_json(&f);
     assert_eq!(v["aiProvider"], "custom-command");
-    assert_eq!(v["aiCommandExecutable"], "/bin/cat");
+    assert_eq!(v["aiCommandExecutable"], crate::testing::SOME_EXE);
     assert_eq!(v["aiCommandArgs"], serde_json::json!(["-a", "-b"]));
     assert_eq!(v["futureKey"], 1, "unknown keys survive");
     assert_eq!(app.read_with(cx, |a, cx| a.state.read(cx).data.as_ref().map(|d| d.config.ai_provider.clone())), Some("custom-command".into()));
@@ -507,15 +507,16 @@ fn custom_command_requires_executable(cx: &mut TestAppContext) {
 #[gpui::test]
 fn status_reflects_saved_config(cx: &mut TestAppContext) {
     let (_app, cx, f) = open_app_db(cx, |_| {});
-    std::fs::write(f.dir.join(track_core::config::FILE), r#"{"aiProvider":"custom-command","aiCommandExecutable":"/bin/cat"}"#).unwrap();
+    std::fs::write(f.dir.join(track_core::config::FILE), serde_json::json!({"aiProvider": "custom-command", "aiCommandExecutable": crate::testing::SOME_EXE}).to_string()).unwrap();
     let (mut scx, a) = ai_section(cx);
     wait_io(&mut scx);
     let status = a.read_with(&scx, |a, _| a.status.clone()).expect("status loaded");
     assert!(status.available);
-    assert_eq!(status.detail, "標準入力でプロンプトを渡します（/bin/cat）。");
+    assert_eq!(status.detail, format!("標準入力でプロンプトを渡します（{}）。", crate::testing::SOME_EXE));
     assert!(scx.debug_bounds("ai-status").is_some());
 }
 
+#[cfg(unix)]
 #[gpui::test]
 fn codex_model_candidates_fill_the_model(cx: &mut TestAppContext) {
     use std::os::unix::fs::PermissionsExt;

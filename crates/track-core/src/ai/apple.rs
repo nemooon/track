@@ -2,7 +2,6 @@
 use super::process::{DEFAULT_TIMEOUT, TempDir, run_process};
 use super::{AiMode, AiProgress, AiProvider, AiStatus, ai_error, clean_response};
 use crate::CoreError;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 pub struct AppleIntelligence {
@@ -39,7 +38,7 @@ impl AppleIntelligence {
 
 fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
     use std::io::Write;
-    std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(path)?.write_all(text.as_bytes())
+    crate::fsx::with_mode(std::fs::OpenOptions::new().write(true).create(true).truncate(true), 0o600).open(path)?.write_all(text.as_bytes())
 }
 
 impl AiProvider for AppleIntelligence {

@@ -90,6 +90,7 @@ fn restore_replaces_and_reopens() {
     assert_eq!(titles(&db).len(), 2);
 }
 
+#[cfg(unix)]
 #[test]
 fn restore_aborts_when_safety_backup_fails() {
     use std::os::unix::fs::PermissionsExt;

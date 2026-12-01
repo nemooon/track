@@ -1,3 +1,6 @@
+// Release builds on Windows run without a console window behind the app (debug builds keep it for logs).
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod actions;
 mod app;
 mod calendar;

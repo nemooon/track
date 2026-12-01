@@ -33,6 +33,18 @@ TRACK_DATA_DIR="$HOME/.track-gpui" cargo run
 
 `TRACK_DATA_DIR=~/...` と書くと zsh では `env` の引数の `~` が展開されない。必ず `$HOME` を使う。
 
+### Windows
+
+Windows では本物のデータが `%APPDATA%\Track`、開発用のコピーが `%APPDATA%\Track-gpui` になる（`track-core/src/guard.rs`）。
+`scripts/prepare-db.sh` は macOS 向けなので、コピー DB は手で作る。PowerShell で起動する。
+
+```powershell
+cargo build --workspace
+$env:TRACK_DATA_DIR="$env:APPDATA\Track-gpui"; cargo run
+```
+
+ビルドには Visual Studio の C++ ビルドツール（MSVC）が要る。リリースビルドはコンソール窓を出さない（`windows_subsystem = "windows"`）。
+
 アプリは起動時に `~/.track-gpui/runtime.json` へ `cliPath`（アプリと同じフォルダの `track-cli`）を書く。
 CLI はアプリを起動していなくても使えるので、終了時にも消さない。
 別の接続（CLI や AI）が DB に書き込むと、アプリは 1 秒以内に検知して表示を読み直す。

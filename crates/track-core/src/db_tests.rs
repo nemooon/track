@@ -57,9 +57,11 @@ fn refuses_unknown_migrations() {
 
 #[test]
 fn dev_guard_accepts_only_home_copy() {
-    let home = dirs::home_dir().unwrap();
-    assert!(dev_guard(&home.join(".track-gpui")).is_ok());
-    for bad in [std::path::PathBuf::from("~/.track-gpui"), "/tmp/x/.track-gpui".into(), home.join(".track"), home.join(".track-gpui/../.track")] {
+    let copy = crate::guard::dev_data_dir();
+    let real = crate::guard::default_data_dir();
+    let name = copy.file_name().unwrap().to_owned();
+    assert!(dev_guard(&copy).is_ok());
+    for bad in [std::path::PathBuf::from("~/.track-gpui"), "/tmp/x/.track-gpui".into(), real.clone(), copy.join("..").join(real.file_name().unwrap()), std::path::PathBuf::from(name)] {
         let e = dev_guard(&bad).unwrap_err();
         assert_eq!(e.code(), "dev_guard", "{bad:?}");
     }
@@ -74,7 +76,7 @@ fn error_codes() {
 #[test]
 #[ignore]
 fn opens_copy_db_without_migrating() {
-    let dir = dirs::home_dir().unwrap().join(".track-gpui");
+    let dir = crate::guard::dev_data_dir();
     let db = Db::open(&dir).unwrap();
     assert!(db.applied_now.is_empty(), "applied: {:?}", db.applied_now);
     assert!(!db.read_only);

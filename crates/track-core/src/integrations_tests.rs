@@ -1,6 +1,5 @@
 use crate::integrations::*;
 use crate::runtime::write_runtime;
-use std::os::unix::fs::PermissionsExt;
 
 #[test]
 fn runtime_written_atomically_0600() {
@@ -14,7 +13,11 @@ fn runtime_written_atomically_0600() {
     assert_eq!(v["dbPath"], dir.path().join("track.db").to_str().unwrap());
     assert!(v["startedAt"].as_str().unwrap().ends_with('Z'));
     assert!(v.get("apiBase").is_none());
-    assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+    }
     // Rewriting leaves no temporary files behind.
     write_runtime(dir.path(), cli).unwrap();
     let names: Vec<_> = std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
