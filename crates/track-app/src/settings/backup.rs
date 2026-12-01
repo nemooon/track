@@ -202,7 +202,7 @@ impl Render for BackupSettings {
         let error = validation.map(str::to_string).or(self.save_error.clone());
         let can_save = dirty && validation.is_none() && !self.saving;
         let home = dirs::home_dir().unwrap_or_default();
-        // The dev build hides iCloud Drive: the real app's backups live there.
+        // The dev build hides iCloud Drive and OneDrive: the real app's backups live there.
         let suggestions = export_dir_suggestions(&home, crate::ui::integrations_window::DEV_NAMES);
         let default_dir = Config::defaults(&self.state.read(cx).api.data_dir).export_dir;
         let number = |input: &Entity<InputState>, unit: &'static str| div().flex().items_center().gap_2().child(div().w(px(90.)).child(Input::new(input))).child(div().text_sm().text_color(p.text_muted).child(unit));
@@ -261,7 +261,7 @@ impl Render for BackupSettings {
         });
         div()
             .child(
-                form::section(p, "backup-section-settings", "保存の設定", "iCloud Driveなど、普段同期されるフォルダも保存先にできます。", true)
+                form::section(p, "backup-section-settings", "保存の設定", if cfg!(windows) { "OneDriveなど、普段同期されるフォルダも保存先にできます。" } else { "iCloud Driveなど、普段同期されるフォルダも保存先にできます。" }, true)
                     .child(form::field(p, 
                         "backup-field-dir",
                         "保存先フォルダ",

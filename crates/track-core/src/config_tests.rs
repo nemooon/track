@@ -151,6 +151,16 @@ fn interval_and_keep_ranges() {
 }
 
 #[test]
+fn onedrive_is_suggested_when_its_folder_exists() {
+    let d = tempfile::tempdir().unwrap();
+    assert_eq!(crate::config::onedrive_suggestion(Some(d.path().to_path_buf())), vec![("OneDrive".to_string(), d.path().join("Track"))]);
+    assert!(crate::config::onedrive_suggestion(Some(d.path().join("missing"))).is_empty());
+    assert!(crate::config::onedrive_suggestion(None).is_empty());
+}
+
+/// iCloud Drive on macOS (Windows suggests OneDrive instead).
+#[cfg(not(windows))]
+#[test]
 fn suggestions_hidden_in_dev() {
     let home = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(home.path().join("Library/Mobile Documents/com~apple~CloudDocs")).unwrap();

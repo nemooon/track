@@ -96,7 +96,7 @@ fn replace_file(source: &Path, target: &Path) -> Result<()> {
     let staged = target.with_extension("db.restore-tmp");
     let _ = std::fs::remove_file(&staged);
     std::fs::copy(source, &staged)?;
-    let result = (|| -> std::io::Result<()> {
+    let swap = || -> std::io::Result<()> {
         // A stale WAL would not match the new main file.
         for ext in ["-wal", "-shm"] {
             let side = PathBuf::from(format!("{}{ext}", target.display()));
@@ -105,9 +105,34 @@ fn replace_file(source: &Path, target: &Path) -> Result<()> {
             }
         }
         std::fs::rename(&staged, target)
-    })();
+    };
+    // Windows can't delete or replace a file another process has open (macOS can). Wait a moment
+    // for one that is just finishing (a CLI call), then explain. The WAL goes first, so a file
+    // still open stops the swap before anything of the current data is lost.
+    let mut result = swap();
+    for _ in 0..20 {
+        match &result {
+            Err(e) if in_use(e) => {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                result = swap();
+            }
+            _ => break,
+        }
+    }
     let _ = std::fs::remove_file(&staged);
-    Ok(result?)
+    match result {
+        Err(e) if in_use(&e) => Err(CoreError::code_msg(
+            "db_in_use",
+            "ほかのプログラム（track-cli や AI ツールなど）がデータベースを開いているため、復元できませんでした。それらを終えてから、もう一度試してください。",
+        )),
+        r => Ok(r?),
+    }
+}
+
+/// Windows' 「in use by another process」 (ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION) and the
+/// 「access denied」 it gives for a file pending deletion.
+fn in_use(e: &std::io::Error) -> bool {
+    cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32 | 33))
 }
 
 impl Db {

@@ -9,6 +9,8 @@ mod data;
 mod persist;
 mod reports;
 mod settings;
+#[cfg(windows)]
+mod single_instance;
 mod ui;
 #[cfg(test)]
 mod testing;
@@ -25,6 +27,23 @@ use gpui::{App, AppContext};
 use gpui_component::Root;
 
 fn main() {
+    // Windows starts a second copy when asked; bring the running one forward instead. Only for a
+    // folder the guard allows (otherwise the app opens to its error page and writes nothing).
+    #[cfg(windows)]
+    let _instance = {
+        let dir = track_core::guard::data_dir_from_env();
+        if track_core::guard::dev_guard(&dir).is_ok() {
+            match single_instance::acquire(&dir) {
+                single_instance::Instance::AlreadyRunning => {
+                    single_instance::bring_forward_running();
+                    return;
+                }
+                instance => Some(instance),
+            }
+        } else {
+            None
+        }
+    };
     let application = gpui_platform::application().with_assets(crate::ui::icons::AppAssets(gpui_kit_assets::Assets::new("")));
     // Clicking the Dock icon with the main window closed opens it again.
     application.on_reopen(|cx| app::show_main_window(None, cx));

@@ -308,6 +308,16 @@ pub fn export_dir_suggestions(home: &Path, dev: bool) -> Vec<(String, PathBuf)> 
     if dev {
         return vec![];
     }
+    if cfg!(windows) {
+        // OneDrive sets %OneDrive% to its folder when signed in.
+        return onedrive_suggestion(std::env::var_os("OneDrive").map(PathBuf::from));
+    }
     let icloud = home.join("Library/Mobile Documents/com~apple~CloudDocs");
     if icloud.is_dir() { vec![("iCloud Drive".into(), icloud.join("Track"))] } else { vec![] }
+}
+
+/// `<OneDrive>\Track` when the OneDrive folder exists. Backups only: the live database never
+/// goes there (a syncing folder can tear an open SQLite file).
+pub(crate) fn onedrive_suggestion(onedrive: Option<PathBuf>) -> Vec<(String, PathBuf)> {
+    onedrive.filter(|d| d.is_dir()).map(|d| vec![("OneDrive".to_string(), d.join("Track"))]).unwrap_or_default()
 }
