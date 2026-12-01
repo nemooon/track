@@ -1,4 +1,4 @@
-# Builds the Windows alpha into target\package\ (unsigned):
+﻿# Builds the Windows alpha into target\package\ (unsigned):
 #   Track-<version>-windows-x64.zip   Track.exe, track-cli.exe and THIRD_PARTY_LICENSES.html
 #   Track-<version>-setup.exe         the installer (needs Inno Setup 6: winget install JRSoftware.InnoSetup)
 # Like scripts/package.sh, only this build turns the development guard off (track-core/real-data),
