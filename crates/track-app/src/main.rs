@@ -1,3 +1,6 @@
+// Release builds on Windows run without a console window behind the app (debug builds keep it for logs).
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod actions;
 mod app;
 mod calendar;
@@ -6,6 +9,8 @@ mod data;
 mod persist;
 mod reports;
 mod settings;
+#[cfg(windows)]
+mod single_instance;
 mod ui;
 #[cfg(test)]
 mod testing;
@@ -22,6 +27,23 @@ use gpui::{App, AppContext};
 use gpui_component::Root;
 
 fn main() {
+    // Windows starts a second copy when asked; bring the running one forward instead. Only for a
+    // folder the guard allows (otherwise the app opens to its error page and writes nothing).
+    #[cfg(windows)]
+    let _instance = {
+        let dir = track_core::guard::data_dir_from_env();
+        if track_core::guard::dev_guard(&dir).is_ok() {
+            match single_instance::acquire(&dir) {
+                single_instance::Instance::AlreadyRunning => {
+                    single_instance::bring_forward_running();
+                    return;
+                }
+                instance => Some(instance),
+            }
+        } else {
+            None
+        }
+    };
     let application = gpui_platform::application().with_assets(crate::ui::icons::AppAssets(gpui_kit_assets::Assets::new("")));
     // Clicking the Dock icon with the main window closed opens it again.
     application.on_reopen(|cx| app::show_main_window(None, cx));
@@ -38,11 +60,25 @@ fn main() {
         cx.on_action(|_: &actions::ShowAbout, cx| crate::ui::about::open_about(cx));
         cx.on_action(|_: &actions::CheckForUpdates, cx| crate::ui::update::open_update(cx));
         let options = app::main_window_options(cx);
-        cx.open_window(options, |window, cx| {
+        let opened = cx.open_window(options, |window, cx| {
             let view = cx.new(|cx| app::TrackApp::new(window, cx));
             cx.new(|cx| Root::new(view, window, cx))
-        })
-        .unwrap();
+        });
+        if let Err(e) = opened {
+            // For example started from an SSH session, which has no desktop to show windows on.
+            eprintln!("Track のウインドウを開けません: {e:#}");
+            cx.quit();
+            return;
+        }
+        // Windows has no Dock or menu bar to bring the main window back: closing it quits.
+        if !cfg!(target_os = "macos") {
+            cx.on_window_closed(|cx, _| {
+                if app::main_window(cx).is_none() {
+                    cx.quit();
+                }
+            })
+            .detach();
+        }
         cx.activate(true);
     });
 }

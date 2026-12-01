@@ -271,7 +271,7 @@ mod live_tests {
     #[test]
     #[ignore]
     fn reproduces_stored_payload_hashes() {
-        let db = Db::open(&dirs::home_dir().unwrap().join(".track-gpui")).unwrap();
+        let db = Db::open(&crate::guard::dev_data_dir()).unwrap();
         let rows: Vec<(String, String, String, String)> = db
             .conn()
             .prepare(r#"SELECT payloadHash, source, sessionId, entryId FROM "AiRegistration" WHERE entryId IS NOT NULL"#)

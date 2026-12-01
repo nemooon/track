@@ -115,7 +115,7 @@ impl Codex {
         };
         let workdir = dir.0.join("work");
         std::fs::create_dir(&workdir).map_err(io)?;
-        let mut child = Command::new(exe)
+        let mut child = crate::fsx::no_console(&mut Command::new(exe))
             .args(exec_args(self.model.as_deref(), mode, &workdir, schema.as_deref()))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

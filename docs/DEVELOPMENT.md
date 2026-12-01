@@ -33,6 +33,18 @@ TRACK_DATA_DIR="$HOME/.track-gpui" cargo run
 
 `TRACK_DATA_DIR=~/...` と書くと zsh では `env` の引数の `~` が展開されない。必ず `$HOME` を使う。
 
+### Windows
+
+Windows では本物のデータが `%APPDATA%\Track`、開発用のコピーが `%APPDATA%\Track-gpui` になる（`track-core/src/guard.rs`）。
+`scripts/prepare-db.sh` は macOS 向けなので、コピー DB は手で作る。PowerShell で起動する。
+
+```powershell
+cargo build --workspace
+$env:TRACK_DATA_DIR="$env:APPDATA\Track-gpui"; cargo run
+```
+
+ビルドには Visual Studio の C++ ビルドツール（MSVC）が要る。リリースビルドはコンソール窓を出さない（`windows_subsystem = "windows"`）。
+
 アプリは起動時に `~/.track-gpui/runtime.json` へ `cliPath`（アプリと同じフォルダの `track-cli`）を書く。
 CLI はアプリを起動していなくても使えるので、終了時にも消さない。
 別の接続（CLI や AI）が DB に書き込むと、アプリは 1 秒以内に検知して表示を読み直す。
@@ -51,6 +63,34 @@ scripts/release.sh notes.md   # Track-<版>.zip を作って GitHub Release v<�
 - 初回起動で本物の DB に移行 0016（AI の操作履歴）・0017（休暇・直行直帰）が当たる。Tauri 版は知らない移行を無視するので、戻しても開ける
 - 「スキルのインストール…」は本来の `track` の名前で入れる
 
+### Windows
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/package-windows.ps1   # -SkipInstaller で zip だけ
+```
+
+- `target\package\` に `Track-<版>-windows-x64.zip`（`Track.exe`・`track-cli.exe`・ライセンス文）と、インストーラー `Track-<版>-setup.exe` を作る。署名はしない
+- インストーラーは Inno Setup 6（`winget install JRSoftware.InnoSetup`）の `packaging/windows/track.iss`。管理者の権限なしで `%LOCALAPPDATA%\Programs\Track` に入れ、ユーザーの PATH に足す。`AppId` は変えない（更新とアンインストールの目印）。日本語を含むので UTF-8（BOM 付き）で保存する
+- exe のアイコンと版の情報は `packaging/windows/track.rc` を `crates/track-app/build.rs` が埋め込む（`embed-resource`。Windows SDK の `rc.exe` を使う）。アイコンは `scripts/build-ico.ps1` が `packaging/icon.icns` の 1024px の画像から時計だけを丸く切り出して `packaging/windows/icon.ico` を作る（macOS の暗いタイルは暗いタスクバーに溶けて、時計が小さく見えるため）
+- リリースを公開すると `.github/workflows/windows-release.yml` が同じタグから zip とインストーラーを作り、そのリリースに足す
+- Windows のアップデート：インストーラーで入れた Track（隣に `unins000.exe` がある）は、「アップデート」でリリースの `Track-<版>-setup.exe` をダウンロードし、「再起動」でそれを `/SILENT /relaunch=1` で起動して終わる。インストーラーは Track を入れ替え、最後（`ssDone`）に開き直す。zip から入れたものはリリースのページへ案内する
+
+#### アプリからの更新を手元で試す
+
+GitHub にリリースを出さずに、通しで確かめられる。
+
+1. `Cargo.toml` の版を一時的に上げて（例 0.8.3）`scripts/package-windows.ps1` を回し、できた `Track-0.8.3-setup.exe` を別のフォルダに移す。版は元に戻す（`Cargo.lock` も）
+2. 今の版で `package-windows.ps1` を回してインストールする
+3. 同じフォルダに `latest.json`（`{"tag_name":"v0.8.3","html_url":"…","body":"…"}`）を置き、問い合わせ先とダウンロード元をそのフォルダに向けて起動する
+
+```powershell
+$dir = 'file:///C:/path/to/folder'
+$env:TRACK_UPDATE_LATEST_URL = "$dir/latest.json"; $env:TRACK_UPDATE_DOWNLOAD_BASE = $dir
+$env:TRACK_DATA_DIR = "$env:APPDATA\Track-gpui"; & "$env:LOCALAPPDATA\Programs\Track\Track.exe"
+```
+
+`TRACK_UPDATE_LATEST_URL`・`TRACK_UPDATE_DOWNLOAD_BASE` はどのビルドでも効く（curl に渡す URL なので `file:///` も使える）。
+
 ## スキルのインストール（開発用）
 
 メニューの「Track → スキルのインストール…（開発用）」（右上の縦3点メニューからも）で専用のウインドウが開く。Codex と Claude Code のそれぞれで、今の状態を見て、インストール・更新・アンインストールができる。
@@ -61,6 +101,14 @@ scripts/release.sh notes.md   # Track-<版>.zip を作って GitHub Release v<�
 
 文面は `integrations/` のものを元に、`$HOME/.track-gpui/runtime.json` を読み、`TRACK_DATA_DIR="$HOME/.track-gpui"` を付けて CLI を呼ぶよう書き換えてある。
 パッケージ版（`real-data`）では `ui/integrations_window.rs` の `DEV_NAMES` が外れ、本来の名前（`track`）で入る。
+
+Windows では、インストール時に文面の bash を PowerShell に置き換える（`track-core/src/integrations.rs` の `powershell`）。Codex も Claude Code も Windows では PowerShell で動かせるため。
+
+- CLI の場所は `plutil` の代わりに `(Get-Content -Raw "$env:APPDATA\Track\runtime.json" | ConvertFrom-Json).cliPath` で読む（開発版は `Track-gpui`）
+- 呼び出しは `& $TRACK_CLI …`、長いコマンドの継続は行末のバッククォート
+- Claude Code のコマンドの `allowed-tools` に `PowerShell` を足す
+
+Windows には Apple Intelligence がないので、AI 生成は最初「未選択」で、設定で Codex かカスタムコマンドを選ぶまで動かない。
 
 ### AI からの編集と取り消し
 

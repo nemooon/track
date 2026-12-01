@@ -15,7 +15,12 @@ use track_core::ai::models::{CodexModelCatalog, codex_models, default_codex_home
 use track_core::ai::{AiStatus, provider_from_config};
 use track_core::config::{Config, ConfigPatch};
 
+/// The choices, by key and label; Apple Intelligence only on macOS (`track_core::config::PROVIDERS`).
 const PROVIDERS: [(&str, &str); 3] = [("apple-intelligence", "Apple Intelligence"), ("codex", "Codex"), ("custom-command", "カスタムコマンド")];
+
+fn offered_providers() -> impl Iterator<Item = &'static (&'static str, &'static str)> {
+    PROVIDERS.iter().filter(|(key, _)| track_core::config::PROVIDERS.contains(key))
+}
 /// models.ts: the catalog refreshes every 5 minutes while shown.
 const MODELS_REFRESH: Duration = Duration::from_secs(5 * 60);
 
@@ -300,7 +305,7 @@ impl Render for AiSettings {
         let error = validation.map(str::to_string).or(self.save_error.clone());
         let can_save = dirty && validation.is_none() && !self.saving;
         // One choice: the toolbar's segmented control.
-        let providers = div().flex().child(crate::ui::controls::group(&p).children(PROVIDERS.iter().map(|(key, label)| {
+        let providers = div().flex().child(crate::ui::controls::group(&p).children(offered_providers().map(|(key, label)| {
             let on = self.provider == *key;
             let id = format!("ai-provider-{key}");
             let sel = id.clone();
@@ -339,10 +344,12 @@ impl Render for AiSettings {
                             )),
                     )),
             ),
-            _ => root.child(
+            "apple-intelligence" => root.child(
                 form::section(p, "ai-section-apple", "Apple Intelligence", "Appleの端末内モデルを使うための設定です。", false)
                     .child(form::field(p, "ai-field-apple", "利用方法", "Appleの端末内モデルを利用します。", div().text_sm().text_color(p.text).child("macOS 26以降で利用できます。APIキーや外部通信は不要です。"))),
             ),
+            // Nothing chosen yet (Windows starts this way).
+            _ => root.child(div().debug_selector(|| "ai-unset".into()).mt_2().text_sm().text_color(p.text_muted).child("生成に使う方法をまだ選んでいません。上のプロバイダーから選んでください。")),
         };
         let status = (!dirty).then(|| self.status.clone()).flatten();
         root.when(validation.is_some() || status.is_some(), |d| {

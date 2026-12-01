@@ -144,14 +144,28 @@ pub fn wait_io(cx: &mut VisualTestContext) {
     }
 }
 
+/// An executable that is always there, for custom-command settings.
+pub const SOME_EXE: &str = if cfg!(windows) { r"C:\Windows\System32\findstr.exe" } else { "/bin/cat" };
+
 /// Points the app's AI at a custom command that records its stdin to `<dir>/ai-input.txt`
 /// and answers `text`.
 pub fn fake_ai(dir: &Path, text: &str) {
-    use std::os::unix::fs::PermissionsExt;
-    let script = dir.join("fake-ai.sh");
     std::fs::write(dir.join("ai-answer.txt"), text).unwrap();
-    std::fs::write(&script, "#!/bin/sh\nd=$(dirname \"$0\")\ncat > \"$d/ai-input.txt\"\ncat \"$d/ai-answer.txt\"\n").unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    #[cfg(unix)]
+    let script = {
+        use std::os::unix::fs::PermissionsExt;
+        let script = dir.join("fake-ai.sh");
+        std::fs::write(&script, "#!/bin/sh\nd=$(dirname \"$0\")\ncat > \"$d/ai-input.txt\"\ncat \"$d/ai-answer.txt\"\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        script
+    };
+    // `findstr "^"` copies stdin (adding CRLF after a last line without one).
+    #[cfg(windows)]
+    let script = {
+        let script = dir.join("fake-ai.cmd");
+        std::fs::write(&script, "@echo off\r\nfindstr \"^\" > \"%~dp0ai-input.txt\"\r\ntype \"%~dp0ai-answer.txt\"\r\n").unwrap();
+        script
+    };
     let config = serde_json::json!({ "aiProvider": "custom-command", "aiCommandExecutable": script });
     std::fs::write(dir.join(track_core::config::FILE), config.to_string()).unwrap();
 }

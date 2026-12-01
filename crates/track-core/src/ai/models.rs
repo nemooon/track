@@ -61,7 +61,7 @@ fn from_cache(codex_home: &Path) -> Option<Vec<(String, String)>> {
 
 /// Reads the authenticated client's picker without starting a thread or turn.
 fn discover(exe: &Path, timeout: Duration) -> Result<Vec<(String, String)>, String> {
-    let mut child = Command::new(exe)
+    let mut child = crate::fsx::no_console(&mut Command::new(exe))
         .arg("app-server")
         .current_dir(std::env::temp_dir())
         .stdin(Stdio::piped())

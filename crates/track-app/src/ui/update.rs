@@ -1,48 +1,92 @@
 //! 「アップデートを確認…」: a window of its own that checks GitHub for a newer release, shows its
-//! release notes, and updates through Homebrew (as the Tauri version did), then offers a restart.
+//! release notes, and updates through Homebrew (macOS) or the release's installer (Windows), then
+//! offers a restart.
 use crate::ui::theme::*;
 use gpui::{
     AnyWindowHandle, App, AppContext, Context, Global, InteractiveElement, IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
-    TitlebarOptions, WeakEntity, Window, WindowBounds, WindowOptions, div, prelude::FluentBuilder, px, size,
+    WeakEntity, Window, WindowBounds, WindowOptions, div, prelude::FluentBuilder, px, size,
 };
 use gpui_component::Root;
 use gpui_component::text::TextView;
 use std::sync::Arc;
 use track_core::update::{Release, is_newer};
 
-/// Where the newest release comes from and how Track is updated (GitHub and Homebrew; tests swap
-/// in stand-ins). Both run off the main thread.
+/// Where the newest release comes from and how Track is updated (GitHub, and Homebrew on macOS or
+/// the release's installer on Windows; tests swap in stand-ins). Fetch and install run off the
+/// main thread.
 /// Reads the newest release.
 pub type Fetch = Arc<dyn Fn() -> Result<Release, String> + Send + Sync>;
-/// Updates Track to a release.
+/// Updates Track to a release (macOS), or gets its installer ready (Windows).
 pub type Install = Arc<dyn Fn(&Release) -> Result<(), String> + Send + Sync>;
+/// 「再起動」 after the update: what to do before Track goes, and whether it restarts itself
+/// (macOS) or quits for the installer, which opens it again (Windows).
+pub type Finish = Arc<dyn Fn(&Release) -> Result<AfterUpdate, String> + Send + Sync>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AfterUpdate {
+    Restart,
+    Quit,
+}
 
 #[derive(Clone)]
 pub struct UpdateSource {
     pub fetch: Fetch,
     pub install: Install,
-    /// Whether Homebrew installed this Track. If not (the zip or DMG), Track can't update itself
-    /// and shows how to download the new version instead.
-    pub homebrew: bool,
+    pub finish: Finish,
+    /// Whether Track can update itself: installed by Homebrew (macOS) or by the installer
+    /// (Windows). If not (the zip or DMG), it shows how to download the new version instead.
+    pub self_update: bool,
 }
 
 impl Global for UpdateSource {}
 
+/// What the update window says while updating and once done, per platform.
+struct Texts {
+    updating: &'static str,
+    done_heading: &'static str,
+    done: &'static str,
+}
+
+const TEXTS: Texts = if cfg!(target_os = "macos") {
+    Texts { updating: "Homebrew からダウンロードしている間も、Track はそのまま使えます。", done_heading: "にアップデートしました", done: "再起動すると新しいバージョンになります。" }
+} else {
+    Texts {
+        updating: "インストーラーをダウンロードしている間も、Track はそのまま使えます。",
+        done_heading: "の準備ができました",
+        done: "「再起動」で Track を一度終了し、インストーラーが入れ替えてから開き直します。記録と設定はそのまま引き継がれます。",
+    }
+};
+
 impl UpdateSource {
-    /// GitHub's latest release and `brew upgrade --cask`. A development build never updates
-    /// /Applications (the dev guard).
+    /// GitHub's latest release, then `brew upgrade --cask` (macOS) or the release's installer
+    /// (Windows). A development build never replaces the installed app (the dev guard).
     fn real() -> Self {
+        let dev = || if track_core::guard::GUARDED { Err("開発版ではアップデートしません。".to_string()) } else { Ok(()) };
+        if !cfg!(target_os = "macos") {
+            return UpdateSource {
+                fetch: Arc::new(track_core::update::fetch_latest),
+                install: Arc::new(move |release: &Release| {
+                    dev()?;
+                    track_core::update::download_installer(&release.version).map(drop)
+                }),
+                finish: Arc::new(move |release: &Release| {
+                    dev()?;
+                    track_core::update::start_installer(&track_core::update::installer_download_path(&release.version))?;
+                    Ok(AfterUpdate::Quit)
+                }),
+                self_update: std::env::current_exe().is_ok_and(|exe| track_core::update::installed_by_installer(&exe)),
+            };
+        }
         UpdateSource {
             fetch: Arc::new(track_core::update::fetch_latest),
-            install: Arc::new(|release: &Release| {
-                if track_core::guard::GUARDED {
-                    return Err("開発版ではアップデートしません。".into());
-                }
+            install: Arc::new(move |release: &Release| {
+                dev()?;
                 let brew = track_core::update::homebrew_executable().ok_or("Homebrewが見つかりません。ターミナルからアップデートしてください。")?;
                 let app = track_core::update::current_app_bundle().ok_or("Track.appのインストール先を確認できません。")?;
                 track_core::update::run_homebrew_update(&brew, std::path::Path::new(track_core::update::XATTR), &app, &release.version)
             }),
-            homebrew: track_core::update::homebrew_executable().is_some()
+            finish: Arc::new(|_| Ok(AfterUpdate::Restart)),
+            self_update: track_core::update::homebrew_executable().is_some()
                 && track_core::update::current_app_bundle().is_some_and(|app| {
                     let rooms = track_core::update::CASKROOMS.map(std::path::Path::new);
                     track_core::update::installed_by_homebrew(&rooms, &app)
@@ -60,8 +104,8 @@ pub fn set_source(source: UpdateSource, cx: &mut App) {
 /// A sample newer release whose update pretends to succeed (after a moment), to look at the
 /// window without a real release. Used by development builds started with
 /// `TRACK_GPUI_UPDATE_PREVIEW=<version>` (with `TRACK_GPUI_UPDATE_DOWNLOAD=1`, as if installed
-/// from the zip or DMG).
-pub fn preview_source(version: &str, homebrew: bool) -> UpdateSource {
+/// from the zip or DMG). 「再起動」 just restarts the development build.
+pub fn preview_source(version: &str, self_update: bool) -> UpdateSource {
     let version = version.to_string();
     UpdateSource {
         fetch: Arc::new(move || {
@@ -75,7 +119,8 @@ pub fn preview_source(version: &str, homebrew: bool) -> UpdateSource {
             std::thread::sleep(std::time::Duration::from_secs(2));
             Ok(())
         }),
-        homebrew,
+        finish: Arc::new(|_| Ok(AfterUpdate::Restart)),
+        self_update,
     }
 }
 
@@ -104,8 +149,8 @@ enum Stage {
 
 pub struct UpdateWindow {
     stage: Stage,
-    /// Installed by Homebrew (read once when the window opens).
-    homebrew: bool,
+    /// Track can update itself (read once when the window opens; see `UpdateSource::self_update`).
+    self_update: bool,
 }
 
 struct OpenUpdate {
@@ -132,13 +177,13 @@ pub fn open_update(cx: &mut App) {
     let opened = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitlebarOptions { title: Some("アップデート".into()), appears_transparent: true, traffic_light_position: Some(traffic_light_position()) }),
+            titlebar: Some(crate::ui::caption::secondary_titlebar("アップデート")),
             is_minimizable: false,
             ..Default::default()
         },
         |window, cx| {
             let view = cx.new(|cx| {
-                let mut v = UpdateWindow { stage: Stage::Checking, homebrew: source(cx).homebrew };
+                let mut v = UpdateWindow { stage: Stage::Checking, self_update: source(cx).self_update };
                 v.check(cx);
                 v
             });
@@ -169,6 +214,19 @@ impl UpdateWindow {
         })
         .detach();
         cx.notify();
+    }
+
+    /// 「再起動」: restarts (macOS) or starts the installer and quits so it can replace Track
+    /// (Windows; the installer opens it again).
+    fn finish(&mut self, release: Release, cx: &mut Context<Self>) {
+        match (source(cx).finish)(&release) {
+            Ok(AfterUpdate::Restart) => cx.restart(),
+            Ok(AfterUpdate::Quit) => cx.quit(),
+            Err(e) => {
+                self.stage = Stage::Failed(e, Some(release));
+                cx.notify();
+            }
+        }
     }
 
     fn install(&mut self, release: Release, cx: &mut Context<Self>) {
@@ -221,6 +279,16 @@ fn disabled_button(id: &'static str, label: &'static str, primary: bool, p: Pale
 /// quarantine flag on the new copy (with a button to copy it).
 fn download_help(p: Palette) -> gpui::Div {
     let line = |t: &'static str| div().text_size(px(12.)).text_color(p.text_muted).child(t);
+    // Windows: the installer replaces the app in place; the data folder stays as it is.
+    if !cfg!(target_os = "macos") {
+        return div()
+            .debug_selector(|| "update-download-help".into())
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(line("zip から入れた Track は、ここからはアップデートできません。リリースのページから新しい zip をダウンロードして入れ替えるか、インストーラー（Track-<版>-setup.exe）で入れてください（以後はここからアップデートできます）。"))
+            .child(line("データ（%APPDATA%\\Track）と設定はそのまま引き継がれます。"));
+    }
     div()
         .debug_selector(|| "update-download-help".into())
         .flex()
@@ -233,7 +301,7 @@ fn download_help(p: Palette) -> gpui::Div {
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(div().flex_1().px_2().py_1().rounded_md().bg(p.surface).border_1().border_color(p.border).font_family("Menlo").text_size(px(11.)).text_color(p.text).child(track_core::update::QUARANTINE_COMMAND))
+                .child(div().flex_1().px_2().py_1().rounded_md().bg(p.surface).border_1().border_color(p.border).font_family(crate::ui::theme::MONO).text_size(px(11.)).text_color(p.text).child(track_core::update::QUARANTINE_COMMAND))
                 .child(button("update-quarantine-copy", "コピー", false, p).on_click(|_, _, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(track_core::update::QUARANTINE_COMMAND.into())))),
         )
 }
@@ -259,7 +327,7 @@ impl Render for UpdateWindow {
                 .child(if r.notes.is_empty() { div().text_color(p.text_muted).child("リリースノートはありません").into_any_element() } else { TextView::markdown(SharedString::from(format!("notes-{}", r.version)), r.notes.clone()).into_any_element() })
         };
         let close = button("update-close", "閉じる", false, p).on_click(|_, window, _| window.remove_window());
-        let body = div().size_full().flex().flex_col().gap_3().px_5().pt(px(44.)).pb_4().bg(p.bg).text_color(p.text);
+        let body = div().size_full().flex().flex_col().gap_3().px_5().pt(px(if crate::ui::caption::SHOWN { 20. } else { 44. })).pb_4().bg(p.bg).text_color(p.text);
         let _ = window;
         match &self.stage {
             Stage::Checking => body.child(heading("アップデートを確認しています…".into())),
@@ -267,7 +335,7 @@ impl Render for UpdateWindow {
                 .child(div().debug_selector(|| "update-current".into()).child(heading(format!("Track {CURRENT_VERSION} は最新版です"))))
                 .child(div().flex_1())
                 .child(div().flex().justify_end().child(close)),
-            Stage::Available(r) if !self.homebrew => {
+            Stage::Available(r) if !self.self_update => {
                 let url = r.url.clone();
                 body.child(heading(format!("新しいバージョン {} があります", r.version)))
                     .child(muted(format!("今のバージョン: {CURRENT_VERSION}")))
@@ -293,21 +361,23 @@ impl Render for UpdateWindow {
             // The actions stay where they were, greyed out, so nothing jumps.
             Stage::Updating(r) => body
                 .child(heading(format!("バージョン {} にアップデートしています…", r.version)))
-                .child(muted("Homebrew からダウンロードしている間も、Track はそのまま使えます。".into()))
+                .child(muted(TEXTS.updating.into()))
                 .child(notes(r))
                 .child(div().flex().justify_end().gap_2().child(disabled_button("update-later", "あとで", false, p)).child(disabled_button("update-installing", "アップデート中…", true, p))),
-            Stage::Updated(r) => body
-                .child(div().debug_selector(|| "update-done".into()).child(heading(format!("バージョン {} にアップデートしました", r.version))))
-                .child(muted("再起動すると新しいバージョンになります。".into()))
-                .child(div().flex_1())
-                .child(
-                    div()
-                        .flex()
-                        .justify_end()
-                        .gap_2()
-                        .child(button("update-later", "あとで", false, p).on_click(|_, window, _| window.remove_window()))
-                        .child(button("update-restart", "再起動", true, p).on_click(|_, _, cx| cx.restart())),
-                ),
+            Stage::Updated(r) => {
+                let r2 = r.clone();
+                body.child(div().debug_selector(|| "update-done".into()).child(heading(format!("バージョン {} {}", r.version, TEXTS.done_heading))))
+                    .child(muted(TEXTS.done.into()))
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap_2()
+                            .child(button("update-later", "あとで", false, p).on_click(|_, window, _| window.remove_window()))
+                            .child(button("update-restart", "再起動", true, p).on_click(cx.listener(move |this, _, _, cx| this.finish(r2.clone(), cx)))),
+                    )
+            }
             Stage::Failed(reason, release) => {
                 let release = release.clone();
                 body.child(heading(if release.is_some() { "アップデートできませんでした".into() } else { "アップデートを確認できませんでした".into() }))

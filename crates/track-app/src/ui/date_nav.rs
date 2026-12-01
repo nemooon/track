@@ -69,7 +69,7 @@ pub fn render<V: HasDateNav>(nav: DateNav, anchor: NaiveDate, kind: NavKind, cx:
             controls::button(&p, "nav-prev", false, true)
                 .debug_selector(|| "nav-prev".into())
                 .child(Icon::new(IconName::ChevronLeft).size_4())
-                .tooltip(|window, cx| gpui_component::tooltip::Tooltip::new("前の期間（⌘[）").build(window, cx))
+                .tooltip(|window, cx| gpui_component::tooltip::Tooltip::new(format!("前の期間（{}）", crate::actions::key_label("⌘["))).build(window, cx))
                 .on_click(cx.listener(|this, _, w, cx| this.on_nav(NavEvent::Prev, w, cx))),
         )
         .child(
@@ -88,7 +88,7 @@ pub fn render<V: HasDateNav>(nav: DateNav, anchor: NaiveDate, kind: NavKind, cx:
         .child(
             controls::button(&p, "nav-next", false, true)
                 .child(Icon::new(IconName::ChevronRight).size_4())
-                .tooltip(|window, cx| gpui_component::tooltip::Tooltip::new("次の期間（⌘]）").build(window, cx))
+                .tooltip(|window, cx| gpui_component::tooltip::Tooltip::new(format!("次の期間（{}）", crate::actions::key_label("⌘]"))).build(window, cx))
                 .on_click(cx.listener(|this, _, w, cx| this.on_nav(NavEvent::Next, w, cx))),
         )
         .child(

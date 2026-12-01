@@ -573,7 +573,7 @@ impl TrackApp {
         // Tell AI skills where the CLI is (it sits next to this binary). Kept after exit: the CLI
         // works without the app.
         if track_core::guard::dev_guard(&data.data_dir).is_ok()
-            && let Some(cli) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("track-cli")))
+            && let Some(cli) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join(format!("track-cli{}", std::env::consts::EXE_SUFFIX))))
         {
             let _ = track_core::runtime::write_runtime(&data.data_dir, &cli);
         }
@@ -755,6 +755,8 @@ impl TrackApp {
                 })
                 .child(icon)
                 .child(div().debug_selector(move || format!("{id}-label")).child(label))
+                // Clickable inside the header's drag area (Windows).
+                .occlude()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |this, _, _, cx| this.show(page, cx)))
         };
@@ -767,16 +769,18 @@ impl TrackApp {
         let dots = move |t: f32| {
             gpui::canvas(|_, _, _| (), move |bounds, _, window, _| crate::ui::header_dots::paint(bounds, (from, seed, t), dot_color, window)).size_full()
         };
-        div()
-            .id("header")
+        // macOS keeps room on the left for the traffic lights; Windows has its caption buttons
+        // flush with the right edge instead.
+        let traffic_lights = cfg!(target_os = "macos") && !fullscreen;
+        crate::ui::caption::drag_area(div().id("header"))
             .debug_selector(|| "app-header".into())
             .relative()
             .flex()
             .flex_shrink_0()
             .items_center()
             .h(APP_HEADER_HEIGHT)
-            .pr_3()
-            .pl(px(if fullscreen { 12. } else { 92. }))
+            .map(|d| if crate::ui::caption::SHOWN { d.pr_0() } else { d.pr_3() })
+            .pl(px(if traffic_lights { 92. } else { 12. }))
             .bg(p.surface)
             .border_b_1()
             .border_color(p.border)
@@ -809,6 +813,7 @@ impl TrackApp {
                     .child(tab("tab-reports", "レポート", div().debug_selector(|| "tab-reports-icon".into()).size(HEADER_ICON).child(crate::ui::icons::clipboard_list().size(HEADER_ICON)).into_any_element(), Page::Reports, self.page == Page::Reports)),
             )
             .child(crate::ui::app_menu::render(self, cx))
+            .when(crate::ui::caption::SHOWN, |d| d.child(div().w(px(8.)).flex_shrink_0()).child(crate::ui::caption::buttons(crate::ui::caption::Buttons::ALL, window, cx)))
     }
 
     fn render_body(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -871,7 +876,7 @@ impl Render for TrackApp {
             .flex_col()
             .bg(p.bg)
             .text_color(p.text)
-            .font_family(".SystemUIFont")
+            .font_family(crate::ui::theme::UI_FONT)
             .on_action(cx.listener(|this, _: &ShowCalendar, _, cx| this.show(Page::Calendar, cx)))
             .on_action(cx.listener(|this, _: &InstallIntegrations, w, cx| this.open_integrations(w, cx)))
             .on_action(cx.listener(|this, _: &OpenSettings, _, cx| crate::settings::open_settings(this.state.clone(), cx)))

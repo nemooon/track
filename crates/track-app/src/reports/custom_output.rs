@@ -22,7 +22,9 @@ pub fn provider_label(p: &str) -> &'static str {
     match p {
         "codex" => "Codex",
         "custom-command" => "カスタムコマンド",
-        _ => "Apple Intelligence",
+        "apple-intelligence" => "Apple Intelligence",
+        // Not chosen yet (Windows): generation stops at once with a hint.
+        _ => "AI",
     }
 }
 

@@ -23,7 +23,7 @@
 
 - `scripts/prepare-db.sh` — `~/.track` の DB を `~/.track-gpui` にコピーする（`--force` で作り直し）
 - `cargo build --workspace` — アプリと `track-cli` を同じフォルダにビルド
-- `TRACK_DATA_DIR="$HOME/.track-gpui" cargo run` — アプリを起動（`~` ではなく `$HOME` を使う）
+- `TRACK_DATA_DIR="$HOME/.track-gpui" cargo run` — アプリを起動（`~` ではなく `$HOME` を使う）。Windows は `$env:TRACK_DATA_DIR="$env:APPDATA\Track-gpui"; cargo run`（本物は `%APPDATA%\Track`）
 - `TRACK_GPUI_UPDATE_PREVIEW=9.9.9` を付けて起動すると、更新ウインドウが見本の新しい版を出す（開発版だけ。アップデートは何もせず成功にする）。`TRACK_GPUI_UPDATE_DOWNLOAD=1` も付けると、zip・DMG で入れたときの案内（ダウンロードページと隔離属性を外すコマンド）を出す
 - `cargo test --workspace` — テスト。`cargo test` だけではアプリのバイナリは作り直されないので、実画面で確かめる前に `cargo build -p track-app`
 - `cargo clippy --workspace --all-targets` — 警告ゼロを保つ（`--features track-core/real-data` を付けた形でも）

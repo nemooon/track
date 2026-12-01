@@ -100,6 +100,26 @@ pub fn provider_from_config(config: &AppConfig) -> Box<dyn AiProvider + Send> {
     match config.ai_provider.as_str() {
         "codex" => Box::new(codex::Codex::from_config(config, &home)),
         "custom-command" => Box::new(custom::CustomCommand::from_config(config, &home)),
-        _ => Box::new(apple::AppleIntelligence::new(&home)),
+        _ if cfg!(target_os = "macos") => Box::new(apple::AppleIntelligence::new(&home)),
+        _ => Box::new(Unset),
+    }
+}
+
+/// No provider chosen yet (Windows starts this way): nothing runs until one is picked in settings.
+pub struct Unset;
+
+pub const UNSET_DETAIL: &str = "設定の「AI」で、生成に使う方法（Codexかカスタムコマンド）を選んでください。";
+
+impl AiProvider for Unset {
+    fn id(&self) -> &'static str {
+        ""
+    }
+
+    fn status(&self) -> AiStatus {
+        AiStatus { provider: self.id(), label: "未選択".into(), available: false, detail: UNSET_DETAIL.into() }
+    }
+
+    fn generate(&self, _: AiMode, _: &str, _: &mut dyn FnMut(AiProgress)) -> Result<String, CoreError> {
+        Err(ai_error(UNSET_DETAIL))
     }
 }

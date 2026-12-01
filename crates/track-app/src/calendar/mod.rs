@@ -302,12 +302,12 @@ impl CalendarView {
         let width = f32::from(window.viewport_size().width);
         let options = [(DayCount::One, 0.), (DayCount::Three, 640.), (DayCount::Workdays, 768.), (DayCount::Seven, 768.)];
         // Zoom sits beside the day count, like the other view controls.
-        let zoom_btn = |id: &'static str, icon: IconName, tip: &'static str, disabled: bool, delta: i32, cx: &mut Context<Self>| {
+        let zoom_btn = |id: &'static str, icon: IconName, tip: gpui::SharedString, disabled: bool, delta: i32, cx: &mut Context<Self>| {
             controls::disabled(
                 controls::button(&p, id, false, true)
                     .debug_selector(move || id.into())
                     .child(Icon::new(icon).size_4())
-                    .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(tip).build(window, cx))
+                    .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if !disabled {
                             this.zoom(delta, cx)
@@ -316,8 +316,8 @@ impl CalendarView {
                 disabled,
             )
         };
-        let zoom_out = zoom_btn("zoom-out", IconName::Minus, "縮小（⌘-）", zoom_index == 0, -1, cx);
-        let zoom_in = zoom_btn("zoom-in", IconName::Plus, "拡大（⌘+）", zoom_index == ZOOM_LEVELS.len() - 1, 1, cx);
+        let zoom_out = zoom_btn("zoom-out", IconName::Minus, format!("縮小（{}）", crate::actions::key_label("⌘-")).into(), zoom_index == 0, -1, cx);
+        let zoom_in = zoom_btn("zoom-in", IconName::Plus, format!("拡大（{}）", crate::actions::key_label("⌘+")).into(), zoom_index == ZOOM_LEVELS.len() - 1, 1, cx);
         controls::toolbar(&p)
             .child(date_nav::render(self.nav, self.anchor, kind, cx))
             .child(controls::group(&p).children(options.into_iter().filter(|(_, min)| width >= *min).map(|(dc, _)| {

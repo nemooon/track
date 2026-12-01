@@ -1,6 +1,10 @@
-use crate::update::{Release, installed_by_homebrew, is_newer, parse_brew_cask_version, parse_release, run_homebrew_update};
+use crate::update::{Release, installed_by_homebrew, is_newer, parse_brew_cask_version, parse_release};
+#[cfg(unix)]
+use crate::update::run_homebrew_update;
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
+#[cfg(unix)]
 use std::path::{Path, PathBuf};
 
 #[test]
@@ -31,6 +35,7 @@ fn parses_homebrew_cask_version() {
     assert_eq!(parse_brew_cask_version(b""), None);
 }
 
+#[cfg(unix)]
 fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
     let path = dir.join(name);
     fs::write(&path, format!("#!/bin/sh\nset -eu\n{body}\n")).unwrap();
@@ -40,6 +45,7 @@ fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
     path
 }
 
+#[cfg(unix)]
 #[test]
 fn runs_the_homebrew_upgrade_and_checks_the_version() {
     let dir = tempfile::tempdir().unwrap();
@@ -65,6 +71,7 @@ fi
     assert_eq!(fs::read_to_string(dir.path().join("xattr-arguments")).unwrap().trim(), format!("-dr com.apple.quarantine {}", app.display()));
 }
 
+#[cfg(unix)]
 #[test]
 fn refuses_when_track_is_not_from_homebrew() {
     let dir = tempfile::tempdir().unwrap();
@@ -73,6 +80,7 @@ fn refuses_when_track_is_not_from_homebrew() {
     assert!(error.contains("Homebrewでインストールされていません"), "{error}");
 }
 
+#[cfg(unix)]
 #[test]
 fn reports_when_the_tap_has_not_caught_up() {
     let dir = tempfile::tempdir().unwrap();
@@ -82,6 +90,7 @@ fn reports_when_the_tap_has_not_caught_up() {
 }
 
 /// Homebrew keeps `Caskroom/track/<version>/Track.app` pointing at the app it put in place.
+#[cfg(unix)]
 #[test]
 fn installed_by_homebrew_when_its_caskroom_points_at_this_app() {
     let d = tempfile::tempdir().unwrap();
@@ -107,4 +116,37 @@ fn not_installed_by_homebrew_without_its_caskroom() {
     assert!(!installed_by_homebrew(&[missing.as_path()], &app), "no Homebrew");
     fs::create_dir_all(missing.join("other/1.0/Other.app")).unwrap();
     assert!(!installed_by_homebrew(&[missing.as_path()], &app), "Homebrew without Track");
+}
+
+#[test]
+fn the_windows_installer_comes_from_the_release() {
+    assert_eq!(crate::update::installer_url("0.9.0"), "https://github.com/nemooon/track/releases/download/v0.9.0/Track-0.9.0-setup.exe");
+    assert!(crate::update::installer_download_path("0.9.0").ends_with("Track-0.9.0-setup.exe"));
+    assert!(crate::update::INSTALLER_UPDATE_ARGS.contains(&"/relaunch=1"));
+}
+
+/// Only a Track the installer put in place (its uninstaller beside it) updates itself.
+#[test]
+fn installed_by_installer_looks_for_the_uninstaller() {
+    let d = tempfile::tempdir().unwrap();
+    let exe = d.path().join("Track.exe");
+    fs::write(&exe, b"MZ").unwrap();
+    assert!(!crate::update::installed_by_installer(&exe), "from the zip");
+    fs::write(d.path().join("unins000.exe"), b"MZ").unwrap();
+    assert!(crate::update::installed_by_installer(&exe));
+}
+
+/// An error page saved instead of the installer is refused (and removed).
+#[test]
+fn a_downloaded_installer_must_be_a_windows_program() {
+    let d = tempfile::tempdir().unwrap();
+    let page = d.path().join("page.exe");
+    fs::write(&page, b"<html>Not Found</html>").unwrap();
+    assert!(crate::update::check_installer(&page).is_err());
+    assert!(!page.exists());
+    let exe = d.path().join("ok.exe");
+    let mut bytes = b"MZ".to_vec();
+    bytes.resize(1_200_000, 0);
+    fs::write(&exe, bytes).unwrap();
+    assert!(crate::update::check_installer(&exe).is_ok());
 }

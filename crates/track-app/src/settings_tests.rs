@@ -35,10 +35,10 @@ pub fn click(cx: &mut VisualTestContext, selector: &'static str) {
 fn cmd_comma_opens_single_settings_window(cx: &mut TestAppContext) {
     let (_app, cx) = open_app(cx);
     assert_eq!(window_count(cx), 1);
-    cx.simulate_keystrokes("cmd-,");
+    cx.simulate_keystrokes("secondary-,");
     cx.run_until_parked();
     assert_eq!(window_count(cx), 2);
-    cx.simulate_keystrokes("cmd-,");
+    cx.simulate_keystrokes("secondary-,");
     cx.run_until_parked();
     assert_eq!(window_count(cx), 2, "a second ⌘, brings the same window forward");
 }
@@ -55,7 +55,7 @@ fn header_menu_opens_settings(cx: &mut TestAppContext) {
 #[gpui::test]
 fn sidebar_switches_sections(cx: &mut TestAppContext) {
     let (_app, cx) = open_app(cx);
-    cx.simulate_keystrokes("cmd-,");
+    cx.simulate_keystrokes("secondary-,");
     cx.run_until_parked();
     let (mut scx, view) = settings_cx(cx);
     assert_eq!(view.read_with(&scx, |v, _| v.section), SettingsSection::Appearance, "opens on the first section");
@@ -82,7 +82,7 @@ fn saving_settings_refreshes_main_window(cx: &mut TestAppContext) {
 }
 
 fn open_section(cx: &mut VisualTestContext, nav: &'static str) -> (VisualTestContext, Entity<SettingsWindow>) {
-    cx.simulate_keystrokes("cmd-,");
+    cx.simulate_keystrokes("secondary-,");
     cx.run_until_parked();
     let (mut scx, view) = settings_cx(cx);
     click(&mut scx, nav);
@@ -437,7 +437,7 @@ fn choices_look_like_the_toolbar_segments(cx: &mut TestAppContext) {
     for (nav, ids) in [
         ("settings-nav-appearance", vec!["appearance-system", "appearance-dark"]),
         ("settings-nav-calendar", vec!["work-day-0", "work-day-1"]),
-        ("settings-nav-ai", vec!["ai-provider-codex", "ai-provider-apple-intelligence"]),
+        ("settings-nav-ai", vec!["ai-provider-codex", "ai-provider-custom-command"]),
     ] {
         let (mut scx, _view) = open_section(cx, nav);
         for id in ids {
@@ -465,7 +465,7 @@ fn ai_page_is_headings_and_fields_not_cards(cx: &mut TestAppContext) {
     let heading = scx.debug_bounds("ai-section-provider-heading").expect("its heading");
     let field = scx.debug_bounds("ai-field-provider").expect("the provider field");
     assert!(heading.bottom() <= field.top(), "the heading comes before the form");
-    let next = scx.debug_bounds("ai-section-apple").or_else(|| scx.debug_bounds("ai-section-codex")).expect("the provider's section");
+    let next = scx.debug_bounds("ai-section-apple").or_else(|| scx.debug_bounds("ai-section-codex")).or_else(|| scx.debug_bounds("ai-unset")).expect("the provider's section");
     assert!(next.top() >= provider.bottom(), "sections follow one another");
     let label = scx.debug_bounds("ai-field-provider-label").expect("field label");
     let control = scx.debug_bounds("ai-provider-codex").expect("a provider button");
@@ -479,7 +479,7 @@ fn switch_provider_and_save_config(cx: &mut TestAppContext) {
     let (mut scx, a) = ai_section(cx);
     click(&mut scx, "ai-provider-custom-command");
     let (exe, args) = a.read_with(&scx, |a, _| (a.command_executable.clone(), a.command_args.clone()));
-    set_input(&mut scx, &exe, "/bin/cat");
+    set_input(&mut scx, &exe, crate::testing::SOME_EXE);
     scx.update(|w, cx| args.update(cx, |t, cx| t.set_value("-a\n\n -b ", w, cx)));
     scx.run_until_parked();
     click(&mut scx, "ai-save");
@@ -487,7 +487,7 @@ fn switch_provider_and_save_config(cx: &mut TestAppContext) {
     wait_io(cx);
     let v = config_json(&f);
     assert_eq!(v["aiProvider"], "custom-command");
-    assert_eq!(v["aiCommandExecutable"], "/bin/cat");
+    assert_eq!(v["aiCommandExecutable"], crate::testing::SOME_EXE);
     assert_eq!(v["aiCommandArgs"], serde_json::json!(["-a", "-b"]));
     assert_eq!(v["futureKey"], 1, "unknown keys survive");
     assert_eq!(app.read_with(cx, |a, cx| a.state.read(cx).data.as_ref().map(|d| d.config.ai_provider.clone())), Some("custom-command".into()));
@@ -507,15 +507,16 @@ fn custom_command_requires_executable(cx: &mut TestAppContext) {
 #[gpui::test]
 fn status_reflects_saved_config(cx: &mut TestAppContext) {
     let (_app, cx, f) = open_app_db(cx, |_| {});
-    std::fs::write(f.dir.join(track_core::config::FILE), r#"{"aiProvider":"custom-command","aiCommandExecutable":"/bin/cat"}"#).unwrap();
+    std::fs::write(f.dir.join(track_core::config::FILE), serde_json::json!({"aiProvider": "custom-command", "aiCommandExecutable": crate::testing::SOME_EXE}).to_string()).unwrap();
     let (mut scx, a) = ai_section(cx);
     wait_io(&mut scx);
     let status = a.read_with(&scx, |a, _| a.status.clone()).expect("status loaded");
     assert!(status.available);
-    assert_eq!(status.detail, "標準入力でプロンプトを渡します（/bin/cat）。");
+    assert_eq!(status.detail, format!("標準入力でプロンプトを渡します（{}）。", crate::testing::SOME_EXE));
     assert!(scx.debug_bounds("ai-status").is_some());
 }
 
+#[cfg(unix)]
 #[gpui::test]
 fn codex_model_candidates_fill_the_model(cx: &mut TestAppContext) {
     use std::os::unix::fs::PermissionsExt;
@@ -715,7 +716,7 @@ fn pages_start_at_the_top_and_the_sidebar_drags_the_window(cx: &mut TestAppConte
 #[gpui::test]
 fn settings_open_on_the_first_section(cx: &mut TestAppContext) {
     let (_app, cx, _f) = open_app_db(cx, |_| {});
-    cx.simulate_keystrokes("cmd-,");
+    cx.simulate_keystrokes("secondary-,");
     cx.run_until_parked();
     let (mut scx, _view) = settings_cx(cx);
     assert!(scx.debug_bounds("appearance-system").is_some(), "外観 is first in the list, so it opens first");

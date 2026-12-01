@@ -6,7 +6,14 @@ use crate::model::AppConfig;
 use serde_json::{Map, Value};
 use std::path::{Component, Path, PathBuf};
 
-pub const PROVIDERS: [&str; 3] = ["apple-intelligence", "codex", "custom-command"];
+/// The AI providers this platform offers (Apple Intelligence only on macOS).
+#[cfg(target_os = "macos")]
+pub const PROVIDERS: &[&str] = &["apple-intelligence", "codex", "custom-command"];
+#[cfg(not(target_os = "macos"))]
+pub const PROVIDERS: &[&str] = &["codex", "custom-command"];
+/// The provider before one is chosen: Apple Intelligence on macOS; none (`""`) elsewhere, so no
+/// command is picked for the user.
+pub const DEFAULT_PROVIDER: &str = if cfg!(target_os = "macos") { "apple-intelligence" } else { "" };
 
 /// This app's own settings file.
 pub const FILE: &str = "gpui-config.json";
@@ -63,7 +70,7 @@ impl Config {
             export_dir: data_dir.join("exports"),
             backup_interval_hours: 24,
             backup_keep: 30,
-            ai_provider: "apple-intelligence".into(),
+            ai_provider: DEFAULT_PROVIDER.into(),
             ai_codex_executable: String::new(),
             ai_codex_model: String::new(),
             ai_command_executable: String::new(),
@@ -301,6 +308,16 @@ pub fn export_dir_suggestions(home: &Path, dev: bool) -> Vec<(String, PathBuf)> 
     if dev {
         return vec![];
     }
+    if cfg!(windows) {
+        // OneDrive sets %OneDrive% to its folder when signed in.
+        return onedrive_suggestion(std::env::var_os("OneDrive").map(PathBuf::from));
+    }
     let icloud = home.join("Library/Mobile Documents/com~apple~CloudDocs");
     if icloud.is_dir() { vec![("iCloud Drive".into(), icloud.join("Track"))] } else { vec![] }
+}
+
+/// `<OneDrive>\Track` when the OneDrive folder exists. Backups only: the live database never
+/// goes there (a syncing folder can tear an open SQLite file).
+pub(crate) fn onedrive_suggestion(onedrive: Option<PathBuf>) -> Vec<(String, PathBuf)> {
+    onedrive.filter(|d| d.is_dir()).map(|d| vec![("OneDrive".to_string(), d.join("Track"))]).unwrap_or_default()
 }

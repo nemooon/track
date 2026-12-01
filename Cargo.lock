@@ -6721,6 +6721,7 @@ dependencies = [
  "async-channel",
  "chrono",
  "dirs 6.0.0",
+ "embed-resource",
  "gpui-component",
  "gpui-kit-assets",
  "gpui-pre",
@@ -6733,6 +6734,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "track-core",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

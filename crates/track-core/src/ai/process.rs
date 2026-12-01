@@ -1,6 +1,5 @@
 //! Child-process helpers shared by the providers.
 use std::io::{Read, Write};
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -12,7 +11,7 @@ const MAX_STDERR_BYTES: usize = 1024 * 1024;
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(3 * 60);
 
 pub fn is_executable(p: &Path) -> bool {
-    std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    crate::fsx::is_executable(p)
 }
 
 fn expand_home(value: &str, home: &Path) -> PathBuf {
@@ -26,12 +25,20 @@ fn expand_home(value: &str, home: &Path) -> PathBuf {
 }
 
 pub fn search_directories(home: &Path) -> Vec<PathBuf> {
-    let mut dirs: Vec<PathBuf> = std::env::var("PATH").unwrap_or_default().split(':').filter(|s| !s.is_empty()).map(PathBuf::from).collect();
+    let mut dirs: Vec<PathBuf> =
+        std::env::var_os("PATH").map(|p| std::env::split_paths(&p).filter(|d| !d.as_os_str().is_empty()).collect()).unwrap_or_default();
     for d in [home.join(".local/bin"), home.join(".bun/bin"), home.join(".npm-global/bin")] {
         dirs.push(d);
     }
-    for d in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"] {
-        dirs.push(PathBuf::from(d));
+    if cfg!(windows) {
+        // Where `npm install -g` puts commands on Windows.
+        if let Some(appdata) = std::env::var_os("APPDATA") {
+            dirs.push(PathBuf::from(appdata).join("npm"));
+        }
+    } else {
+        for d in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"] {
+            dirs.push(PathBuf::from(d));
+        }
     }
     let mut seen = std::collections::HashSet::new();
     dirs.retain(|d| seen.insert(d.clone()));
@@ -78,24 +85,30 @@ pub fn resolve_executable(requested: &str, home: &Path) -> Option<PathBuf> {
     }
     let dirs = search_directories(home);
     if value == "codex" {
-        let mut installed: Vec<PathBuf> = dirs
-            .iter()
-            .filter(|d| !d.components().any(|c| c.as_os_str() == "node_modules"))
-            .map(|d| d.join(value))
-            .find(|p| is_executable(p))
-            .into_iter()
-            .collect();
-        for p in [
-            "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex",
-            "/Applications/Codex.app/Contents/Resources/codex-cli/bin/codex",
-            "/Applications/ChatGPT.app/Contents/Resources/codex",
-            "/Applications/Codex.app/Contents/Resources/codex",
-        ] {
-            installed.push(PathBuf::from(p));
+        let mut installed: Vec<PathBuf> =
+            dirs.iter().filter(|d| !d.components().any(|c| c.as_os_str() == "node_modules")).find_map(|d| find_in(d, value)).into_iter().collect();
+        if cfg!(target_os = "macos") {
+            for p in [
+                "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex",
+                "/Applications/Codex.app/Contents/Resources/codex-cli/bin/codex",
+                "/Applications/ChatGPT.app/Contents/Resources/codex",
+                "/Applications/Codex.app/Contents/Resources/codex",
+            ] {
+                installed.push(PathBuf::from(p));
+            }
         }
         return newest_codex(&installed);
     }
-    dirs.iter().map(|d| d.join(value)).find(|p| is_executable(p))
+    dirs.iter().find_map(|d| find_in(d, value))
+}
+
+/// `name` in `dir`: as typed, then (Windows) with each `PATHEXT` extension, as the shell does.
+fn find_in(dir: &Path, name: &str) -> Option<PathBuf> {
+    let plain = dir.join(name);
+    if is_executable(&plain) {
+        return Some(plain);
+    }
+    crate::fsx::executable_extensions().iter().map(|ext| dir.join(format!("{name}.{}", ext.to_ascii_lowercase()))).find(|p| is_executable(p))
 }
 
 pub struct ProcessOutput {
@@ -105,7 +118,7 @@ pub struct ProcessOutput {
 
 /// Runs `exe` with `input` on stdin. Errors carry the user-facing message (stderr when the command fails).
 pub fn run_process(exe: &Path, args: &[String], input: &str, timeout: Duration) -> Result<ProcessOutput, String> {
-    let mut child = Command::new(exe)
+    let mut child = crate::fsx::no_console(&mut Command::new(exe))
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -172,11 +185,14 @@ pub fn run_process(exe: &Path, args: &[String], input: &str, timeout: Duration) 
     if !detail.is_empty() {
         return Err(detail.to_string());
     }
-    use std::os::unix::process::ExitStatusExt;
-    Err(match status.signal() {
-        Some(sig) => format!("コマンドがシグナル {sig}で終了しました。"),
-        None => format!("コマンドが終了コード {}で終了しました。", status.code().unwrap_or(1)),
-    })
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(sig) = status.signal() {
+            return Err(format!("コマンドがシグナル {sig}で終了しました。"));
+        }
+    }
+    Err(format!("コマンドが終了コード {}で終了しました。", status.code().unwrap_or(1)))
 }
 
 /// A private temporary directory removed on drop.
@@ -185,7 +201,7 @@ pub struct TempDir(pub PathBuf);
 impl TempDir {
     pub fn new(prefix: &str) -> std::io::Result<Self> {
         let dir = std::env::temp_dir().join(format!("{prefix}{}", uuid::Uuid::new_v4().simple()));
-        std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
+        crate::fsx::create_private_dir(&dir)?;
         Ok(TempDir(dir))
     }
 }

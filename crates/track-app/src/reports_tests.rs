@@ -15,7 +15,7 @@ fn seed_week(db: &mut Db) {
 
 fn setup(cx: &mut TestAppContext) -> (gpui::Entity<crate::app::TrackApp>, &mut gpui::VisualTestContext, Fixture) {
     let (app, cx, f) = open_app_db(cx, seed_week);
-    cx.simulate_keystrokes("cmd-2");
+    cx.simulate_keystrokes("secondary-2");
     wait_io(cx);
     (app, cx, f)
 }
@@ -89,7 +89,7 @@ fn ai_setup<'a>(cx: &'a mut TestAppContext, ai_text: &'static str) -> (gpui::Ent
         },
     );
     fake_ai(&f.dir, ai_text);
-    cx.simulate_keystrokes("cmd-2");
+    cx.simulate_keystrokes("secondary-2");
     wait_io(cx);
     (app, cx, f)
 }

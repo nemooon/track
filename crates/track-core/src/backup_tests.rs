@@ -90,6 +90,7 @@ fn restore_replaces_and_reopens() {
     assert_eq!(titles(&db).len(), 2);
 }
 
+#[cfg(unix)]
 #[test]
 fn restore_aborts_when_safety_backup_fails() {
     use std::os::unix::fs::PermissionsExt;
@@ -170,4 +171,24 @@ fn released_connection_refuses_snapshots() {
     db.release_file().unwrap();
     assert_eq!(db.snapshot(&dir, true, root.path()).unwrap_err().code(), "db_unavailable");
     assert!(list_snapshots(&dir).is_empty());
+}
+
+/// Windows: while another program (the CLI) has the database open, restoring stops with a clear
+/// message and the current data stays as it was; once it is closed, restoring works.
+#[cfg(windows)]
+#[test]
+fn restore_waits_for_and_explains_another_open_connection() {
+    let (root, mut db, dir) = setup();
+    add(&mut db, "before");
+    let snap = db.snapshot(&dir, false, root.path()).unwrap();
+    add(&mut db, "after");
+    let other = rusqlite::Connection::open(root.path().join("data/track.db")).unwrap();
+    let _: i64 = other.query_row(r#"SELECT COUNT(*) FROM "TimeEntry""#, [], |r| r.get(0)).unwrap();
+    let err = db.restore(&snap.path, &dir, root.path()).unwrap_err();
+    assert_eq!(err.code(), "db_in_use", "{err}");
+    assert!(err.to_string().contains("track-cli"), "{err}");
+    assert_eq!(titles(&db).len(), 2, "the current data is untouched");
+    drop(other);
+    db.restore(&snap.path, &dir, root.path()).unwrap();
+    assert_eq!(titles(&db), vec!["before".to_string()]);
 }
