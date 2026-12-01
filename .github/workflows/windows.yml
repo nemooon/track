@@ -1,13 +1,40 @@
 name: Windows
 
+# ビルドとテストの結果が変わりうるファイルが変わったときだけ動かす（README や docs だけの変更では動かさない）。
+# main でも動かすのは、PR が使えるキャッシュを main が保存するため。push と pull_request の一覧は同じに保つ。
 on:
   push:
     branches: [main]
+    paths:
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      # クレートが include_str! などで埋め込むもの
+      - "database/**"
+      - "integrations/**"
+      - "packaging/**"
+      - ".github/workflows/windows.yml"
   pull_request:
+    paths:
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      # クレートが include_str! などで埋め込むもの
+      - "database/**"
+      - "integrations/**"
+      - "packaging/**"
+      - ".github/workflows/windows.yml"
   workflow_dispatch:
 
 permissions:
   contents: read
+
+# 同じブランチ（PR）で新しい実行が始まったら、古いほうを止める。
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
