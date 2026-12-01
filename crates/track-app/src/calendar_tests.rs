@@ -1069,10 +1069,10 @@ fn footer_dots_wrap_after_twenty(cx: &mut TestAppContext) {
     assert!(footer.top() <= first.top() && last.bottom() <= footer.bottom(), "all inside the footer");
 }
 
-/// A narrow window keeps each day's total inside its own column: the dots give way instead
-/// of pushing the total into the next day's column (#6).
+/// A narrow window keeps each day's total inside its own column: with no room for a row of
+/// dots beside the total, the dots are left out on every day and only the totals show (#6).
 #[gpui::test]
-fn footer_total_stays_in_its_column_when_narrow(cx: &mut TestAppContext) {
+fn footer_drops_the_dots_when_the_columns_are_narrow(cx: &mut TestAppContext) {
     let (app, cx, _f) = open_app_db(cx, |db| {
         insert_entry(db, "long", at(12, 6, 0), at(12, 22, 0), Some("p1"), "長い日");
     });
@@ -1088,14 +1088,33 @@ fn footer_total_stays_in_its_column_when_narrow(cx: &mut TestAppContext) {
         let total = cx.debug_bounds(Box::leak(format!("day-total-{date}").into_boxed_str())).expect("total");
         assert!(cell.size.width < px(180.), "the column is narrow: {cell:?}");
         assert!(cell.left() <= total.left() && total.right() <= cell.right(), "{date}: total {total:?} inside its column {cell:?}");
+        assert!(cell.top() <= total.top() && total.bottom() <= cell.bottom(), "{date}: total {total:?} inside its cell {cell:?}");
     }
-    // The 12th's 21 dots wrap within the space left of the total.
-    let total = cx.debug_bounds("day-total-2026-11-12").unwrap();
+    assert!(cx.debug_bounds("day-dot-2026-11-12-0").is_none(), "no dots in a narrow column");
+    // Widened again, the dots come back twenty to a row, inside the cell and left of the total.
+    cx.simulate_resize(gpui::size(px(1600.), px(700.)));
+    cx.run_until_parked();
     let cell = cx.debug_bounds("day-foot-2026-11-12").unwrap();
+    let total = cx.debug_bounds("day-total-2026-11-12").unwrap();
+    let first = cx.debug_bounds("day-dot-2026-11-12-0").expect("dots in a wide column");
     for i in 0..21 {
         let dot = cx.debug_bounds(Box::leak(format!("day-dot-2026-11-12-{i}").into_boxed_str())).expect("dot");
         assert!(cell.left() <= dot.left() && dot.right() <= total.left(), "dot {i} {dot:?} left of the total {total:?}");
+        assert!(cell.top() <= dot.top() && dot.bottom() <= cell.bottom(), "dot {i} {dot:?} inside the cell {cell:?}");
     }
+    assert_eq!(cx.debug_bounds("day-dot-2026-11-12-19").unwrap().top(), first.top(), "twenty in the first row");
+}
+
+/// The footer shows dots only when a full row of twenty fits beside the widest total.
+#[test]
+fn footer_dots_fit_beside_the_total() {
+    use crate::calendar::footer_dots_fit;
+    // 1 + 16 (border, padding) + 118 (dots) + 8 (gap) = 143, then about 7.8px a character.
+    assert!(footer_dots_fit(200., 4), "「7.5h」 in a wide column");
+    assert!(!footer_dots_fit(150., 4), "「7.5h」 in a narrow column");
+    assert!(footer_dots_fit(180., 4), "「7.5h」 just fits");
+    assert!(!footer_dots_fit(180., 7), "「7h 30m」 is wider");
+    assert!(!footer_dots_fit(0., 0));
 }
 
 /// The arrows move the selection: → / ← to the nearest block beside, ↓ / ↑ in time order. They

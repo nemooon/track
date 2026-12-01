@@ -404,10 +404,15 @@ impl CalendarView {
             }))
     }
 
-    /// One row under the grid with each day's total, in line with the day columns.
-    fn render_day_footer(&self, days: &[NaiveDate], cx: &mut Context<Self>) -> impl IntoElement {
+    /// One row under the grid with each day's total, in line with the day columns. When the
+    /// columns are too narrow for a row of dots beside the widest total, the dots are left out
+    /// on every day and only the totals show.
+    fn render_day_footer(&self, days: &[NaiveDate], window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
         let scheduled = self.state.read(cx).data.as_ref().map(|data| track_core::repo::scheduled_minutes(&data.settings)).unwrap_or(0);
+        let column_px = (f32::from(window.viewport_size().width) - GUTTER_PX) / days.len().max(1) as f32;
+        let widest = days.iter().map(|&d| self.duration(day_total_minutes(self.cache.entries(), d), cx).chars().count()).max().unwrap_or(0);
+        let show_dots = footer_dots_fit(column_px, widest);
         div()
             .debug_selector(|| "day-footer".into())
             .flex()
@@ -430,24 +435,27 @@ impl CalendarView {
                     .h(px(28.))
                     .flex()
                     .items_center()
-                    .justify_between()
+                    // The dots at the left and the total at the right; without the dots the total
+                    // keeps to the right.
+                    .map(|c| if show_dots { c.justify_between() } else { c.justify_end() })
                     .gap_2()
                     .border_l_1()
                     .border_color(p.border)
                     .px_2()
                     .text_xs()
-                    // A narrow column keeps the total inside it: the dots give way, not the total.
+                    // Whatever the estimate misses stays inside the column.
                     .overflow_hidden()
-                    // Twenty to a row (a long day wraps under the first twenty); a narrow column
-                    // squeezes the rows shorter so the dots wrap sooner.
-                    .child(div().debug_selector(move || format!("day-dots-{d}")).flex_1().min_w_0().max_w(px(FOOTER_DOT * FOOTER_ROW as f32 + FOOTER_DOT_GAP * (FOOTER_ROW - 1) as f32)).flex().flex_wrap().gap(px(FOOTER_DOT_GAP)).children(dots.into_iter().enumerate().map(|(i, project)| {
-                        let color = project.and_then(|id| colors.get(&id).cloned()).filter(|c| !c.is_empty());
-                        div()
-                            .debug_selector(move || format!("day-dot-{d}-{i}"))
-                            .flex_none()
-                            .size(px(FOOTER_DOT))
-                            .bg(hex(color.as_deref().unwrap_or(NO_PROJECT)))
-                    })))
+                    // Twenty to a row (a long day wraps under the first twenty).
+                    .when(show_dots, |c| {
+                        c.child(div().debug_selector(move || format!("day-dots-{d}")).flex_none().w(px(FOOTER_DOTS_WIDTH)).flex().flex_wrap().gap(px(FOOTER_DOT_GAP)).children(dots.into_iter().enumerate().map(|(i, project)| {
+                            let color = project.and_then(|id| colors.get(&id).cloned()).filter(|c| !c.is_empty());
+                            div()
+                                .debug_selector(move || format!("day-dot-{d}-{i}"))
+                                .flex_none()
+                                .size(px(FOOTER_DOT))
+                                .bg(hex(color.as_deref().unwrap_or(NO_PROJECT)))
+                        })))
+                    })
                     .child(
                         div()
                             .debug_selector(move || format!("day-total-{d}"))
@@ -1365,7 +1373,7 @@ impl Render for CalendarView {
                     .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
                     .child(div().flex().items_start().child(self.render_gutter(p, hour_px)).child(div().flex_1().flex().items_start().children(columns))),
             )
-            .child(self.render_day_footer(&days, cx))
+            .child(self.render_day_footer(&days, window, cx))
             .children(picker_overlay)
     }
 }
@@ -1377,6 +1385,16 @@ const FOOTER_ROW: usize = 20;
 /// A footer dot's side and the space between dots.
 const FOOTER_DOT: f32 = 4.;
 const FOOTER_DOT_GAP: f32 = 2.;
+/// A full row of footer dots.
+const FOOTER_DOTS_WIDTH: f32 = FOOTER_DOT * FOOTER_ROW as f32 + FOOTER_DOT_GAP * (FOOTER_ROW - 1) as f32;
+
+/// Whether a footer cell `column_px` wide fits a full row of dots beside a total of
+/// `total_chars` characters: the cell's left border and `px_2` padding, the dots, the `gap_2`,
+/// and the total in MONO at `text_xs` (12px; an advance of about 0.6em, rounded up for room).
+pub(crate) fn footer_dots_fit(column_px: f32, total_chars: usize) -> bool {
+    const CHAR_PX: f32 = 12. * 0.65;
+    1. + 16. + FOOTER_DOTS_WIDTH + 8. + total_chars as f32 * CHAR_PX <= column_px
+}
 
 /// Where 複製 puts a copy of an entry spanning `start`–`end` (minutes into its day): right after
 /// it, the same length; one that would run past 24:00 ends there instead.
