@@ -16,10 +16,15 @@ jobs:
       - name: チェックアウト
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      # rust-toolchain.toml の版を rustup が入れる。
-      - name: ビルド
-        run: cargo build --workspace
+      # rust-toolchain.toml の版を rustup が入れる。CI では clippy が付いてこないので足す。
+      - name: Rust を用意する
+        run: rustup component add clippy
 
+      # 依存のクレート（GPUI など）のビルド結果を次の実行に引き継ぐ。
+      - name: ビルド結果のキャッシュ
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      # テストがアプリと track-cli もビルドするので、別のビルドの手順は置かない。
       - name: テスト
         run: cargo test --workspace
 
