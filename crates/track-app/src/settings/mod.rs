@@ -5,7 +5,7 @@ use crate::app::AppState;
 use crate::ui::theme::*;
 use gpui::{
     AnyWindowHandle, App, AppContext, Bounds, Context, Entity, FontWeight, Global, InteractiveElement, IntoElement, ParentElement, Render,
-    StatefulInteractiveElement, Styled, TitlebarOptions, WeakEntity, Window, WindowBounds, WindowOptions, div, prelude::FluentBuilder, px, size,
+    StatefulInteractiveElement, Styled, WeakEntity, Window, WindowBounds, WindowOptions, div, prelude::FluentBuilder, px, size,
 };
 use gpui_component::{Icon, IconName, Root};
 
@@ -140,7 +140,7 @@ impl SettingsWindow {
                 .id("settings-drag")
                 .debug_selector(|| "settings-drag".into())
                 .flex_shrink_0()
-                .h(px(40.))
+                .h(px(if crate::ui::caption::SHOWN { 8. } else { 40. }))
                 .on_mouse_down(gpui::MouseButton::Left, |ev, window, _| {
                     if ev.click_count == 2 {
                         window.titlebar_double_click();
@@ -186,7 +186,7 @@ impl Render for SettingsWindow {
             .flex()
             .bg(p.bg)
             .text_color(p.text)
-            .font_family(".SystemUIFont")
+            .font_family(crate::ui::theme::UI_FONT)
             .child(self.render_sidebar(cx))
             .child(
                 div()
@@ -239,7 +239,7 @@ pub fn open_settings(state: Entity<AppState>, cx: &mut App) {
     let opened = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitlebarOptions { title: Some("設定".into()), appears_transparent: true, traffic_light_position: Some(crate::ui::theme::traffic_light_position()) }),
+            titlebar: Some(crate::ui::caption::secondary_titlebar("設定")),
             window_min_size: Some(size(px(640.), px(420.))),
             ..Default::default()
         },

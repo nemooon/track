@@ -400,7 +400,7 @@ impl Render for ProjectPicker {
                         .text_color(p.on_color)
                         .cursor_pointer()
                         .hover(move |s| s.bg(p.primary_hover))
-                        .child("作成 (⌘↵)")
+                        .child(format!("作成 ({})", crate::actions::key_label("⌘↵")))
                         .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
                 ),
             )

@@ -159,7 +159,7 @@ fn picker_creates_entry_with_project_title_and_locked_tag(cx: &mut TestAppContex
     wait_io(cx); // titles
     cx.simulate_input("定例");
     cx.simulate_keystrokes("down enter"); // first suggestion → 定例会議
-    cx.simulate_keystrokes("cmd-enter");
+    cx.simulate_keystrokes("secondary-enter");
     wait_io(cx);
     let created = created_on_12th(&f);
     assert_eq!(created.len(), 1);
@@ -187,7 +187,7 @@ fn picker_ignores_enter_while_ime_is_composing(cx: &mut TestAppContext) {
         title.update(cx, |s, cx| s.replace_and_mark_text_in_range(None, "てい", None, window, cx));
     });
     cx.simulate_keystrokes("enter");
-    cx.simulate_keystrokes("cmd-enter");
+    cx.simulate_keystrokes("secondary-enter");
     wait_io(cx);
     let created = created_on_12th(&f);
     assert!(created.iter().all(|e| e.title.as_deref() != Some("ていれい会議")), "{created:?}");
@@ -231,7 +231,7 @@ fn changing_period_mid_drag_cancels_instead_of_saving_elsewhere(cx: &mut TestApp
     let b = cx.debug_bounds("entry-a").expect("entry block");
     cx.simulate_mouse_down(b.center(), MouseButton::Left, Modifiers::none());
     cx.simulate_mouse_move(point(b.center().x, b.center().y + px(HOUR / 2.)), Some(MouseButton::Left), Modifiers::none());
-    cx.simulate_keystrokes("cmd-]");
+    cx.simulate_keystrokes("secondary-]");
     cx.simulate_mouse_up(point(b.center().x, b.center().y + px(HOUR / 2.)), MouseButton::Left, Modifiers::none());
     wait_io(cx);
     assert_eq!(app.read_with(cx, |a, cx| a.calendar.read(cx).drag.clone()), DragState::Idle);
@@ -291,7 +291,7 @@ fn selection_leaves_the_status_bar_when_off_screen(cx: &mut TestAppContext) {
     let (_app, cx, _f) = setup(cx);
     click(cx, "entry-a");
     assert!(cx.debug_bounds("status-selection").is_some());
-    cx.simulate_keystrokes("cmd-]");
+    cx.simulate_keystrokes("secondary-]");
     wait_io(cx);
     assert!(cx.debug_bounds("status-selection").is_none(), "the selected entry is not on screen any more");
 }
@@ -393,7 +393,7 @@ fn all_day_is_made_through_the_picker_and_counts_once(cx: &mut TestAppContext) {
     click(cx, "project-p1");
     wait_io(cx);
     cx.simulate_input("客先");
-    cx.simulate_keystrokes("cmd-enter");
+    cx.simulate_keystrokes("secondary-enter");
     wait_io(cx);
     let e = f.db().direct_entry(day(12)).unwrap().expect("an all-day entry");
     assert_eq!(e.project_id.as_deref(), Some("p1"));
@@ -411,7 +411,7 @@ fn all_day_can_be_made_without_a_project(cx: &mut TestAppContext) {
     start_all_day(&app, cx);
     click(cx, "project-none");
     wait_io(cx);
-    cx.simulate_keystrokes("cmd-enter");
+    cx.simulate_keystrokes("secondary-enter");
     wait_io(cx);
     let e = f.db().direct_entry(day(12)).unwrap().expect("an all-day entry");
     assert_eq!(e.project_id, None);
@@ -831,7 +831,7 @@ fn shift_click_adds_and_removes_entries(cx: &mut TestAppContext) {
 fn cmd_a_selects_the_shown_entries(cx: &mut TestAppContext) {
     let (app, cx, _f) = setup_two(cx);
     click(cx, "entry-a");
-    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_keystrokes("secondary-a");
     assert_eq!(selection(&app, cx), vec!["a".to_string(), "b".to_string()]);
 }
 
@@ -863,15 +863,15 @@ fn deleting_several_is_one_notice_undone_together(cx: &mut TestAppContext) {
 fn cmd_z_undoes_the_last_deletion(cx: &mut TestAppContext) {
     let (app, cx, f) = setup_two(cx);
     click(cx, "entry-a");
-    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_keystrokes("secondary-a");
     cx.simulate_keystrokes("backspace");
     wait_io(cx);
     assert_eq!(f.db().entries(at(12, 0, 0), at(14, 0, 0)).unwrap().len(), 0);
-    cx.simulate_keystrokes("cmd-z");
+    cx.simulate_keystrokes("secondary-z");
     wait_io(cx);
     assert_eq!(f.db().entries(at(12, 0, 0), at(14, 0, 0)).unwrap().len(), 2, "both back");
     assert!(app.read_with(cx, |a, cx| a.state.read(cx).history.items[0].undo == crate::app::UndoState::Done), "the notice says it was undone");
-    cx.simulate_keystrokes("cmd-z");
+    cx.simulate_keystrokes("secondary-z");
     wait_io(cx);
     assert_eq!(f.db().entries(at(12, 0, 0), at(14, 0, 0)).unwrap().len(), 2, "nothing more to undo");
 }
@@ -885,19 +885,19 @@ fn shown_count(f: &Fixture) -> usize {
 fn cmd_shift_z_redoes_the_deletion(cx: &mut TestAppContext) {
     let (app, cx, f) = setup_two(cx);
     click(cx, "entry-a");
-    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_keystrokes("secondary-a");
     cx.simulate_keystrokes("backspace");
     wait_io(cx);
-    cx.simulate_keystrokes("cmd-z");
+    cx.simulate_keystrokes("secondary-z");
     wait_io(cx);
     assert_eq!(shown_count(&f), 2);
-    cx.simulate_keystrokes("cmd-shift-z");
+    cx.simulate_keystrokes("secondary-shift-z");
     wait_io(cx);
     assert_eq!(shown_count(&f), 0, "deleted again");
     assert_eq!(app.read_with(cx, |a, cx| a.state.read(cx).history.items[0].text.clone()), "2件削除しました", "a new notice");
-    cx.simulate_keystrokes("cmd-shift-z");
+    cx.simulate_keystrokes("secondary-shift-z");
     wait_io(cx);
-    cx.simulate_keystrokes("cmd-z");
+    cx.simulate_keystrokes("secondary-z");
     wait_io(cx);
     assert_eq!(shown_count(&f), 2, "back once more");
 }
@@ -915,7 +915,7 @@ fn undo_from_the_panel_can_be_redone(cx: &mut TestAppContext) {
     let b = cx.debug_bounds("entry-b").unwrap();
     cx.simulate_click(b.center(), Modifiers::none());
     cx.simulate_keystrokes("escape");
-    cx.simulate_keystrokes("cmd-shift-z");
+    cx.simulate_keystrokes("secondary-shift-z");
     wait_io(cx);
     assert_eq!(shown_count(&f), 1, "a deleted again");
     assert!(f.db().entries(at(12, 0, 0), at(14, 0, 0)).unwrap().iter().all(|e| e.title.as_deref() == Some("作業b")));
@@ -928,12 +928,12 @@ fn a_new_deletion_clears_the_redo(cx: &mut TestAppContext) {
     click(cx, "entry-a");
     cx.simulate_keystrokes("backspace");
     wait_io(cx);
-    cx.simulate_keystrokes("cmd-z");
+    cx.simulate_keystrokes("secondary-z");
     wait_io(cx);
     click(cx, "entry-b");
     cx.simulate_keystrokes("backspace");
     wait_io(cx);
-    cx.simulate_keystrokes("cmd-shift-z");
+    cx.simulate_keystrokes("secondary-shift-z");
     wait_io(cx);
     assert_eq!(shown_count(&f), 1, "the restored a stays");
 }

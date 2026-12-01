@@ -7,24 +7,24 @@ use gpui::TestAppContext;
 fn shortcuts_switch_pages_and_move_period(cx: &mut TestAppContext) {
     let (app, cx) = open_app(cx);
     let start = app.read_with(cx, |a, cx| a.calendar.read(cx).anchor);
-    cx.simulate_keystrokes("cmd-]");
+    cx.simulate_keystrokes("secondary-]");
     assert_eq!(app.read_with(cx, |a, cx| a.calendar.read(cx).anchor), start + Duration::days(7));
-    cx.simulate_keystrokes("cmd-t");
+    cx.simulate_keystrokes("secondary-t");
     assert_eq!(app.read_with(cx, |a, cx| a.calendar.read(cx).anchor), Local::now().date_naive());
-    cx.simulate_keystrokes("cmd-2");
+    cx.simulate_keystrokes("secondary-2");
     assert_eq!(app.read_with(cx, |a, _| a.page), Page::Reports);
-    cx.simulate_keystrokes("cmd-[");
+    cx.simulate_keystrokes("secondary-[");
     assert_eq!(app.read_with(cx, |a, cx| a.reports.read(cx).anchor), Local::now().date_naive() - Duration::days(7));
-    cx.simulate_keystrokes("cmd-1");
+    cx.simulate_keystrokes("secondary-1");
     assert_eq!(app.read_with(cx, |a, _| a.page), Page::Calendar);
 }
 
 #[gpui::test]
 fn zoom_shortcuts_clamp_and_persist(cx: &mut TestAppContext) {
     let (app, cx) = open_app(cx);
-    cx.simulate_keystrokes("cmd-= cmd-= cmd-=");
+    cx.simulate_keystrokes("secondary-= secondary-= secondary-=");
     assert_eq!(app.read_with(cx, |a, cx| a.state.read(cx).persist.zoom_index), 2);
-    cx.simulate_keystrokes("cmd-- cmd-- cmd-- cmd--");
+    cx.simulate_keystrokes("secondary-- secondary-- secondary-- secondary--");
     assert_eq!(app.read_with(cx, |a, cx| a.state.read(cx).persist.zoom_index), 0);
 }
 
@@ -82,7 +82,7 @@ fn loads_reference_data_from_the_db(cx: &mut TestAppContext) {
 fn calendar_shows_error_when_entries_fail(cx: &mut TestAppContext) {
     let (app, cx, f) = crate::testing::open_app_db(cx, |_| {});
     f.data.fail_ops(&["entries"]);
-    cx.simulate_keystrokes("cmd-]");
+    cx.simulate_keystrokes("secondary-]");
     settle(cx);
     assert!(app.read_with(cx, |a, cx| a.calendar.read(cx).load_error.is_some()));
     assert!(cx.debug_bounds("calendar-retry").is_some(), "retry button shown");
@@ -92,7 +92,7 @@ fn calendar_shows_error_when_entries_fail(cx: &mut TestAppContext) {
 fn reports_show_error_instead_of_loading_forever(cx: &mut TestAppContext) {
     let (app, cx, f) = crate::testing::open_app_db(cx, |_| {});
     f.data.fail_ops(&["report"]);
-    cx.simulate_keystrokes("cmd-2");
+    cx.simulate_keystrokes("secondary-2");
     settle(cx);
     assert!(app.read_with(cx, |a, cx| a.reports.read(cx).error.is_some()));
     assert!(cx.debug_bounds("reports-retry").is_some(), "retry button shown");
@@ -106,7 +106,7 @@ fn failed_child_rows_do_not_stay_loading(cx: &mut TestAppContext) {
         |db| crate::testing::insert_entry(db, "e1", crate::testing::local(today, 0, 0), crate::testing::local(today, 1, 0), Some("p1"), "x"),
     );
     f.data.fail_ops(&["report_entries"]);
-    cx.simulate_keystrokes("cmd-2");
+    cx.simulate_keystrokes("secondary-2");
     settle(cx);
     let b = cx.debug_bounds("row-p1").expect("row");
     cx.simulate_click(b.center(), gpui::Modifiers::none());
@@ -665,7 +665,7 @@ fn cmd_w_closes_the_skills_window(cx: &mut TestAppContext) {
     let mut w = open_skills(&app, cx);
     assert_eq!(cx.update(|_, cx| cx.windows().len()), 2);
     w.update(|window, _| window.activate_window());
-    w.simulate_keystrokes("cmd-w");
+    w.simulate_keystrokes("secondary-w");
     settle(cx);
     assert_eq!(cx.update(|_, cx| cx.windows().len()), 1, "⌘W closes it");
 }
@@ -691,7 +691,7 @@ fn cmd_w_closes_the_other_windows(cx: &mut TestAppContext) {
         let mut w = gpui::VisualTestContext::from_window(handle, cx);
         w.run_until_parked();
         w.update(|window, _| window.activate_window());
-        w.simulate_keystrokes("cmd-w");
+        w.simulate_keystrokes("secondary-w");
     };
 
     cx.dispatch_action(crate::actions::ShowAbout);
@@ -719,7 +719,7 @@ fn cmd_w_closes_the_other_windows(cx: &mut TestAppContext) {
     // The main window closes too, like any Mac app; ⌘1 brings it back with the same data.
     let state = _app.read_with(cx, |a, _| a.state.clone());
     cx.update(|window, _| window.activate_window());
-    cx.simulate_keystrokes("cmd-w");
+    cx.simulate_keystrokes("secondary-w");
     let app_cx: &mut TestAppContext = &mut cx.cx;
     app_cx.run_until_parked();
     assert_eq!(app_cx.update(|cx| cx.windows().len()), 0, "the main window closes");
@@ -735,13 +735,14 @@ fn cmd_w_closes_the_other_windows(cx: &mut TestAppContext) {
 }
 
 /// ⌘0 brings the main window back (the Window menu's 「Track」), as Mac apps do.
+#[cfg(target_os = "macos")]
 #[gpui::test]
 fn cmd_0_shows_the_main_window(cx: &mut TestAppContext) {
     let (_app, cx) = open_app(cx);
     let keys = cx.update(|window, _| window.bindings_for_action(&crate::actions::ShowMainWindow).into_iter().map(|b| format!("{:?}", b.keystrokes())).collect::<Vec<_>>());
     assert!(keys.iter().any(|k| k.contains("platform: true") && k.contains("key: \"0\"")), "bound to ⌘0: {keys:?}");
     cx.update(|window, _| window.activate_window());
-    cx.simulate_keystrokes("cmd-w");
+    cx.simulate_keystrokes("secondary-w");
     let app_cx: &mut TestAppContext = &mut cx.cx;
     app_cx.run_until_parked();
     assert_eq!(app_cx.update(|cx| cx.windows().len()), 0);
@@ -751,6 +752,7 @@ fn cmd_0_shows_the_main_window(cx: &mut TestAppContext) {
 }
 
 /// The Window menu's usual keys: ⌘M しまう, ⌃⌘F フルスクリーン.
+#[cfg(target_os = "macos")]
 #[gpui::test]
 fn window_menu_keys_are_the_usual_ones(cx: &mut TestAppContext) {
     let (_app, cx) = open_app(cx);
@@ -797,4 +799,54 @@ fn an_outdated_skill_is_told_and_updated_from_the_history(cx: &mut TestAppContex
     click_sel(cx, "status-history-undo-0");
     assert_eq!(integration_status(home.path(), IntegrationKind::Codex, true), IntegrationStatus::Installed, "updated");
     assert!(cx.debug_bounds("status-history-done-0").is_some(), "the row says so");
+}
+
+/// Windows: minimise, maximise and close sit flush with the header's right edge, full height and
+/// 46px wide, after the 「…」 menu; the tabs start near the left edge (no room for traffic lights).
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn windows_header_has_caption_buttons_on_the_right(cx: &mut TestAppContext) {
+    let (_app, cx) = open_app(cx);
+    let header = cx.debug_bounds("app-header").expect("header");
+    let ids = ["caption-minimize", "caption-maximize", "caption-close"];
+    let b = ids.map(|id| cx.debug_bounds(id).unwrap_or_else(|| panic!("{id}")));
+    for (id, b) in ids.iter().zip(b) {
+        assert_eq!(b.size.width, crate::ui::caption::BUTTON_WIDTH, "{id} width");
+        assert_eq!((b.top(), b.bottom()), (header.top(), header.bottom() - gpui::px(1.)), "{id} fills the header (above its border)");
+    }
+    assert!(b[0].right() <= b[1].left() && b[1].right() <= b[2].left(), "in order");
+    assert_eq!(b[2].right(), header.right(), "close is at the very edge");
+    let menu = cx.debug_bounds("app-menu").expect("app menu");
+    assert!(menu.right() <= b[0].left(), "the 「…」 menu comes before them");
+    let tab = cx.debug_bounds("tab-calendar").unwrap();
+    assert!(tab.left() - header.left() < gpui::px(20.), "no gap for traffic lights: {tab:?}");
+}
+
+/// Windows keys: Ctrl for the main shortcuts, F11 for full screen, Ctrl+Y for redo; nothing for
+/// quitting (Alt+F4 is the system's), minimising or bringing back the main window.
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn windows_keys_follow_windows_habits(cx: &mut TestAppContext) {
+    let (_app, cx) = open_app(cx);
+    let keys = |cx: &mut gpui::VisualTestContext, action: &dyn gpui::Action| cx.update(|window, _| window.bindings_for_action(action).into_iter().map(|b| format!("{:?}", b.keystrokes())).collect::<Vec<_>>().join(" "));
+    let calendar = keys(cx, &crate::actions::ShowCalendar);
+    assert!(calendar.contains("control: true") && !calendar.contains("platform: true") && calendar.contains("key: \"1\""), "Ctrl+1: {calendar}");
+    let full = keys(cx, &crate::actions::ToggleFullScreen);
+    assert!(full.contains("key: \"f11\""), "F11: {full}");
+    for (name, action) in [("quit", &crate::actions::Quit as &dyn gpui::Action), ("minimise", &crate::actions::Minimize), ("main window", &crate::actions::ShowMainWindow)] {
+        assert_eq!(keys(cx, action), "", "no key for {name}");
+    }
+}
+
+/// Windows: the 「…」 menu also holds what the macOS menu bar has (report an issue, quit).
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn windows_app_menu_has_the_menu_bar_items(cx: &mut TestAppContext) {
+    let (_app, cx) = open_app(cx);
+    let button = cx.debug_bounds("app-menu").expect("app menu");
+    cx.simulate_click(button.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    for id in ["app-menu-settings", "app-menu-report", "app-menu-quit"] {
+        assert!(cx.debug_bounds(id).is_some(), "{id}");
+    }
 }

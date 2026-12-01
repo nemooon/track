@@ -26,6 +26,18 @@ pub fn create_private_dir(dir: &Path) -> std::io::Result<()> {
     DirBuilder::new().create(dir)
 }
 
+/// On Windows, runs a console program without opening a console window (the app has none to
+/// share); does nothing elsewhere.
+pub fn no_console(command: &mut std::process::Command) -> &mut std::process::Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
+}
+
 /// Unix: a file with an execute bit. Windows: a file whose extension is in `PATHEXT`.
 pub fn is_executable(p: &Path) -> bool {
     let Ok(m) = std::fs::metadata(p) else { return false };

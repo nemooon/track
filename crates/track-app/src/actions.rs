@@ -2,29 +2,46 @@ use gpui::{App, KeyBinding, Menu, MenuItem, OsAction, SystemMenuType, actions};
 
 actions!(track, [ShowCalendar, ShowReports, PrevPeriod, NextPeriod, Today, ZoomIn, ZoomOut, InstallIntegrations, OpenSettings, ShowAbout, CheckForUpdates, CloseWindow, ShowMainWindow, Minimize, Zoom, ToggleFullScreen, BringAllToFront, ReportIssue, Quit]);
 
+/// `secondary!("a")`: ⌘A on macOS, Ctrl+A elsewhere (`KeyBinding::new` can't read gpui's
+/// `secondary-` itself).
+macro_rules! secondary {
+    ($key:literal) => {
+        if cfg!(target_os = "macos") { concat!("cmd-", $key) } else { concat!("ctrl-", $key) }
+    };
+}
+
+/// The main modifier is ⌘ on macOS and Ctrl elsewhere. Windows leaves out what its users don't expect:
+/// quitting is Alt+F4 (the system's), full screen is F11, redo is also Ctrl+Y, and there is no
+/// minimise key nor one to bring back the main window (closing it quits).
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
-        KeyBinding::new("cmd-1", ShowCalendar, None),
-        KeyBinding::new("cmd-2", ShowReports, None),
-        KeyBinding::new("cmd-[", PrevPeriod, None),
-        KeyBinding::new("cmd-]", NextPeriod, None),
-        KeyBinding::new("cmd-t", Today, None),
-        KeyBinding::new("cmd-=", ZoomIn, None),
-        KeyBinding::new("cmd-+", ZoomIn, None),
-        KeyBinding::new("cmd--", ZoomOut, None),
-        KeyBinding::new("cmd-q", Quit, None),
-        KeyBinding::new("cmd-,", OpenSettings, None),
+        KeyBinding::new(secondary!("1"), ShowCalendar, None),
+        KeyBinding::new(secondary!("2"), ShowReports, None),
+        KeyBinding::new(secondary!("["), PrevPeriod, None),
+        KeyBinding::new(secondary!("]"), NextPeriod, None),
+        KeyBinding::new(secondary!("t"), Today, None),
+        KeyBinding::new(secondary!("="), ZoomIn, None),
+        KeyBinding::new(secondary!("+"), ZoomIn, None),
+        KeyBinding::new(secondary!("-"), ZoomOut, None),
+        KeyBinding::new(secondary!(","), OpenSettings, None),
         // Closes the window in front when it handles it (the skills window); the main window doesn't.
-        KeyBinding::new("cmd-w", CloseWindow, None),
-        KeyBinding::new("cmd-0", ShowMainWindow, None),
-        KeyBinding::new("cmd-m", Minimize, None),
-        KeyBinding::new("ctrl-cmd-f", ToggleFullScreen, None),
+        KeyBinding::new(secondary!("w"), CloseWindow, None),
         // In the calendar: ⌘A selects the shown entries, ⌘Z brings back the last deletion, ⌘⇧Z
         // deletes it again.
-        KeyBinding::new("cmd-a", gpui_component::input::SelectAll, Some("Calendar")),
-        KeyBinding::new("cmd-z", gpui_component::input::Undo, Some("Calendar")),
-        KeyBinding::new("cmd-shift-z", gpui_component::input::Redo, Some("Calendar")),
+        KeyBinding::new(secondary!("a"), gpui_component::input::SelectAll, Some("Calendar")),
+        KeyBinding::new(secondary!("z"), gpui_component::input::Undo, Some("Calendar")),
+        KeyBinding::new(secondary!("shift-z"), gpui_component::input::Redo, Some("Calendar")),
     ]);
+    if cfg!(target_os = "macos") {
+        cx.bind_keys([
+            KeyBinding::new("cmd-q", Quit, None),
+            KeyBinding::new("cmd-0", ShowMainWindow, None),
+            KeyBinding::new("cmd-m", Minimize, None),
+            KeyBinding::new("ctrl-cmd-f", ToggleFullScreen, None),
+        ]);
+    } else {
+        cx.bind_keys([KeyBinding::new("f11", ToggleFullScreen, None), KeyBinding::new("ctrl-y", gpui_component::input::Redo, Some("Calendar"))]);
+    }
     // ⌘W closes the window in front, the main window included.
     cx.on_action(|_: &CloseWindow, cx| {
         if let Some(window) = cx.active_window() {
@@ -49,7 +66,7 @@ pub fn bind_keys(cx: &mut App) {
     cx.on_action(|_: &Zoom, cx| on_front(cx, |w| w.zoom_window()));
     cx.on_action(|_: &ToggleFullScreen, cx| on_front(cx, |w| w.toggle_fullscreen()));
     cx.on_action(|_: &BringAllToFront, cx| cx.activate(true));
-    cx.on_action(|_: &ReportIssue, cx| cx.open_url(&issue_url(env!("CARGO_PKG_VERSION"), &macos_version())));
+    cx.on_action(|_: &ReportIssue, cx| cx.open_url(&issue_url(env!("CARGO_PKG_VERSION"), &os_version())));
     // ⌘0: the main window as it was (the Window menu's 「Track」).
     cx.on_action(|_: &ShowMainWindow, cx| crate::app::show_main_window(None, cx));
 }
@@ -120,7 +137,8 @@ fn encode(s: &str) -> String {
 }
 
 /// 「macOS 15.1」 from sw_vers, or just 「macOS」.
-fn macos_version() -> String {
+#[cfg(target_os = "macos")]
+fn os_version() -> String {
     std::process::Command::new("/usr/bin/sw_vers")
         .arg("-productVersion")
         .output()
@@ -128,6 +146,23 @@ fn macos_version() -> String {
         .and_then(|o| String::from_utf8(o.stdout).ok())
         .map(|v| format!("macOS {}", v.trim()))
         .unwrap_or_else(|| "macOS".into())
+}
+
+/// 「Windows 10.0.26100」 (the build tells Windows 10 and 11 apart), or just 「Windows」.
+#[cfg(not(target_os = "macos"))]
+fn os_version() -> String {
+    // `ver` prints 「Microsoft Windows [Version 10.0.26100.1234]」.
+    let version = track_core::fsx::no_console(std::process::Command::new("cmd").args(["/c", "ver"]))
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .and_then(|s| s.split_once("Version ").map(|(_, v)| v.trim().trim_end_matches(']').to_string()))
+        .filter(|v| !v.is_empty());
+    match version {
+        Some(v) => format!("{} {v}", std::env::consts::OS),
+        None => std::env::consts::OS.into(),
+    }
+    .replacen("windows", "Windows", 1)
 }
 
 /// Tells macOS which of our (Japanese) menus are the Window and Help menus, so it adds the window
@@ -157,5 +192,41 @@ pub fn register_system_menus() {
     }
     if let Some(menu) = submenu("ヘルプ") {
         app.setHelpMenu(Some(&menu));
+    }
+}
+
+/// A shortcut as written for macOS (「⌘,」「⌘⇧Z」「⌘↵」) in this platform's words: unchanged on
+/// macOS, 「Ctrl+,」「Ctrl+Shift+Z」「Ctrl+Enter」 elsewhere.
+pub fn key_label(mac: &str) -> gpui::SharedString {
+    if cfg!(target_os = "macos") {
+        return gpui::SharedString::new(mac);
+    }
+    let mut out = String::new();
+    for ch in mac.chars() {
+        match ch {
+            '⌘' => out.push_str("Ctrl+"),
+            '⇧' => out.push_str("Shift+"),
+            '⌥' => out.push_str("Alt+"),
+            '↵' => out.push_str("Enter"),
+            c => out.push(c),
+        }
+    }
+    out.into()
+}
+
+#[cfg(test)]
+mod key_label_tests {
+    use super::key_label;
+
+    #[test]
+    fn shortcuts_read_as_the_platform_writes_them() {
+        if cfg!(target_os = "macos") {
+            assert_eq!(key_label("⌘⇧Z").as_ref(), "⌘⇧Z");
+        } else {
+            assert_eq!(key_label("⌘,").as_ref(), "Ctrl+,");
+            assert_eq!(key_label("⌘⇧Z").as_ref(), "Ctrl+Shift+Z");
+            assert_eq!(key_label("⌘↵").as_ref(), "Ctrl+Enter");
+            assert_eq!(key_label("⌘-").as_ref(), "Ctrl+-");
+        }
     }
 }

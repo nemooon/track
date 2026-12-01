@@ -41,11 +41,25 @@ fn main() {
         cx.on_action(|_: &actions::ShowAbout, cx| crate::ui::about::open_about(cx));
         cx.on_action(|_: &actions::CheckForUpdates, cx| crate::ui::update::open_update(cx));
         let options = app::main_window_options(cx);
-        cx.open_window(options, |window, cx| {
+        let opened = cx.open_window(options, |window, cx| {
             let view = cx.new(|cx| app::TrackApp::new(window, cx));
             cx.new(|cx| Root::new(view, window, cx))
-        })
-        .unwrap();
+        });
+        if let Err(e) = opened {
+            // For example started from an SSH session, which has no desktop to show windows on.
+            eprintln!("Track のウインドウを開けません: {e:#}");
+            cx.quit();
+            return;
+        }
+        // Windows has no Dock or menu bar to bring the main window back: closing it quits.
+        if !cfg!(target_os = "macos") {
+            cx.on_window_closed(|cx, _| {
+                if app::main_window(cx).is_none() {
+                    cx.quit();
+                }
+            })
+            .detach();
+        }
         cx.activate(true);
     });
 }

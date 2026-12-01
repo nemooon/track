@@ -3,7 +3,7 @@
 use crate::ui::theme::*;
 use gpui::{
     AnyWindowHandle, App, AppContext, Context, Global, InteractiveElement, IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
-    TitlebarOptions, WeakEntity, Window, WindowBounds, WindowOptions, div, prelude::FluentBuilder, px, size,
+    WeakEntity, Window, WindowBounds, WindowOptions, div, prelude::FluentBuilder, px, size,
 };
 use gpui_component::Root;
 use gpui_component::text::TextView;
@@ -132,7 +132,7 @@ pub fn open_update(cx: &mut App) {
     let opened = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitlebarOptions { title: Some("アップデート".into()), appears_transparent: true, traffic_light_position: Some(traffic_light_position()) }),
+            titlebar: Some(crate::ui::caption::secondary_titlebar("アップデート")),
             is_minimizable: false,
             ..Default::default()
         },
@@ -233,7 +233,7 @@ fn download_help(p: Palette) -> gpui::Div {
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(div().flex_1().px_2().py_1().rounded_md().bg(p.surface).border_1().border_color(p.border).font_family("Menlo").text_size(px(11.)).text_color(p.text).child(track_core::update::QUARANTINE_COMMAND))
+                .child(div().flex_1().px_2().py_1().rounded_md().bg(p.surface).border_1().border_color(p.border).font_family(crate::ui::theme::MONO).text_size(px(11.)).text_color(p.text).child(track_core::update::QUARANTINE_COMMAND))
                 .child(button("update-quarantine-copy", "コピー", false, p).on_click(|_, _, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(track_core::update::QUARANTINE_COMMAND.into())))),
         )
 }

@@ -35,10 +35,10 @@ pub fn click(cx: &mut VisualTestContext, selector: &'static str) {
 fn cmd_comma_opens_single_settings_window(cx: &mut TestAppContext) {
     let (_app, cx) = open_app(cx);
     assert_eq!(window_count(cx), 1);
-    cx.simulate_keystrokes("cmd-,");
+    cx.simulate_keystrokes("secondary-,");
     cx.run_until_parked();
     assert_eq!(window_count(cx), 2);
-    cx.simulate_keystrokes("cmd-,");
+    cx.simulate_keystrokes("secondary-,");
     cx.run_until_parked();
     assert_eq!(window_count(cx), 2, "a second ⌘, brings the same window forward");
 }
@@ -55,7 +55,7 @@ fn header_menu_opens_settings(cx: &mut TestAppContext) {
 #[gpui::test]
 fn sidebar_switches_sections(cx: &mut TestAppContext) {
     let (_app, cx) = open_app(cx);
-    cx.simulate_keystrokes("cmd-,");
+    cx.simulate_keystrokes("secondary-,");
     cx.run_until_parked();
     let (mut scx, view) = settings_cx(cx);
     assert_eq!(view.read_with(&scx, |v, _| v.section), SettingsSection::Appearance, "opens on the first section");
@@ -82,7 +82,7 @@ fn saving_settings_refreshes_main_window(cx: &mut TestAppContext) {
 }
 
 fn open_section(cx: &mut VisualTestContext, nav: &'static str) -> (VisualTestContext, Entity<SettingsWindow>) {
-    cx.simulate_keystrokes("cmd-,");
+    cx.simulate_keystrokes("secondary-,");
     cx.run_until_parked();
     let (mut scx, view) = settings_cx(cx);
     click(&mut scx, nav);
@@ -716,7 +716,7 @@ fn pages_start_at_the_top_and_the_sidebar_drags_the_window(cx: &mut TestAppConte
 #[gpui::test]
 fn settings_open_on_the_first_section(cx: &mut TestAppContext) {
     let (_app, cx, _f) = open_app_db(cx, |_| {});
-    cx.simulate_keystrokes("cmd-,");
+    cx.simulate_keystrokes("secondary-,");
     cx.run_until_parked();
     let (mut scx, _view) = settings_cx(cx);
     assert!(scx.debug_bounds("appearance-system").is_some(), "外観 is first in the list, so it opens first");

@@ -5,7 +5,7 @@
 use crate::ui::theme::*;
 use gpui::{
     AnyWindowHandle, App, AppContext, Context, FontWeight, Global, InteractiveElement, IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled,
-    TitlebarOptions, WeakEntity, Window, WindowBounds, WindowOptions, div, prelude::FluentBuilder, px, size,
+    WeakEntity, Window, WindowBounds, WindowOptions, div, prelude::FluentBuilder, px, size,
 };
 use gpui_component::Root;
 use std::path::PathBuf;
@@ -48,7 +48,7 @@ pub fn open_integrations(home: PathBuf, cx: &mut App) {
     let opened = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitlebarOptions { title: Some(title.into()), appears_transparent: true, traffic_light_position: Some(traffic_light_position()) }),
+            titlebar: Some(crate::ui::caption::secondary_titlebar(title)),
             is_minimizable: false,
             ..Default::default()
         },

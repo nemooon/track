@@ -51,7 +51,10 @@ pub fn app_traffic_light_position() -> gpui::Point<gpui::Pixels> {
 }
 
 /// Numbers (durations, shares, clock times) use a fixed-width face, like Zed.
-pub const MONO: &str = "Menlo";
+pub const MONO: &str = if cfg!(target_os = "macos") { "Menlo" } else { "Consolas" };
+/// Interface text: the system face on macOS; on Windows the Japanese UI face (its Latin letters
+/// match the Japanese ones better than Segoe UI with a fallback).
+pub const UI_FONT: &str = if cfg!(target_os = "macos") { ".SystemUIFont" } else { "Yu Gothic UI" };
 
 /// Colours by meaning. Screens read these instead of raw shades, so a dark palette is just
 /// another set of values.
@@ -118,6 +121,10 @@ pub struct Palette {
     pub on_color: Hsla,
     /// Attention dot (pending AI change).
     pub warning: Hsla,
+    /// The Windows close button under the pointer, and its pressed shade (white symbol on both).
+    pub caption_close: Hsla,
+    pub caption_close_active: Hsla,
+    pub caption_close_text: Hsla,
 }
 
 impl gpui::Global for Palette {}
@@ -171,6 +178,9 @@ impl Palette {
             primary_hover: c(0xc4c9d1),
             on_color: c(0x1b1e24),
             warning: c(0xdfa35b),
+            caption_close: c(0xc42b1c),
+            caption_close_active: c(0xb22a1b),
+            caption_close_text: c(0xffffff),
         }
     }
 
@@ -218,6 +228,9 @@ impl Palette {
             primary_hover: c(0x3a3f45),
             on_color: c(0xffffff),
             warning: c(0xd97706),
+            caption_close: c(0xc42b1c),
+            caption_close_active: c(0xc84031),
+            caption_close_text: c(0xffffff),
         }
     }
 }
@@ -281,6 +294,9 @@ pub fn apply_theme(dark: bool, cx: &mut gpui::App) {
         t.title_bar_border = p.border;
         t.status_bar = p.surface;
         t.status_bar_border = p.border;
+        // Root sets these on every window (About, updates and the skills window included).
+        t.font_family = UI_FONT.into();
+        t.mono_font_family = MONO.into();
     });
     cx.refresh_windows();
 }

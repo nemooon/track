@@ -118,7 +118,7 @@ pub struct ProcessOutput {
 
 /// Runs `exe` with `input` on stdin. Errors carry the user-facing message (stderr when the command fails).
 pub fn run_process(exe: &Path, args: &[String], input: &str, timeout: Duration) -> Result<ProcessOutput, String> {
-    let mut child = Command::new(exe)
+    let mut child = crate::fsx::no_console(&mut Command::new(exe))
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

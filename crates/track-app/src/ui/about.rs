@@ -2,7 +2,7 @@
 //! name, the version, a link to the repository and the copyright. Opened from the header's menu and the Track menu.
 use crate::ui::theme::*;
 use gpui::{
-    AnyWindowHandle, App, AppContext, Context, Global, InteractiveElement, IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled, TitlebarOptions,
+    AnyWindowHandle, App, AppContext, Context, Global, InteractiveElement, IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled,
     WeakEntity, Window, WindowBounds, WindowOptions, div, px, size,
 };
 use gpui_component::Root;
@@ -42,7 +42,7 @@ pub fn open_about(cx: &mut App) {
     let opened = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitlebarOptions { title: Some("Track について".into()), appears_transparent: true, traffic_light_position: Some(traffic_light_position()) }),
+            titlebar: Some(crate::ui::caption::secondary_titlebar("Track について")),
             is_resizable: false,
             is_minimizable: false,
             ..Default::default()

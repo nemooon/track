@@ -1,5 +1,6 @@
 pub mod status_bar;
 pub mod app_menu;
+pub mod caption;
 pub mod about;
 pub mod update;
 pub mod controls;
