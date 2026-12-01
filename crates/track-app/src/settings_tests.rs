@@ -437,7 +437,7 @@ fn choices_look_like_the_toolbar_segments(cx: &mut TestAppContext) {
     for (nav, ids) in [
         ("settings-nav-appearance", vec!["appearance-system", "appearance-dark"]),
         ("settings-nav-calendar", vec!["work-day-0", "work-day-1"]),
-        ("settings-nav-ai", vec!["ai-provider-codex", "ai-provider-apple-intelligence"]),
+        ("settings-nav-ai", vec!["ai-provider-codex", "ai-provider-custom-command"]),
     ] {
         let (mut scx, _view) = open_section(cx, nav);
         for id in ids {
@@ -465,7 +465,7 @@ fn ai_page_is_headings_and_fields_not_cards(cx: &mut TestAppContext) {
     let heading = scx.debug_bounds("ai-section-provider-heading").expect("its heading");
     let field = scx.debug_bounds("ai-field-provider").expect("the provider field");
     assert!(heading.bottom() <= field.top(), "the heading comes before the form");
-    let next = scx.debug_bounds("ai-section-apple").or_else(|| scx.debug_bounds("ai-section-codex")).expect("the provider's section");
+    let next = scx.debug_bounds("ai-section-apple").or_else(|| scx.debug_bounds("ai-section-codex")).or_else(|| scx.debug_bounds("ai-unset")).expect("the provider's section");
     assert!(next.top() >= provider.bottom(), "sections follow one another");
     let label = scx.debug_bounds("ai-field-provider-label").expect("field label");
     let control = scx.debug_bounds("ai-provider-codex").expect("a provider button");

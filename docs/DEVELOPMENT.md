@@ -74,6 +74,14 @@ scripts/release.sh notes.md   # Track-<版>.zip を作って GitHub Release v<�
 文面は `integrations/` のものを元に、`$HOME/.track-gpui/runtime.json` を読み、`TRACK_DATA_DIR="$HOME/.track-gpui"` を付けて CLI を呼ぶよう書き換えてある。
 パッケージ版（`real-data`）では `ui/integrations_window.rs` の `DEV_NAMES` が外れ、本来の名前（`track`）で入る。
 
+Windows では、インストール時に文面の bash を PowerShell に置き換える（`track-core/src/integrations.rs` の `powershell`）。Codex も Claude Code も Windows では PowerShell で動かせるため。
+
+- CLI の場所は `plutil` の代わりに `(Get-Content -Raw "$env:APPDATA\Track\runtime.json" | ConvertFrom-Json).cliPath` で読む（開発版は `Track-gpui`）
+- 呼び出しは `& $TRACK_CLI …`、長いコマンドの継続は行末のバッククォート
+- Claude Code のコマンドの `allowed-tools` に `PowerShell` を足す
+
+Windows には Apple Intelligence がないので、AI 生成は最初「未選択」で、設定で Codex かカスタムコマンドを選ぶまで動かない。
+
 ### AI からの編集と取り消し
 
 スキルには記録に加えて、登録済みの稼働の修正・付け替え・削除と、クライアント・プロジェクト・タグの作成・変更の手順が入る（GPUI 版だけの節。共有の `integrations/` は変えない）。

@@ -6,7 +6,14 @@ use crate::model::AppConfig;
 use serde_json::{Map, Value};
 use std::path::{Component, Path, PathBuf};
 
-pub const PROVIDERS: [&str; 3] = ["apple-intelligence", "codex", "custom-command"];
+/// The AI providers this platform offers (Apple Intelligence only on macOS).
+#[cfg(target_os = "macos")]
+pub const PROVIDERS: &[&str] = &["apple-intelligence", "codex", "custom-command"];
+#[cfg(not(target_os = "macos"))]
+pub const PROVIDERS: &[&str] = &["codex", "custom-command"];
+/// The provider before one is chosen: Apple Intelligence on macOS; none (`""`) elsewhere, so no
+/// command is picked for the user.
+pub const DEFAULT_PROVIDER: &str = if cfg!(target_os = "macos") { "apple-intelligence" } else { "" };
 
 /// This app's own settings file.
 pub const FILE: &str = "gpui-config.json";
@@ -63,7 +70,7 @@ impl Config {
             export_dir: data_dir.join("exports"),
             backup_interval_hours: 24,
             backup_keep: 30,
-            ai_provider: "apple-intelligence".into(),
+            ai_provider: DEFAULT_PROVIDER.into(),
             ai_codex_executable: String::new(),
             ai_codex_model: String::new(),
             ai_command_executable: String::new(),

@@ -99,7 +99,8 @@ fn provider_from_config_picks_kind() {
     let c = |p: &str| AppConfig { ai_provider: p.into(), ai_command_executable: "/bin/cat".into(), ..Default::default() };
     assert_eq!(provider_from_config(&c("custom-command")).id(), "custom-command");
     assert_eq!(provider_from_config(&c("codex")).id(), "codex");
-    assert_eq!(provider_from_config(&c("apple-intelligence")).id(), "apple-intelligence");
+    let apple = if cfg!(target_os = "macos") { "apple-intelligence" } else { "" };
+    assert_eq!(provider_from_config(&c("apple-intelligence")).id(), apple, "Apple Intelligence only on macOS");
     let missing = AppConfig { ai_provider: "custom-command".into(), ai_command_executable: "no-such-cmd-xyz".into(), ..Default::default() };
     assert_eq!(provider_from_config(&missing).generate(AiMode::NoteTitle, "x", &mut |_| {}).unwrap_err().to_string(), "設定したコマンドが見つからないか、実行できません。");
 }
@@ -273,4 +274,23 @@ fn custom_command_empty_output_is_error_windows() {
 fn bare_names_resolve_with_pathext() {
     let found = process::resolve_executable("cmd", std::path::Path::new(r"C:\nowhere")).expect("cmd.exe on PATH");
     assert!(found.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")), "{found:?}");
+}
+
+/// Windows starts with no provider: nothing runs, and the status says where to choose one. A saved
+/// 「apple-intelligence」 (from a Mac's settings) reads as unset there.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn windows_starts_without_a_provider() {
+    use crate::model::AppConfig;
+    assert_eq!(crate::config::DEFAULT_PROVIDER, "");
+    assert!(!crate::config::PROVIDERS.contains(&"apple-intelligence"));
+    let unset = provider_from_config(&AppConfig::default());
+    let s = unset.status();
+    assert_eq!((s.provider, s.available, s.detail.as_str()), ("", false, UNSET_DETAIL));
+    assert_eq!(unset.generate(AiMode::NoteTitle, "x", &mut |_| {}).unwrap_err().to_string(), UNSET_DETAIL);
+    let apple = AppConfig { ai_provider: "apple-intelligence".into(), ..Default::default() };
+    assert_eq!(provider_from_config(&apple).id(), "");
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join(crate::config::FILE), r#"{"aiProvider":"apple-intelligence"}"#).unwrap();
+    assert_eq!(crate::config::load_config(d.path()).ai_provider, "");
 }

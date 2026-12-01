@@ -40,8 +40,47 @@ fn fail(message: String) -> CoreError {
     CoreError::code_msg("install_failed", message)
 }
 
-/// Rewrites the HTTP-era text for the CLI that reads the DB directly, and for `dev` the names and paths.
+/// Rewrites the HTTP-era text for the CLI that reads the DB directly, for this platform's shell,
+/// and for `dev` the names and paths.
 pub fn adapt(text: &str, dev: bool) -> String {
+    adapt_for(text, dev, cfg!(windows))
+}
+
+/// The bash line that finds the CLI on macOS (`plutil` reads `runtime.json`).
+const MAC_FIND_CLI: &str = "TRACK_CLI=$(/usr/bin/plutil -extract cliPath raw ~/.track/runtime.json)";
+/// The same in PowerShell, for `%APPDATA%\Track\runtime.json`.
+const WINDOWS_FIND_CLI: &str = r#"$TRACK_CLI = (Get-Content -Raw "$env:APPDATA\Track\runtime.json" | ConvertFrom-Json).cliPath"#;
+
+/// The texts' bash blocks as PowerShell, which both Codex and Claude Code run on Windows: the CLI
+/// is found with `ConvertFrom-Json` instead of `plutil`, called with `&`, and long commands
+/// continue with a backtick.
+fn powershell(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut in_code = false;
+    for line in text.split_inclusive('\n') {
+        let (body, end) = match line.strip_suffix('\n') {
+            Some(b) => (b, "\n"),
+            None => (line, ""),
+        };
+        let trimmed = body.trim_start();
+        if trimmed.starts_with("```") {
+            in_code = !in_code && trimmed != "```";
+            out.push_str(&body.replacen("```bash", "```powershell", 1));
+            out.push_str(end);
+            continue;
+        }
+        let mut body = body.replace(MAC_FIND_CLI, WINDOWS_FIND_CLI);
+        if in_code && let Some(rest) = body.strip_suffix(" \\") {
+            body = format!("{rest} `");
+        }
+        out.push_str(&body);
+        out.push_str(end);
+    }
+    out.replace("\"$TRACK_CLI\" ", "& $TRACK_CLI ").replace("allowed-tools: Bash, AskUserQuestion", "allowed-tools: Bash, PowerShell, AskUserQuestion")
+}
+
+/// [`adapt`] for macOS (`windows: false`) or Windows texts, whichever platform runs the tests.
+pub(crate) fn adapt_for(text: &str, dev: bool, windows: bool) -> String {
     let mut t = text
         .replace(
             "1. 読み取り専用の準備コマンドを実行する。ローカル通信がサンドボックスで遮断された場合は通信権限付きで再試行する。",
@@ -58,10 +97,17 @@ pub fn adapt(text: &str, dev: bool) -> String {
             "- `dev_guard` / `database_error`: データベースの場所（`TRACK_DATA_DIR`）とアクセス権限を確認する。",
         )
         .replace("- `unexpected_response`: APIとCLIのバージョンを確認し、Trackを更新する。", "- `schema_too_new`: CLIがデータベースより古い。Trackを更新する。");
+    if windows {
+        t = powershell(&t);
+    }
     if dev {
+        t = if windows {
+            t.replace(r"$env:APPDATA\Track\runtime.json", r"$env:APPDATA\Track-gpui\runtime.json")
+                .replace("& $TRACK_CLI ", r#"$env:TRACK_DATA_DIR = "$env:APPDATA\Track-gpui"; & $TRACK_CLI "#)
+        } else {
+            t.replace("~/.track/runtime.json", "\"$HOME/.track-gpui/runtime.json\"").replace("\"$TRACK_CLI\" ", "TRACK_DATA_DIR=\"$HOME/.track-gpui\" \"$TRACK_CLI\" ")
+        };
         t = t
-            .replace("~/.track/runtime.json", "\"$HOME/.track-gpui/runtime.json\"")
-            .replace("\"$TRACK_CLI\" ", "TRACK_DATA_DIR=\"$HOME/.track-gpui\" \"$TRACK_CLI\" ")
             .replace("name: track\n", "name: track-dev\n")
             .replace("$track", "$track-dev")
             .replace("# /track ", "# /track-dev ")
@@ -201,6 +247,16 @@ pub enum IntegrationStatus {
 }
 
 /// The text this version installs for `kind` (the skill's SKILL.md, or the command).
+#[cfg(test)]
+pub(crate) fn claude_command_with_editing() -> String {
+    with_editing(CLAUDE_COMMAND, IntegrationKind::Claude)
+}
+
+#[cfg(test)]
+pub(crate) fn codex_skill_with_editing() -> String {
+    with_editing(SKILL, IntegrationKind::Codex)
+}
+
 fn expected_text(kind: IntegrationKind, dev: bool) -> String {
     match kind {
         IntegrationKind::Claude => adapt(&with_editing(CLAUDE_COMMAND, IntegrationKind::Claude), dev),

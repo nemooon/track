@@ -48,7 +48,7 @@ fn broken_gpui_config_is_not_overwritten_by_legacy() {
     std::fs::write(d.path().join(FILE), "{").unwrap();
     write_legacy(d.path(), serde_json::json!({"aiProvider": "codex"}));
     migrate_in(d.path(), d.path()).unwrap();
-    assert_eq!(load_config(d.path()).ai_provider, "apple-intelligence");
+    assert_eq!(load_config(d.path()).ai_provider, crate::config::DEFAULT_PROVIDER);
     assert_eq!(std::fs::read_to_string(d.path().join(FILE)).unwrap(), "{");
 }
 
@@ -78,7 +78,7 @@ fn load_config_normalizes_like_tauri() {
     let d = tempfile::tempdir().unwrap();
     let c = load_config(d.path());
     assert_eq!(c, Config::defaults(d.path()));
-    assert_eq!((c.backup_interval_hours, c.backup_keep, c.ai_provider.as_str()), (24, 30, "apple-intelligence"));
+    assert_eq!((c.backup_interval_hours, c.backup_keep, c.ai_provider.as_str()), (24, 30, crate::config::DEFAULT_PROVIDER));
     assert_eq!(c.export_dir, d.path().join("exports"));
     write(d.path(), serde_json::json!({
         "exportDir": "  ", "backupKeep": 0, "backupIntervalHours": -1, "aiProvider": "x",
@@ -86,7 +86,7 @@ fn load_config_normalizes_like_tauri() {
     }));
     let c = load_config(d.path());
     assert_eq!(c.export_dir, d.path().join("exports"));
-    assert_eq!((c.backup_keep, c.backup_interval_hours, c.ai_provider.as_str()), (30, 24, "apple-intelligence"));
+    assert_eq!((c.backup_keep, c.backup_interval_hours, c.ai_provider.as_str()), (30, 24, crate::config::DEFAULT_PROVIDER));
     assert_eq!(c.ai_codex_model, "gpt");
     assert_eq!(c.ai_command_args, vec!["-a".to_string(), "b".to_string()]);
     write(d.path(), serde_json::json!({"backupIntervalHours": 0, "backupKeep": 5, "aiProvider": "codex", "exportDir": "/x/y"}));

@@ -573,7 +573,7 @@ impl TrackApp {
         // Tell AI skills where the CLI is (it sits next to this binary). Kept after exit: the CLI
         // works without the app.
         if track_core::guard::dev_guard(&data.data_dir).is_ok()
-            && let Some(cli) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("track-cli")))
+            && let Some(cli) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join(format!("track-cli{}", std::env::consts::EXE_SUFFIX))))
         {
             let _ = track_core::runtime::write_runtime(&data.data_dir, &cli);
         }
