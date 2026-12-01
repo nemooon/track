@@ -35,8 +35,9 @@ WizardStyle=modern
 Compression=lzma2/max
 SolidCompression=yes
 ChangesEnvironment=yes
-; Asks to close a running Track before replacing it.
-CloseApplications=yes
+; A running Track is closed by the [Code] below (for the uninstaller too, which
+; CloseApplications doesn't cover), so Setup's own prompt is off.
+CloseApplications=no
 RestartApplications=no
 
 [Languages]
@@ -62,6 +63,68 @@ Root: HKCU; Subkey: "Environment"; ValueType: expandsz; ValueName: "Path"; Value
 Filename: "{app}\Track.exe"; Description: "Track を起動する"; Flags: nowait postinstall skipifsilent
 
 [Code]
+{ Runs a PowerShell line hidden and returns its exit code. }
+function PowerShell(Command: String): Integer;
+begin
+  if not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+      '-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "' + Command + '"',
+      '', SW_HIDE, ewWaitUntilTerminated, Result) then
+    Result := -1;
+end;
+
+{ The Track started from this install folder (not some other program named Track). }
+function TrackProcesses(): String;
+begin
+  Result := 'Get-Process Track -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq ''' + ExpandConstant('{app}') + '\Track.exe'' }';
+end;
+
+function TrackRunning(): Boolean;
+begin
+  Result := PowerShell('if (' + TrackProcesses() + ') { exit 1 } else { exit 0 }') = 1;
+end;
+
+{ Closes Track as its close button would (it saves as it goes), and forces it only if it is still
+  there after 5 seconds. }
+procedure CloseTrack();
+begin
+  PowerShell(TrackProcesses() + ' | ForEach-Object { [void]$_.CloseMainWindow(); if (-not $_.WaitForExit(5000)) { $_.Kill(); [void]$_.WaitForExit(5000) } }');
+end;
+
+{ False when the user chose to keep Track running (and so to stop). }
+function CloseRunningTrack(Silent: Boolean): Boolean;
+begin
+  Result := True;
+  if not TrackRunning() then
+    exit;
+  if not Silent then
+    if MsgBox('Track が起動しています。Track を終了して続けますか？', mbConfirmation, MB_YESNO) <> IDYES then
+    begin
+      Result := False;
+      exit;
+    end;
+  CloseTrack();
+  if TrackRunning() then
+  begin
+    if not Silent then
+      MsgBox('Track を終了できませんでした。Track を閉じてから、もう一度試してください。', mbError, MB_OK);
+    Result := False;
+  end;
+end;
+
+{ Installing over a running Track. }
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  Result := '';
+  if not CloseRunningTrack(WizardSilent()) then
+    Result := 'Track が起動したままのため、インストールを中止しました。';
+end;
+
+{ Uninstalling while Track runs: its exe could not be removed otherwise. }
+function InitializeUninstall(): Boolean;
+begin
+  Result := CloseRunningTrack(UninstallSilent());
+end;
+
 function UserPath(): String;
 begin
   if not RegQueryStringValue(HKEY_CURRENT_USER, 'Environment', 'Path', Result) then
