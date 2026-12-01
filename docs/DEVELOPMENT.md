@@ -71,7 +71,7 @@ powershell -ExecutionPolicy Bypass -File scripts/package-windows.ps1   # -SkipIn
 
 - `target\package\` に `Track-<版>-windows-x64.zip`（`Track.exe`・`track-cli.exe`・ライセンス文）と、インストーラー `Track-<版>-setup.exe` を作る。署名はしない
 - インストーラーは Inno Setup 6（`winget install JRSoftware.InnoSetup`）の `packaging/windows/track.iss`。管理者の権限なしで `%LOCALAPPDATA%\Programs\Track` に入れ、ユーザーの PATH に足す。`AppId` は変えない（更新とアンインストールの目印）。日本語を含むので UTF-8（BOM 付き）で保存する
-- exe のアイコンと版の情報は `packaging/windows/track.rc` を `crates/track-app/build.rs` が埋め込む（`embed-resource`。Windows SDK の `rc.exe` を使う）。アイコンは `scripts/build-ico.ps1` が `packaging/icon-256.png` から `packaging/windows/icon.ico` を作る
+- exe のアイコンと版の情報は `packaging/windows/track.rc` を `crates/track-app/build.rs` が埋め込む（`embed-resource`。Windows SDK の `rc.exe` を使う）。アイコンは `scripts/build-ico.ps1` が `packaging/icon.icns` の 1024px の画像から時計だけを丸く切り出して `packaging/windows/icon.ico` を作る（macOS の暗いタイルは暗いタスクバーに溶けて、時計が小さく見えるため）
 - リリースを公開すると `.github/workflows/windows-release.yml` が同じタグから zip とインストーラーを作り、そのリリースに足す
 - Windows のアップデートは自動で入れ替えず、リリースのページへ案内する（インストーラーを実行し直すと上書きされる）
 
