@@ -9,7 +9,8 @@ pub const HOMEBREW_TRACK_CASK: &str = "nemooon/tap/track";
 pub const XATTR: &str = "/usr/bin/xattr";
 /// What someone who installed from the zip or DMG runs after replacing Track.app.
 pub const QUARANTINE_COMMAND: &str = "xattr -dr com.apple.quarantine /Applications/Track.app";
-const CURL: &str = "/usr/bin/curl";
+/// The system's curl (Windows has shipped one since Windows 10 1803).
+const CURL: &str = if cfg!(windows) { r"C:\Windows\System32\curl.exe" } else { "/usr/bin/curl" };
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Release {
@@ -70,7 +71,7 @@ pub fn is_newer(candidate: &str, current: &str) -> bool {
 
 /// Reads the newest release from GitHub.
 pub fn fetch_latest() -> Result<Release, String> {
-    let output = Command::new(CURL)
+    let output = crate::fsx::no_console(&mut Command::new(CURL))
         .args(["-fsSL", "--max-time", "15", "-H", "Accept: application/vnd.github+json", LATEST_RELEASE_URL])
         .output()
         .map_err(|e| format!("アップデートを確認できませんでした: {e}"))?;

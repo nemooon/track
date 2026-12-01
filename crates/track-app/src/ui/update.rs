@@ -221,6 +221,16 @@ fn disabled_button(id: &'static str, label: &'static str, primary: bool, p: Pale
 /// quarantine flag on the new copy (with a button to copy it).
 fn download_help(p: Palette) -> gpui::Div {
     let line = |t: &'static str| div().text_size(px(12.)).text_color(p.text_muted).child(t);
+    // Windows: the installer replaces the app in place; the data folder stays as it is.
+    if !cfg!(target_os = "macos") {
+        return div()
+            .debug_selector(|| "update-download-help".into())
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(line("リリースのページからインストーラー（Track-<版>-setup.exe）をダウンロードして実行してください。Track を終了してから入れると、今の場所に上書きされます。"))
+            .child(line("データ（%APPDATA%\\Track）と設定はそのまま引き継がれます。"));
+    }
     div()
         .debug_selector(|| "update-download-help".into())
         .flex()
@@ -259,7 +269,7 @@ impl Render for UpdateWindow {
                 .child(if r.notes.is_empty() { div().text_color(p.text_muted).child("リリースノートはありません").into_any_element() } else { TextView::markdown(SharedString::from(format!("notes-{}", r.version)), r.notes.clone()).into_any_element() })
         };
         let close = button("update-close", "閉じる", false, p).on_click(|_, window, _| window.remove_window());
-        let body = div().size_full().flex().flex_col().gap_3().px_5().pt(px(44.)).pb_4().bg(p.bg).text_color(p.text);
+        let body = div().size_full().flex().flex_col().gap_3().px_5().pt(px(if crate::ui::caption::SHOWN { 20. } else { 44. })).pb_4().bg(p.bg).text_color(p.text);
         let _ = window;
         match &self.stage {
             Stage::Checking => body.child(heading("アップデートを確認しています…".into())),

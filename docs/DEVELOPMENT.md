@@ -63,6 +63,18 @@ scripts/release.sh notes.md   # Track-<版>.zip を作って GitHub Release v<�
 - 初回起動で本物の DB に移行 0016（AI の操作履歴）・0017（休暇・直行直帰）が当たる。Tauri 版は知らない移行を無視するので、戻しても開ける
 - 「スキルのインストール…」は本来の `track` の名前で入れる
 
+### Windows
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/package-windows.ps1   # -SkipInstaller で zip だけ
+```
+
+- `target\package\` に `Track-<版>-windows-x64.zip`（`Track.exe`・`track-cli.exe`・ライセンス文）と、インストーラー `Track-<版>-setup.exe` を作る。署名はしない
+- インストーラーは Inno Setup 6（`winget install JRSoftware.InnoSetup`）の `packaging/windows/track.iss`。管理者の権限なしで `%LOCALAPPDATA%\Programs\Track` に入れ、ユーザーの PATH に足す。`AppId` は変えない（更新とアンインストールの目印）。日本語を含むので UTF-8（BOM 付き）で保存する
+- exe のアイコンと版の情報は `packaging/windows/track.rc` を `crates/track-app/build.rs` が埋め込む（`embed-resource`。Windows SDK の `rc.exe` を使う）。アイコンは `scripts/build-ico.ps1` が `packaging/icon-256.png` から `packaging/windows/icon.ico` を作る
+- リリースを公開すると `.github/workflows/windows-release.yml` が同じタグから zip とインストーラーを作り、そのリリースに足す
+- Windows のアップデートは自動で入れ替えず、リリースのページへ案内する（インストーラーを実行し直すと上書きされる）
+
 ## スキルのインストール（開発用）
 
 メニューの「Track → スキルのインストール…（開発用）」（右上の縦3点メニューからも）で専用のウインドウが開く。Codex と Claude Code のそれぞれで、今の状態を見て、インストール・更新・アンインストールができる。

@@ -6721,6 +6721,7 @@ dependencies = [
  "async-channel",
  "chrono",
  "dirs 6.0.0",
+ "embed-resource",
  "gpui-component",
  "gpui-kit-assets",
  "gpui-pre",

@@ -609,9 +609,13 @@ fn update_window_guides_a_download_when_not_from_homebrew(cx: &mut TestAppContex
     assert!(ucx.debug_bounds("update-notes").is_some(), "the release notes");
     assert!(ucx.debug_bounds("update-install").is_none(), "no アップデート");
     assert!(ucx.debug_bounds("update-download-help").is_some(), "how to update by hand");
-    let b = ucx.debug_bounds("update-quarantine-copy").expect("copy the xattr command");
-    ucx.simulate_click(b.center(), gpui::Modifiers::none());
-    assert_eq!(ucx.read_from_clipboard().and_then(|c| c.text()).as_deref(), Some(track_core::update::QUARANTINE_COMMAND));
+    if cfg!(target_os = "macos") {
+        let b = ucx.debug_bounds("update-quarantine-copy").expect("copy the xattr command");
+        ucx.simulate_click(b.center(), gpui::Modifiers::none());
+        assert_eq!(ucx.read_from_clipboard().and_then(|c| c.text()).as_deref(), Some(track_core::update::QUARANTINE_COMMAND));
+    } else {
+        assert!(ucx.debug_bounds("update-quarantine-copy").is_none(), "Windows has no quarantine flag to clear");
+    }
     let b = ucx.debug_bounds("update-download").expect("ダウンロードページを開く");
     ucx.simulate_click(b.center(), gpui::Modifiers::none());
     assert_eq!(ucx.opened_url().as_deref(), Some("https://example.invalid"), "the release page");

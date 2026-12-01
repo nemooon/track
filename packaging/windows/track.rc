@@ -1,0 +1,36 @@
+// The Windows exe's icon and version information (crates/track-app/build.rs embeds it).
+// TRACK_VERSION_* come from Cargo.toml's version. gpui embeds the manifest itself.
+#include <winver.h>
+
+// Resource 1 is the icon gpui-pre-windows puts on the windows (and Explorer shows).
+1 ICON "icon.ico"
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION TRACK_VERSION_MAJOR, TRACK_VERSION_MINOR, TRACK_VERSION_PATCH, 0
+PRODUCTVERSION TRACK_VERSION_MAJOR, TRACK_VERSION_MINOR, TRACK_VERSION_PATCH, 0
+FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
+FILEFLAGS 0
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+FILESUBTYPE 0
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        // Japanese (0x0411), Unicode (1200).
+        BLOCK "041104B0"
+        BEGIN
+            VALUE "CompanyName", "nemooon"
+            VALUE "FileDescription", "Track"
+            VALUE "FileVersion", TRACK_VERSION_STRING
+            VALUE "InternalName", "Track"
+            VALUE "LegalCopyright", "(C) nemooon"
+            VALUE "OriginalFilename", "Track.exe"
+            VALUE "ProductName", "Track"
+            VALUE "ProductVersion", TRACK_VERSION_STRING
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0411, 1200
+    END
+END

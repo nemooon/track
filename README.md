@@ -50,6 +50,24 @@ Track は Apple の開発者署名をしていないため、初回は macOS に
 xattr -dr com.apple.quarantine /Applications/Track.app
 ```
 
+### Windows（アルファ版）
+
+Windows 10／11（64 ビット）で動きます。[Releases](https://github.com/nemooon/track/releases) から次のどちらかをダウンロードしてください。
+
+- **インストーラー**（`Track-<版>-setup.exe`）：管理者の権限なしで `%LOCALAPPDATA%\Programs\Track` に入ります。スタートメニューに Track ができ、`track-cli` を PATH に足せます
+- **zip**（`Track-<版>-windows-x64.zip`）：好きな場所に展開して `Track.exe` を開きます
+
+Track は署名をしていないため、初回は Windows の SmartScreen（知らないアプリを止める画面）が「Windows によって PC が保護されました」と出します。「詳細情報」を押し、「実行」を押すと起動できます。
+
+Windows 版の違い：
+
+- ショートカットは ⌘ の代わりに Ctrl です（全画面は F11、終了は Alt+F4）
+- 記録は `%APPDATA%\Track` に保存します
+- ウインドウを閉じると終了します
+- AI での生成は Codex かカスタムコマンドを選びます（Apple Intelligence はありません）
+- アップデートは「…」メニュー →「アップデートを確認…」でリリースのページを開き、新しいインストーラーを実行します。記録と設定はそのまま引き継ぎます
+- アンインストールは Windows の「設定 → アプリ → インストールされているアプリ」から。記録（`%APPDATA%\Track`）は残ります
+
 ## はじめに
 
 1. **設定を開く**（⌘, または右上の「…」メニュー →「設定…」）
