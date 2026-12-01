@@ -62,13 +62,18 @@ Root: HKCU; Subkey: "Environment"; ValueType: expandsz; ValueName: "Path"; Value
 [Run]
 Filename: "{app}\Track.exe"; Description: "Track を起動する"; Flags: nowait postinstall skipifsilent
 
+[UninstallDelete]
+; The install folder itself, once the uninstaller has emptied it.
+Type: dirifempty; Name: "{app}"
+
 [Code]
-{ Runs a PowerShell line hidden and returns its exit code. }
+{ Runs a PowerShell line hidden (from the system folder, so it never holds the install folder)
+  and returns its exit code. }
 function PowerShell(Command: String): Integer;
 begin
   if not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
       '-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "' + Command + '"',
-      '', SW_HIDE, ewWaitUntilTerminated, Result) then
+      ExpandConstant('{sys}'), SW_HIDE, ewWaitUntilTerminated, Result) then
     Result := -1;
 end;
 
