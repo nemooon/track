@@ -72,7 +72,8 @@ pub fn is_newer(candidate: &str, current: &str) -> bool {
 /// Reads the newest release from GitHub.
 pub fn fetch_latest() -> Result<Release, String> {
     let output = crate::fsx::no_console(&mut Command::new(CURL))
-        .args(["-fsSL", "--max-time", "15", "-H", "Accept: application/vnd.github+json", LATEST_RELEASE_URL])
+        .args(["-fsSL", "--max-time", "15", "-H", "Accept: application/vnd.github+json"])
+        .arg(latest_release_url())
         .output()
         .map_err(|e| format!("アップデートを確認できませんでした: {e}"))?;
     if !output.status.success() {
@@ -163,8 +164,19 @@ pub fn current_app_bundle() -> Option<PathBuf> {
 // Windows: updating through the installer the release carries (packaging/windows/track.iss).
 
 /// The release's Windows installer (attached by .github/workflows/windows-release.yml).
+/// `TRACK_UPDATE_DOWNLOAD_BASE` (a folder URL, `file:///…` too) replaces GitHub, to try an
+/// update with a locally built installer (docs/DEVELOPMENT.md).
 pub fn installer_url(version: &str) -> String {
-    format!("https://github.com/nemooon/track/releases/download/v{version}/Track-{version}-setup.exe")
+    match std::env::var("TRACK_UPDATE_DOWNLOAD_BASE") {
+        Ok(base) if !base.trim().is_empty() => format!("{}/Track-{version}-setup.exe", base.trim().trim_end_matches('/')),
+        _ => format!("https://github.com/nemooon/track/releases/download/v{version}/Track-{version}-setup.exe"),
+    }
+}
+
+/// GitHub's latest release, or `TRACK_UPDATE_LATEST_URL` (a release JSON, `file:///…` too) to
+/// try an update without publishing one.
+fn latest_release_url() -> String {
+    std::env::var("TRACK_UPDATE_LATEST_URL").ok().filter(|u| !u.trim().is_empty()).unwrap_or_else(|| LATEST_RELEASE_URL.to_string())
 }
 
 /// Where the downloaded installer for `version` is kept until it runs.

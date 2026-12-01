@@ -61,8 +61,8 @@ Root: HKCU; Subkey: "Environment"; ValueType: expandsz; ValueName: "Path"; Value
 
 [Run]
 Filename: "{app}\Track.exe"; Description: "Track を起動する"; Flags: nowait postinstall skipifsilent
-; An update started from Track's 「アップデート」 (/SILENT /relaunch=1) opens Track again.
-Filename: "{app}\Track.exe"; Flags: nowait; Check: RelaunchAfterUpdate
+; An update started from Track's 「アップデート」 (/SILENT /relaunch=1) opens Track again from
+; CurStepChanged(ssDone) below, once the installer has finished (not here, mid-way).
 
 [UninstallDelete]
 ; The install folder itself, once the uninstaller has emptied it.
@@ -121,6 +121,15 @@ end;
 function RelaunchAfterUpdate(): Boolean;
 begin
   Result := WizardSilent() and (ExpandConstant('{param:relaunch|0}') = '1');
+end;
+
+{ The last step, right before the installer closes: open the updated Track. }
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  Code: Integer;
+begin
+  if (CurStep = ssDone) and RelaunchAfterUpdate() then
+    ExecAsOriginalUser(ExpandConstant('{app}\Track.exe'), '', ExpandConstant('{app}'), SW_SHOWNORMAL, ewNoWait, Code);
 end;
 
 { Installing over a running Track. }
