@@ -200,3 +200,29 @@ fn candidates_are_on_until_switched_off() {
     save_config_in(d.path(), ConfigPatch { backup_keep: Some(5), ..Default::default() }, d.path()).unwrap();
     assert!(!load_config(d.path()).candidates_enabled);
 }
+
+#[test]
+fn naming_is_on_and_follows_the_main_provider_until_changed() {
+    let d = tempfile::tempdir().unwrap();
+    let c = load_config(d.path());
+    assert!(c.candidate_naming);
+    assert_eq!(c.candidate_naming_provider, "");
+    let mut app = c.app_config();
+    app.ai_provider = "codex".into();
+    assert_eq!(naming_config(&app).ai_provider, "codex");
+    app.candidate_naming_provider = "apple-intelligence".into();
+    assert_eq!(naming_config(&app).ai_provider, "apple-intelligence");
+    let saved = save_config_in(d.path(), ConfigPatch { candidate_naming: Some(false), ..Default::default() }, d.path()).unwrap();
+    assert!(!saved.candidate_naming);
+    assert_eq!(read(d.path())["candidateNaming"], false);
+}
+
+#[test]
+fn an_unknown_naming_provider_is_refused() {
+    let d = tempfile::tempdir().unwrap();
+    let e = save_config_in(d.path(), ConfigPatch { candidate_naming_provider: Some("x".into()), ..Default::default() }, d.path()).unwrap_err();
+    assert_eq!(e.code(), "invalid_input");
+    let ok = save_config_in(d.path(), ConfigPatch { candidate_naming_provider: Some("codex".into()), ..Default::default() }, d.path()).unwrap();
+    assert_eq!(ok.candidate_naming_provider, "codex");
+    assert_eq!(read(d.path())["candidateNamingProvider"], "codex");
+}

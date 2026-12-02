@@ -102,3 +102,52 @@ fn blank_template_is_rejected() {
     let s = db.update_settings(SettingsPatch { weekly_report_template: Some(" ## 今週\n ".into()), ..Default::default() }).unwrap();
     assert_eq!(s.weekly_report_template, "## 今週");
 }
+
+#[test]
+fn guides_start_with_the_sample_texts() {
+    let (_d, db) = db();
+    let s = db.settings().unwrap();
+    assert_eq!(s.candidate_title_guide, crate::repo::DEFAULT_TITLE_GUIDE);
+    assert_eq!(s.candidate_memo_guide, crate::repo::DEFAULT_MEMO_GUIDE);
+}
+
+#[test]
+fn guides_are_saved_trimmed() {
+    let (_d, mut db) = db();
+    let s = db
+        .update_settings(SettingsPatch { candidate_title_guide: Some("  短く  ".into()), candidate_memo_guide: Some("".into()), ..Default::default() })
+        .unwrap();
+    assert_eq!(s.candidate_title_guide, "短く");
+    assert_eq!(s.candidate_memo_guide, "");
+}
+
+#[test]
+fn an_empty_title_guide_is_refused() {
+    let (_d, mut db) = db();
+    let e = db.update_settings(SettingsPatch { candidate_title_guide: Some("   ".into()), ..Default::default() }).unwrap_err();
+    assert_eq!(e.code(), "invalid_input");
+    assert!(e.to_string().contains("タイトルの書き方を入力してください。"));
+}
+
+#[test]
+fn guides_longer_than_2000_are_refused() {
+    let (_d, mut db) = db();
+    let long = "あ".repeat(2001);
+    assert_eq!(code(db.update_settings(SettingsPatch { candidate_title_guide: Some(long.clone()), ..Default::default() })), "invalid_input");
+    assert_eq!(code(db.update_settings(SettingsPatch { candidate_memo_guide: Some(long), ..Default::default() })), "invalid_input");
+    let ok = "あ".repeat(2000);
+    assert!(db.update_settings(SettingsPatch { candidate_memo_guide: Some(ok), ..Default::default() }).is_ok());
+}
+
+#[test]
+fn an_existing_settings_row_gets_the_sample_texts_from_the_migration() {
+    let d = tempfile::tempdir().unwrap();
+    {
+        let db = crate::Db::open(d.path()).unwrap();
+        db.conn().execute_batch(r#"DELETE FROM _local_migrations WHERE name = '0019_candidate_naming.sql'; ALTER TABLE "Settings" DROP COLUMN "candidateTitleGuide"; ALTER TABLE "Settings" DROP COLUMN "candidateMemoGuide";"#).unwrap();
+    }
+    let db = crate::Db::open(d.path()).unwrap();
+    let s = db.settings().unwrap();
+    assert_eq!(s.candidate_title_guide, crate::repo::DEFAULT_TITLE_GUIDE);
+    assert_eq!(s.candidate_memo_guide, crate::repo::DEFAULT_MEMO_GUIDE);
+}

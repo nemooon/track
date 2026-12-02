@@ -169,6 +169,8 @@ pub struct SettingsPatch {
     pub work_days: Option<Vec<u32>>,
     pub weekly_report_template: Option<String>,
     pub report_copy_formats: Option<Vec<ReportCopyFormat>>,
+    pub candidate_title_guide: Option<String>,
+    pub candidate_memo_guide: Option<String>,
 }
 
 /// `PATCH /api/clients/:id`
@@ -335,6 +337,12 @@ pub struct Settings {
     pub weekly_report_template: String,
     #[serde(default)]
     pub report_copy_formats: Vec<ReportCopyFormat>,
+    /// How the AI should write a candidate's title.
+    #[serde(default)]
+    pub candidate_title_guide: String,
+    /// How the AI should write a candidate's memo; empty means no memo.
+    #[serde(default)]
+    pub candidate_memo_guide: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -352,6 +360,12 @@ pub struct AppConfig {
     /// Show unregistered time found in AI conversation logs in the calendar.
     #[serde(default)]
     pub candidates_enabled: bool,
+    /// Let the AI name candidates.
+    #[serde(default)]
+    pub candidate_naming: bool,
+    /// AI provider for naming; empty follows `ai_provider`.
+    #[serde(default)]
+    pub candidate_naming_provider: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

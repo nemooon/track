@@ -446,7 +446,7 @@ fn holiday_none_option_cancels_the_holiday_leave(cx: &mut TestAppContext) {
 fn work_band_leaves_out_leave() {
     use crate::calendar::work_band;
     use track_core::model::LeaveKind;
-    let s = track_core::model::Settings { work_start: 600, work_end: 1110, work_days: vec![1, 2, 3, 4, 5], weekly_report_template: String::new(), report_copy_formats: vec![] };
+    let s = track_core::model::Settings { work_start: 600, work_end: 1110, work_days: vec![1, 2, 3, 4, 5], weekly_report_template: String::new(), report_copy_formats: vec![], candidate_title_guide: String::new(), candidate_memo_guide: String::new() };
     let d = |m: u32, day: u32| NaiveDate::from_ymd_opt(2026, m, day).unwrap();
     assert_eq!(work_band(&s, d(11, 12), None), Some((600, 1110)), "a plain work day");
     assert_eq!(work_band(&s, d(11, 15), None), None, "Sunday");

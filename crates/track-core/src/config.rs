@@ -64,6 +64,10 @@ pub struct Config {
     pub appearance: Appearance,
     /// Show unregistered time found in AI conversation logs in the calendar.
     pub candidates_enabled: bool,
+    /// Let the AI name candidates.
+    pub candidate_naming: bool,
+    /// AI provider for naming; `""` follows `ai_provider`.
+    pub candidate_naming_provider: String,
 }
 
 impl Config {
@@ -79,6 +83,8 @@ impl Config {
             ai_command_args: vec![],
             appearance: Appearance::System,
             candidates_enabled: true,
+            candidate_naming: true,
+            candidate_naming_provider: String::new(),
         }
     }
 
@@ -90,6 +96,8 @@ impl Config {
             ai_command_executable: self.ai_command_executable.clone(),
             ai_command_args: self.ai_command_args.clone(),
             candidates_enabled: self.candidates_enabled,
+            candidate_naming: self.candidate_naming,
+            candidate_naming_provider: self.candidate_naming_provider.clone(),
         }
     }
 
@@ -107,7 +115,18 @@ impl Config {
         set("aiCommandArgs", self.ai_command_args.clone().into());
         set("appearance", Value::String(self.appearance.key().into()));
         set("candidatesEnabled", self.candidates_enabled.into());
+        set("candidateNaming", self.candidate_naming.into());
+        set("candidateNamingProvider", Value::String(self.candidate_naming_provider.clone()));
     }
+}
+
+/// The config naming runs with: `ai_provider` swapped for the naming provider when one is set.
+pub fn naming_config(c: &AppConfig) -> AppConfig {
+    let mut n = c.clone();
+    if !c.candidate_naming_provider.is_empty() {
+        n.ai_provider = c.candidate_naming_provider.clone();
+    }
+    n
 }
 
 fn path_of(data_dir: &Path) -> PathBuf {
@@ -176,6 +195,8 @@ fn normalize(data_dir: &Path, v: Map<String, Value>) -> Config {
             .unwrap_or_default(),
         appearance: v.get("appearance").and_then(Value::as_str).and_then(Appearance::from_key).unwrap_or_default(),
         candidates_enabled: v.get("candidatesEnabled").and_then(Value::as_bool).unwrap_or(base.candidates_enabled),
+        candidate_naming: v.get("candidateNaming").and_then(Value::as_bool).unwrap_or(base.candidate_naming),
+        candidate_naming_provider: s("candidateNamingProvider").filter(|p| PROVIDERS.contains(&p.as_str())).unwrap_or_default(),
     }
 }
 
@@ -192,6 +213,8 @@ pub struct ConfigPatch {
     pub ai_command_args: Option<Vec<String>>,
     pub appearance: Option<Appearance>,
     pub candidates_enabled: Option<bool>,
+    pub candidate_naming: Option<bool>,
+    pub candidate_naming_provider: Option<String>,
 }
 
 fn invalid(message: &str) -> CoreError {
@@ -245,6 +268,15 @@ pub fn save_config_in(data_dir: &Path, patch: ConfigPatch, dev_root: &Path) -> R
     }
     if let Some(on) = patch.candidates_enabled {
         next.candidates_enabled = on;
+    }
+    if let Some(on) = patch.candidate_naming {
+        next.candidate_naming = on;
+    }
+    if let Some(p) = &patch.candidate_naming_provider {
+        if !p.is_empty() && !PROVIDERS.contains(&p.as_str()) {
+            return Err(invalid("プロバイダーを選んでください。"));
+        }
+        next.candidate_naming_provider = p.clone();
     }
     if let Some(h) = patch.backup_interval_hours {
         if !(0..=24 * 30).contains(&h) {
