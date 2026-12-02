@@ -86,6 +86,10 @@ pub fn bulk_ready(c: &Candidate) -> bool {
     c.id.is_some() && c.project_id.is_some() && c.name.as_ref().is_some_and(|n| !n.flagged)
 }
 
+/// What `Db::register_ready_candidates` did: the entries made, and (title, reason) for each
+/// candidate that could not be registered.
+pub type BulkRegistration = (Vec<TimeEntry>, Vec<(String, String)>);
+
 fn gone() -> CoreError {
     CoreError::code_msg("candidate_gone", "この候補はもうありません。")
 }
@@ -348,6 +352,24 @@ impl Db {
             self.set_folder_project(&folder, &project)?;
         }
         Ok(entry)
+    }
+
+    /// Registers every `bulk_ready` candidate as it stands: the AI's title and memo, the folder's
+    /// project, the candidate's time. Each one is its own registration, so one that fails (an
+    /// entry already on its time, a slice gone) leaves the others; those come back as (its
+    /// title, the reason). Candidates that are not ready are passed over.
+    pub fn register_ready_candidates(&mut self, candidates: &[Candidate]) -> Result<BulkRegistration> {
+        let (mut made, mut failed) = (Vec::new(), Vec::new());
+        for c in candidates.iter().filter(|c| bulk_ready(c)) {
+            let Some(name) = &c.name else { continue };
+            let ids: Vec<String> = c.id.iter().chain(&c.more_ids).cloned().collect();
+            let input = NewEntry { project_id: c.project_id.clone(), start: c.start, end: c.end, title: Some(name.title.clone()), note: name.memo.clone(), ..Default::default() };
+            match self.register_candidate(&ids, input) {
+                Ok(entry) => made.push(entry),
+                Err(e) => failed.push((name.title.clone(), e.to_string())),
+            }
+        }
+        Ok((made, failed))
     }
 
     /// Registers part of a conversation that is still going (nothing of it is saved yet): the

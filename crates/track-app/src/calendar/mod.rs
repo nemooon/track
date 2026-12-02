@@ -4,6 +4,7 @@ mod edit_dialog;
 mod entry_block;
 pub mod grid;
 mod picker;
+mod register_all;
 
 use std::collections::HashMap;
 use track_core::model::{EntryPatch, NewEntry, TimeEntry};
@@ -116,6 +117,8 @@ pub struct CalendarView {
     pub leaves: HashMap<NaiveDate, track_core::model::LeaveKind>,
     /// The day whose 休暇・予定 menu is open.
     day_menu: Option<NaiveDate>,
+    /// 「まとめて登録」's confirmation is open.
+    register_all_open: bool,
     /// Naming is on and its AI can run, as last checked when a day menu opened: the menu then
     /// offers 「候補に名前を付ける」.
     naming_ready: bool,
@@ -168,6 +171,7 @@ impl CalendarView {
             cache: EntryCache::default(),
             leaves: HashMap::new(),
             day_menu: None,
+            register_all_open: false,
             naming_ready: false,
             all_day: false,
             load_error: None,
@@ -342,6 +346,7 @@ impl CalendarView {
                     .child(zoom_out)
                     .child(zoom_in),
             )
+            .children(self.render_register_all(window, cx))
     }
 
     /// One row per day: the date (a pill for today), weekday, holiday and the day menu.

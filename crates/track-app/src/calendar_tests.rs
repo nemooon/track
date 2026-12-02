@@ -1732,3 +1732,156 @@ fn name_with_ai_is_held_while_another_request_runs(cx: &mut TestAppContext) {
     wait_io(cx);
     assert_eq!(form_text(&app, cx).0, "設計の見直し");
 }
+
+// --- registering the ready candidates in one go ---
+
+/// `setup`, plus three saved candidates on the 12th in /w/app (registered to Alpha before):
+/// 13:00–14:00 named 「設計」, 15:00–16:30 named 「実装」, 17:00–17:30 without a name. Returns
+/// their ids in that order.
+fn setup_with_ready(cx: &mut TestAppContext) -> (gpui::Entity<crate::app::TrackApp>, &mut gpui::VisualTestContext, Fixture, Vec<String>) {
+    let (app, cx, f) = setup(cx);
+    let ids: Vec<String> = {
+        let mut db = f.db();
+        db.set_folder_project("/w/app", "p1").unwrap();
+        let window = |session: &str, from: (u32, u32), to: (u32, u32)| track_core::repo::candidates::NewCandidateWindow {
+            source: "claude".into(),
+            session_id: session.into(),
+            window_start: at(12, from.0, from.1),
+            window_end: at(12, to.0, to.1),
+            folder: Some("/w/app".into()),
+            provisional_title: Some("仮の題".into()),
+            slices: vec![(at(12, from.0, from.1), at(12, to.0, to.1))],
+        };
+        db.save_group(&[window("s1", (13, 0), (14, 0)), window("s2", (15, 0), (16, 30)), window("s3", (17, 0), (17, 30))]).unwrap();
+        let ids: Vec<String> = db.saved_candidates(at(12, 0, 0), at(13, 0, 0)).unwrap().into_iter().map(|c| c.id.unwrap()).collect();
+        for (id, title) in ids.iter().zip(["設計", "実装"]) {
+            db.save_candidate_name(id, &track_core::candidates::Name { title: title.into(), memo: Some(format!("{title}のメモ")), project_id: None, flagged: false }).unwrap();
+        }
+        ids
+    };
+    let logs = tempfile::tempdir().unwrap().keep();
+    app.update(cx, |a, cx| {
+        a.state.update(cx, |s, cx| {
+            s.data.as_mut().unwrap().config.candidates_enabled = true;
+            s.scan_env = Some(track_core::prepare::PrepareEnv { now: 0, codex_root: logs.join("codex"), codex_archived_root: None, claude_root: logs.join("claude"), cwd: logs.clone(), codex_thread_id: None });
+            s.refresh_candidates(cx);
+        })
+    });
+    wait_io(cx);
+    assert_eq!(app.read_with(cx, |a, cx| a.state.read(cx).candidates.len()), 3);
+    (app, cx, f, ids)
+}
+
+fn register_all_texts(app: &gpui::Entity<crate::app::TrackApp>, cx: &mut gpui::VisualTestContext) -> Option<(String, String)> {
+    let app = app.clone();
+    cx.update(|window, cx| app.read(cx).calendar.read(cx).register_all_texts(window, cx))
+}
+
+fn hours(app: &gpui::Entity<crate::app::TrackApp>, cx: &mut gpui::VisualTestContext, minutes: i64) -> String {
+    let style = app.read_with(cx, |a, cx| a.state.read(cx).persist.duration_style);
+    crate::core::time::format_duration(minutes, style)
+}
+
+fn errors_told(app: &gpui::Entity<crate::app::TrackApp>, cx: &mut gpui::VisualTestContext) -> Vec<String> {
+    app.read_with(cx, |a, cx| a.state.read(cx).history.items.iter().filter(|i| i.error).map(|i| i.text.clone()).collect())
+}
+
+#[gpui::test]
+fn the_button_shows_only_with_something_to_register(cx: &mut TestAppContext) {
+    let (app, cx, _f) = setup(cx);
+    assert!(cx.debug_bounds("candidates-register-all").is_none(), "no candidates");
+    let mut unnamed = candidate(Some("c1"), "s1", (13, 0), (14, 0));
+    unnamed.project_id = Some("p1".into());
+    let mut guessed = candidate(Some("c2"), "s2", (14, 0), (15, 0));
+    guessed.name = named("推測だけ", None, Some("p1"), false);
+    let mut flagged = candidate(Some("c3"), "s3", (15, 0), (16, 0));
+    flagged.project_id = Some("p1".into());
+    flagged.name = named("鍵 sk-xxxx", None, None, true);
+    show_candidates(&app, cx, vec![unnamed.clone(), guessed.clone(), flagged.clone()]);
+    assert!(cx.debug_bounds("candidates-register-all").is_none(), "nothing ready as it stands");
+    assert_eq!(register_all_texts(&app, cx), None);
+    let ready = |id: &str, session: &str, from: (u32, u32), to: (u32, u32)| {
+        let mut c = candidate(Some(id), session, from, to);
+        c.project_id = Some("p1".into());
+        c.name = named("設計", None, None, false);
+        c
+    };
+    show_candidates(&app, cx, vec![unnamed, guessed, flagged, ready("c4", "s4", (16, 0), (17, 0)), ready("c5", "s5", (17, 0), (17, 30))]);
+    assert!(cx.debug_bounds("candidates-register-all").is_some());
+    assert_eq!(register_all_texts(&app, cx).unwrap().0, "まとめて登録（2）");
+}
+
+#[gpui::test]
+fn confirming_registers_them_all(cx: &mut TestAppContext) {
+    let (app, cx, f, ids) = setup_with_ready(cx);
+    click(cx, "candidates-register-all");
+    assert!(cx.debug_bounds("candidates-register-all-popover").is_some());
+    let message = register_all_texts(&app, cx).unwrap().1;
+    assert_eq!(message, format!("2件・{}を登録します", hours(&app, cx, 150)));
+    click(cx, "candidates-register-all-confirm");
+    wait_io(cx);
+    let made: Vec<_> = entries_on_the_12th(&f).into_iter().filter(|e| e.id != "a").collect();
+    let got: Vec<_> = made.iter().map(|e| (e.title.as_deref(), e.note.as_deref(), e.project_id.as_deref(), e.start, e.end)).collect();
+    assert_eq!(
+        got,
+        vec![
+            (Some("設計"), Some("設計のメモ"), Some("p1"), at(12, 13, 0), at(12, 14, 0)),
+            (Some("実装"), Some("実装のメモ"), Some("p1"), at(12, 15, 0), at(12, 16, 30)),
+        ]
+    );
+    assert!(cx.debug_bounds("candidates-register-all-popover").is_none(), "the popover closed");
+    for id in &ids[..2] {
+        assert!(cx.debug_bounds(Box::leak(format!("candidate-{id}").into_boxed_str())).is_none(), "{id} is an entry now");
+    }
+    assert!(cx.debug_bounds(Box::leak(format!("candidate-{}", ids[2]).into_boxed_str())).is_some(), "the unnamed one stays");
+    assert!(cx.debug_bounds("candidates-register-all").is_none(), "nothing left to register");
+    assert!(errors_told(&app, cx).is_empty(), "success says nothing");
+}
+
+#[gpui::test]
+fn other_days_are_not_registered(cx: &mut TestAppContext) {
+    let (app, cx, f, _ids) = setup_with_ready(cx);
+    // A ready candidate of the next week is in the state too (as a stale read would leave it).
+    let other = {
+        let mut db = f.db();
+        db.save_group(&[track_core::repo::candidates::NewCandidateWindow {
+            source: "claude".into(),
+            session_id: "s9".into(),
+            window_start: at(19, 13, 0),
+            window_end: at(19, 14, 0),
+            folder: Some("/w/app".into()),
+            provisional_title: None,
+            slices: vec![(at(19, 13, 0), at(19, 14, 0))],
+        }])
+        .unwrap();
+        let mut c = db.saved_candidates(at(19, 0, 0), at(20, 0, 0)).unwrap();
+        db.save_candidate_name(c[0].id.as_ref().unwrap(), &track_core::candidates::Name { title: "来週".into(), memo: None, project_id: None, flagged: false }).unwrap();
+        db.attach_names(&mut c).unwrap();
+        c.remove(0)
+    };
+    let mut all = app.read_with(cx, |a, cx| a.state.read(cx).candidates.clone());
+    all.push(other.clone());
+    show_candidates(&app, cx, all);
+    assert_eq!(register_all_texts(&app, cx).unwrap().0, "まとめて登録（2）", "only the shown week's");
+    click(cx, "candidates-register-all");
+    click(cx, "candidates-register-all-confirm");
+    wait_io(cx);
+    assert_eq!(entries_on_the_12th(&f).len(), 3, "the 12th's two, beside 「a」");
+    assert!(f.db().entries(at(19, 0, 0), at(20, 0, 0)).unwrap().is_empty());
+    assert_eq!(slice_state(&f, other.id.as_ref().unwrap()), "candidate");
+}
+
+#[gpui::test]
+fn the_ones_that_fail_are_told_in_red(cx: &mut TestAppContext) {
+    let (app, cx, f, ids) = setup_with_ready(cx);
+    // An entry lands on 「設計」's time after the candidates were read.
+    insert_entry(&f.db(), "late", at(12, 13, 15), at(12, 13, 45), None, "会議");
+    click(cx, "candidates-register-all");
+    click(cx, "candidates-register-all-confirm");
+    wait_io(cx);
+    assert_eq!(slice_state(&f, &ids[0]), "candidate");
+    assert_eq!(slice_state(&f, &ids[1]), "registered");
+    let told = errors_told(&app, cx);
+    assert_eq!(told.len(), 1);
+    assert!(told[0].starts_with("1件は登録できませんでした："), "{told:?}");
+}

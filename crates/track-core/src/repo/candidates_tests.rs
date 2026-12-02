@@ -415,3 +415,62 @@ fn bulk_ready_needs_a_name_a_known_project_and_no_flag() {
     open.id = None;
     assert!(!bulk_ready(&open), "still open");
 }
+
+// --- registering in bulk ---
+
+/// Four saved candidates on the 10th (10–11, 12–13, 14–15, 16–17), the first three named and the
+/// third flagged; the folder knows project `p`.
+fn four_for_bulk(db: &mut Db, p: &str) -> Vec<Candidate> {
+    db.set_folder_project(FOLDER, p).unwrap();
+    db.save_group(&[
+        window("s1", (10, 0), (11, 0), &[((10, 0), (11, 0))]),
+        window("s2", (12, 0), (13, 0), &[((12, 0), (13, 0))]),
+        window("s3", (14, 0), (15, 0), &[((14, 0), (15, 0))]),
+        window("s4", (16, 0), (17, 0), &[((16, 0), (17, 0))]),
+    ])
+    .unwrap();
+    let mut c = shown(db);
+    let named = |title: &str, flagged: bool| crate::candidates::Name { title: title.into(), memo: Some(format!("{title}のメモ")), project_id: None, flagged };
+    db.save_candidate_name(&name_key(&c[0]).unwrap(), &named("設計", false)).unwrap();
+    db.save_candidate_name(&name_key(&c[1]).unwrap(), &named("実装", false)).unwrap();
+    db.save_candidate_name(&name_key(&c[2]).unwrap(), &named("鍵 sk-xxxx", true)).unwrap();
+    db.attach_names(&mut c).unwrap();
+    c
+}
+
+#[test]
+fn ready_candidates_are_registered_and_the_rest_left() {
+    let (_d, mut db) = db();
+    let (p, ..) = seed(&mut db);
+    let c = four_for_bulk(&mut db, &p);
+    let (made, failed) = db.register_ready_candidates(&c).unwrap();
+    assert!(failed.is_empty(), "{failed:?}");
+    assert_eq!(made.len(), 2);
+    let (from, to) = day();
+    let entries = db.entries(from, to).unwrap();
+    let got: Vec<_> = entries.iter().map(|e| (e.title.as_deref(), e.note.as_deref(), e.project_id.as_deref(), e.start, e.end)).collect();
+    assert_eq!(
+        got,
+        vec![
+            (Some("設計"), Some("設計のメモ"), Some(p.as_str()), local(10, 10, 0), local(10, 11, 0)),
+            (Some("実装"), Some("実装のメモ"), Some(p.as_str()), local(10, 12, 0), local(10, 13, 0)),
+        ]
+    );
+    let left: Vec<_> = shown(&db).into_iter().map(|c| c.session_id).collect();
+    assert_eq!(left, vec!["s3", "s4"], "the flagged one and the unnamed one stay candidates");
+}
+
+#[test]
+fn one_overlap_does_not_stop_the_others() {
+    let (_d, mut db) = db();
+    let (p, ..) = seed(&mut db);
+    let c = four_for_bulk(&mut db, &p);
+    db.create_entry(entry(None, "会議", (10, 15), (10, 45))).unwrap();
+    let (made, failed) = db.register_ready_candidates(&c).unwrap();
+    assert_eq!(made.len(), 1);
+    assert_eq!(made[0].title.as_deref(), Some("実装"));
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0].0, "設計");
+    assert!(!failed[0].1.is_empty());
+    assert!(shown(&db).iter().any(|x| x.session_id == "s1"), "the one that failed is still a candidate");
+}

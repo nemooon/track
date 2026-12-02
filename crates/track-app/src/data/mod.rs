@@ -270,6 +270,12 @@ impl DataClient {
         self.call("register_candidate", move |db| db.register_candidate(&ids, body))
     }
 
+    /// Registers the named candidates with a known project in one go (see
+    /// `Db::register_ready_candidates`): the entries made, and (title, reason) for each that failed.
+    pub fn register_ready_candidates(&self, candidates: Vec<Candidate>) -> impl Future<Output = DataResult<track_core::repo::candidates::BulkRegistration>> + Send + 'static {
+        self.call("register_ready_candidates", move |db| db.register_ready_candidates(&candidates))
+    }
+
     /// Registers part of a conversation that is still going (see `Db::register_open_candidate`).
     pub fn register_open_candidate(&self, source: String, session_id: String, folder: Option<String>, body: NewEntry) -> impl Future<Output = DataResult<TimeEntry>> + Send + 'static {
         self.call("register_open_candidate", move |db| db.register_open_candidate(&source, &session_id, folder.as_deref(), body))
