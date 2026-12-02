@@ -182,7 +182,11 @@ fn secrets_are_noticed() {
     for s in ["パスワードは local_password", "token=abcDEF123456", "postgres://app:hunter2@127.0.0.1/db", "AKIAIOSFODNN7EXAMPLEabcdefghijklmno12", "API Key: sk-abc123def"] {
         assert!(looks_secret(s), "{s}");
     }
-    for s in ["コミット 0dfdfa7 を確認", "コミット 8935377f2c1a4b5d6e7f8a9b0c1d2e3f4a5b6c7d", "パスワード変更の画面を実装", "PR #63 を作成", "https://example.com:8080/a@b", "token は短い: abc"] {
+    for s in ["コミット 0dfdfa7 を確認", "コミット 8935377f2c1a4b5d6e7f8a9b0c1d2e3f4a5b6c7d", "パスワード変更の画面を実装", "PR #63 を作成", "https://example.com:8080/a@b", "token は短い: abc",
+        "docs/superpowers/plans/2026-11-10-member-list-design を作成",
+        "ブランチ feature/2026-11-12-form-kms-rollout-and-cleanup で作業",
+        "crates/track-core/src/candidates/naming_tests.rs を追加",
+    ] {
         assert!(!looks_secret(s), "{s}");
     }
 }

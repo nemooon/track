@@ -196,12 +196,17 @@ fn url_credentials(text: &str) -> bool {
     })
 }
 
-/// 32+ characters of letters, digits and `-_+/=` with both letters and digits, except a commit hash.
+/// 32+ characters of letters, digits and `-_+/=` with a digit, an uppercase and a lowercase letter,
+/// except a commit hash. Paths and branch names (all lowercase) are not caught.
 fn long_random(text: &str) -> bool {
     text.split(|c: char| !(c.is_ascii_alphanumeric() || "-_+/=".contains(c))).any(|run| {
         let n = run.len();
         let hash = (7..=40).contains(&n) && run.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'));
-        n >= 32 && !hash && run.chars().any(|c| c.is_ascii_digit()) && run.chars().any(|c| c.is_ascii_alphabetic())
+        n >= 32
+            && !hash
+            && run.chars().any(|c| c.is_ascii_digit())
+            && run.chars().any(|c| c.is_ascii_uppercase())
+            && run.chars().any(|c| c.is_ascii_lowercase())
     })
 }
 
