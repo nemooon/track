@@ -117,6 +117,52 @@ fn session_meta(records: &[Value]) -> Option<&Value> {
     records.iter().find(|r| r.get("type").and_then(Value::as_str) == Some("session_meta")).and_then(|r| r.get("payload"))
 }
 
+/// A run nobody sat at: a Codex automation or `codex exec`, or Claude Code driven through the SDK.
+/// Track's own `codex exec` generations are among them.
+pub fn is_automated(source: Source, records: &[Value]) -> bool {
+    match source {
+        Source::Codex => session_meta(records).is_some_and(|m| {
+            m.get("thread_source").and_then(Value::as_str) == Some("automation") || m.get("source").and_then(Value::as_str) == Some("exec")
+        }),
+        Source::Claude => records.iter().any(|r| r.get("entrypoint").and_then(Value::as_str) == Some("sdk-cli")),
+    }
+}
+
+/// The text parts of a message's content (a string, or parts carrying `text`).
+fn content_text(content: Option<&Value>) -> String {
+    match content {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Array(parts)) => parts.iter().filter_map(|p| p.get("text").and_then(Value::as_str)).collect::<Vec<_>>().join("\n"),
+        _ => String::new(),
+    }
+}
+
+/// Something the user typed: not a tool result, and not text the tool put in for them
+/// (commands, reminders and context blocks start with `<`).
+pub fn is_user_utterance(source: Source, item: &Value) -> bool {
+    let ty = item.get("type").and_then(Value::as_str);
+    let payload = item.get("payload");
+    let ptype = payload.and_then(|p| p.get("type")).and_then(Value::as_str);
+    let text = match source {
+        // Codex logs carry the user's message as `event_msg`, as `response_item`, or both, by version.
+        Source::Codex if ty == Some("event_msg") && ptype == Some("user_message") => content_text(payload.and_then(|p| p.get("message"))),
+        Source::Codex if ty == Some("response_item") && ptype == Some("message") && payload.and_then(|p| p.get("role")).and_then(Value::as_str) == Some("user") => {
+            content_text(payload.and_then(|p| p.get("content")))
+        }
+        Source::Claude if ty == Some("user") && item.get("isMeta") != Some(&Value::Bool(true)) && item.get("isSidechain") != Some(&Value::Bool(true)) => {
+            content_text(item.get("message").and_then(|m| m.get("content")))
+        }
+        _ => return false,
+    };
+    let text = text.trim();
+    !text.is_empty() && !text.starts_with('<') && !text.starts_with("Caveat:")
+}
+
+/// The conversation's title as Claude Code's app shows it (the last one set).
+pub fn session_title(records: &[Value]) -> Option<String> {
+    records.iter().rev().find_map(|r| r.get("customTitle").and_then(Value::as_str).filter(|t| !t.trim().is_empty()).map(String::from))
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Session {
     pub id: String,
@@ -288,11 +334,7 @@ fn conversation_message(item: &Value) -> Option<Value> {
         (None, None)
     };
     let role = role.filter(|r| matches!(*r, "user" | "assistant"))?;
-    let text = match content {
-        Some(Value::String(s)) => s.clone(),
-        Some(Value::Array(parts)) => parts.iter().filter_map(|p| p.get("text").and_then(Value::as_str)).collect::<Vec<_>>().join("\n"),
-        _ => String::new(),
-    };
+    let text = content_text(content);
     if text.trim().is_empty() {
         return None;
     }
@@ -308,6 +350,12 @@ pub struct DailySession {
     pub cwd: Option<String>,
     pub messages: Vec<Value>,
     pub windows: Vec<Interval>,
+    /// Every timestamp of the day, ascending, without repeats.
+    pub times: Vec<i64>,
+    /// When the user spoke (see `is_user_utterance`), ascending.
+    pub user_times: Vec<i64>,
+    /// The conversation's own title, where the log has one.
+    pub title: Option<String>,
 }
 
 pub struct Collected {
@@ -343,13 +391,20 @@ pub fn collect_daily_sessions(env: &PrepareEnv, sources: &[Source], day: &str, i
                 if source == Source::Codex && meta.and_then(|m| m.get("source")).is_some_and(|o| o.is_object() && o.get("subagent").is_some()) {
                     return Ok(());
                 }
+                if is_automated(source, &records) {
+                    return Ok(());
+                }
                 let found = session_from_file(source, &file)?;
                 let key = format!("{}:{}", source.as_str(), found.id);
                 let messages: Vec<Value> = today.iter().filter_map(|r| conversation_message(r)).collect();
                 let times: Vec<i64> = today.iter().filter_map(|r| timestamp_ms(r)).collect();
+                let user_times: Vec<i64> = today.iter().filter(|r| is_user_utterance(source, r)).filter_map(|r| timestamp_ms(r)).collect();
+                let title = session_title(&records);
                 if let Some((s, t)) = sessions.get_mut(&key) {
                     t.extend(times);
                     s.messages.extend(messages);
+                    s.user_times.extend(user_times);
+                    s.title = title.or(s.title.take());
                 } else {
                     let cwd = meta
                         .and_then(|m| m.get("cwd"))
@@ -357,7 +412,7 @@ pub fn collect_daily_sessions(env: &PrepareEnv, sources: &[Source], day: &str, i
                         .and_then(Value::as_str)
                         .map(String::from);
                     order.push(key.clone());
-                    sessions.insert(key, (DailySession { id: found.id, file: found.file, source, cwd, messages, windows: vec![] }, times));
+                    sessions.insert(key, (DailySession { id: found.id, file: found.file, source, cwd, messages, windows: vec![], times: vec![], user_times, title }, times));
                 }
                 Ok(())
             })();
@@ -388,6 +443,12 @@ pub fn collect_daily_sessions(env: &PrepareEnv, sources: &[Source], day: &str, i
             }
             s.messages = msgs;
             s.windows = daily_windows(&times, bounds, env.now, idle_minutes);
+            let mut times = times;
+            times.sort();
+            times.dedup();
+            s.times = times;
+            s.user_times.sort();
+            s.user_times.dedup();
             s
         })
         .collect();
