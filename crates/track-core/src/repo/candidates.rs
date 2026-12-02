@@ -18,6 +18,15 @@ pub struct NewCandidateWindow {
     pub slices: Vec<(DateTime<Utc>, DateTime<Utc>)>,
 }
 
+/// One conversation's stretch that a candidate draws on.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NamingWindow {
+    pub source: String,
+    pub session_id: String,
+    pub start: DateTime<Utc>,
+    pub end: DateTime<Utc>,
+}
+
 /// The folder a project is remembered under: without a trailing separator, and with a Claude
 /// worktree (`<repo>/.claude/worktrees/<name>`, a new one per conversation) folded back to `<repo>`.
 pub fn normalize_folder(cwd: &str) -> String {
@@ -118,6 +127,27 @@ impl Db {
             }
         }
         Ok(learnt)
+    }
+
+    /// The windows the given slices belong to, each once, earliest first.
+    pub fn candidate_windows(&self, slice_ids: &[String]) -> Result<Vec<NamingWindow>> {
+        let mut st = self.conn().prepare(
+            r#"SELECT w.source, w.sessionId, w.windowStart, w.windowEnd FROM "CandidateSlice" s JOIN "CandidateWindow" w ON w.id = s.windowId WHERE s.id = ?1"#,
+        )?;
+        let mut out: Vec<NamingWindow> = Vec::new();
+        for id in slice_ids {
+            let row: Option<(String, String, String, String)> = st.query_row([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).optional()?;
+            if let Some((source, session_id, a, b)) = row
+                && let (Some(start), Some(end)) = (time::from_db(&a), time::from_db(&b))
+            {
+                let w = NamingWindow { source, session_id, start, end };
+                if !out.contains(&w) {
+                    out.push(w);
+                }
+            }
+        }
+        out.sort_by(|a, b| (a.start, &a.source, &a.session_id).cmp(&(b.start, &b.source, &b.session_id)));
+        Ok(out)
     }
 
     /// Keys of the windows already saved that start inside [from, to): (source, sessionId, windowStart).
