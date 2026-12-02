@@ -39,6 +39,19 @@ pub type DataResult<T> = Result<T, DataError>;
 
 type Job = Box<dyn FnOnce(Result<&mut Db, &DataError>) + Send>;
 
+// Tests: the calls still unanswered, for every client made on this (test) thread. The DB
+// thread answers outside the test's scheduler, so a test waits on this rather than on a
+// fixed time (`testing::wait_io`).
+#[cfg(test)]
+thread_local! {
+    static UNANSWERED: std::cell::RefCell<Vec<Arc<std::sync::atomic::AtomicUsize>>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+pub fn unanswered_calls() -> usize {
+    UNANSWERED.with(|all| all.borrow().iter().map(|n| n.load(std::sync::atomic::Ordering::SeqCst)).sum())
+}
+
 #[derive(Clone)]
 pub struct DataClient {
     tx: mpsc::Sender<Job>,
@@ -48,6 +61,9 @@ pub struct DataClient {
     pub dev_root: PathBuf,
     /// Test hook: operations named here fail with `test_failure`.
     failing: Arc<Mutex<HashSet<&'static str>>>,
+    /// Test hook: calls sent and not yet answered (see `unanswered_calls`).
+    #[cfg(test)]
+    unanswered: Arc<std::sync::atomic::AtomicUsize>,
     /// One message per operation that changed rows (see `changes`).
     changed_tx: async_channel::Sender<()>,
     changed_rx: async_channel::Receiver<()>,
@@ -97,7 +113,22 @@ impl DataClient {
             })
             .expect("db thread");
         let (changed_tx, changed_rx) = async_channel::unbounded();
-        DataClient { tx, data_dir, dev_root, failing: Arc::default(), changed_tx, changed_rx }
+        #[cfg(test)]
+        let unanswered = {
+            let n = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            UNANSWERED.with(|all| all.borrow_mut().push(n.clone()));
+            n
+        };
+        DataClient {
+            tx,
+            data_dir,
+            dev_root,
+            failing: Arc::default(),
+            #[cfg(test)]
+            unanswered,
+            changed_tx,
+            changed_rx,
+        }
     }
 
     /// Receives a message after every operation that inserted, updated or deleted rows through
@@ -115,6 +146,10 @@ impl DataClient {
         let (tx, rx) = async_channel::bounded(1);
         let fail = self.failing.lock().unwrap().contains(op);
         let changed = self.changed_tx.clone();
+        #[cfg(test)]
+        let unanswered = self.unanswered.clone();
+        #[cfg(test)]
+        unanswered.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let job: Job = Box::new(move |db| {
             let result = if fail {
                 Err(DataError { code: "test_failure".into(), message: format!("{op} failed (test)") })
@@ -135,8 +170,14 @@ impl DataClient {
                 }
             };
             let _ = tx.send_blocking(result);
+            #[cfg(test)]
+            unanswered.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
         });
         let sent = self.tx.send(job).is_ok();
+        #[cfg(test)]
+        if !sent {
+            self.unanswered.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        }
         async move {
             if !sent {
                 return Err(DataError { code: "closed".into(), message: "DB スレッドが終了しています。".into() });
