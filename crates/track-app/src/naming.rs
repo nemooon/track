@@ -96,6 +96,10 @@ impl AppState {
         cx.spawn(async move |this, cx| {
             let mut outcome = Outcome::Stop;
             for c in todo {
+                // Switched off meanwhile: nothing more is sent (what was saved is still shown).
+                if !this.read_with(cx, |this, _| this.naming_on()).unwrap_or(false) {
+                    break;
+                }
                 outcome = name_one(&api, &scanner, c, cx).await;
                 if matches!(outcome, Outcome::Stop) {
                     break;

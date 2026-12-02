@@ -13,7 +13,7 @@ use track_core::{CoreError, Db};
 
 /// `name_candidate`: no AI is chosen or it cannot run. Nothing was asked or saved.
 pub const AI_UNAVAILABLE: &str = "ai_unavailable";
-/// `name_candidate`: the name (or the failure) could not be written.
+/// `name_candidate`: the settings could not be read, or the name (or the failure) could not be written.
 pub const NOT_SAVED: &str = "naming_not_saved";
 
 /// What an AI generation reports while it runs.
@@ -477,7 +477,8 @@ impl DataClient {
         async move {
             #[cfg(test)]
             let _pending = pending;
-            let (settings, projects) = inputs.await?;
+            // Nothing read means nothing saved either: the caller stops rather than asking again.
+            let (settings, projects) = inputs.await.map_err(|e| DataError { code: NOT_SAVED.into(), message: e.message })?;
             let (tx, rx) = async_channel::bounded(1);
             let spawned = std::thread::Builder::new().name("track-ai".into()).spawn(move || {
                 let _ = tx.send_blocking(run_naming(&config, &settings, projects.as_deref(), &files));

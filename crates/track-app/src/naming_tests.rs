@@ -197,3 +197,96 @@ fn the_folder_with_a_project_is_not_asked_for_one(cx: &mut TestAppContext) {
     assert!(input.contains("プロジェクトの候補:"), "{input}");
     assert!(input.contains("p1: Acme / Alpha"), "{input}");
 }
+
+/// Counts `CandidatesChanged` from now on.
+fn count_changes(app: &App, cx: &mut VisualTestContext) -> std::rc::Rc<std::cell::RefCell<usize>> {
+    let events = std::rc::Rc::new(std::cell::RefCell::new(0));
+    let seen = events.clone();
+    cx.update(|_, cx| {
+        let state = app.read(cx).state.clone();
+        cx.subscribe(&state, move |_, ev: &crate::app::StateEvent, _| {
+            if *ev == crate::app::StateEvent::CandidatesChanged {
+                *seen.borrow_mut() += 1;
+            }
+        })
+        .detach();
+    });
+    events
+}
+
+#[gpui::test]
+fn a_failed_read_of_the_naming_inputs_ends_the_chain(cx: &mut TestAppContext) {
+    let logs = tempfile::tempdir().unwrap();
+    write_log(logs.path(), "s1", "/w/app", today() - Duration::days(1), 0, "設定画面を直して");
+    let (app, cx, f) = open_app_db(cx, |_| {});
+    fake_ai(&f.dir, ANSWER);
+    f.data.fail_ops(&["naming_settings"]);
+    start(&app, cx, logs.path(), true, None);
+    let got = candidates(&app, cx);
+    assert_eq!((got.len(), got[0].name.is_none(), got[0].naming_failures), (1, true, 0));
+    assert!(ai_input(&f.dir).is_none());
+    // Nothing reads the logs again by itself: a conversation added now is not picked up.
+    let events = count_changes(&app, cx);
+    write_log(logs.path(), "s2", "/w/site", today() - Duration::days(2), 4, "見出しを整えて");
+    wait_io(cx);
+    assert_eq!(*events.borrow(), 0);
+    assert_eq!(candidates(&app, cx).len(), 1);
+}
+
+#[gpui::test]
+fn a_candidate_with_nothing_said_is_not_sent_and_fails_twice(cx: &mut TestAppContext) {
+    let logs = tempfile::tempdir().unwrap();
+    // Only injected text (left out of the excerpt): the conversation shows, but nothing was said.
+    let day = today() - Duration::days(1);
+    let dir = logs.path().join("claude").join("-w-app");
+    std::fs::create_dir_all(&dir).unwrap();
+    let rows = [0, 20].map(|m| {
+        let t = local(day, 10, m).with_timezone(&Local).to_rfc3339();
+        serde_json::json!({"sessionId": "s1", "cwd": "/w/app", "timestamp": t, "type": "user", "message": {"role": "user", "content": "<command-name>/clear</command-name>"}}).to_string()
+    });
+    std::fs::write(dir.join("s1.jsonl"), rows.join("\n")).unwrap();
+    let (app, cx, f) = open_app_db(cx, |_| {});
+    fake_ai(&f.dir, ANSWER);
+    start(&app, cx, logs.path(), true, None);
+    let got = candidates(&app, cx);
+    assert_eq!(got.len(), 1);
+    assert_eq!((got[0].name.is_none(), got[0].naming_failures), (true, 2));
+    assert!(ai_input(&f.dir).is_none());
+}
+
+/// Switching naming off while `name_day` works through a day stops the requests not yet sent.
+/// The fake AI waits for a `go` file, so the switch lands while the first request is out.
+#[cfg(unix)]
+#[gpui::test]
+fn switching_naming_off_stops_a_day_being_named(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt;
+    let logs = tempfile::tempdir().unwrap();
+    write_log(logs.path(), "s1", "/w/app", d(11, 10), 0, "設定画面を直して");
+    write_log(logs.path(), "s2", "/w/site", d(11, 10), 4, "見出しを整えて");
+    let (app, cx, f) = open_app_db(cx, |_| {});
+    std::fs::write(f.dir.join("ai-answer.txt"), ANSWER).unwrap();
+    let script = f.dir.join("slow-ai.sh");
+    std::fs::write(&script, "#!/bin/sh\nd=$(dirname \"$0\")\ncat > \"$d/ai-input.txt\"\necho x >> \"$d/ai-calls.txt\"\nwhile [ ! -f \"$d/go\" ]; do sleep 0.05; done\ncat \"$d/ai-answer.txt\"\n").unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let config = serde_json::json!({ "aiProvider": "custom-command", "aiCommandExecutable": script });
+    std::fs::write(f.dir.join(track_core::config::FILE), config.to_string()).unwrap();
+    start(&app, cx, logs.path(), true, Some((d(11, 10), d(11, 11))));
+    assert_eq!(candidates(&app, cx).len(), 2);
+    let state = app.read_with(cx, |a, _| a.state.clone());
+    cx.update(|_, cx| state.update(cx, |s, cx| s.name_day(d(11, 10), cx)));
+    let calls = f.dir.join("ai-calls.txt");
+    for _ in 0..1000 {
+        if calls.exists() {
+            break;
+        }
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(calls.exists(), "the first request was sent");
+    cx.update(|_, cx| state.update(cx, |s, _| s.data.as_mut().unwrap().config.candidate_naming = false));
+    std::fs::write(f.dir.join("go"), "").unwrap();
+    settle(&app, cx);
+    assert_eq!(std::fs::read_to_string(&calls).unwrap().lines().count(), 1);
+    let named = candidates(&app, cx).iter().filter(|c| c.name.is_some()).count();
+    assert_eq!(named, 1);
+}
