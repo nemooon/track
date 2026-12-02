@@ -161,6 +161,13 @@ fn titles_are_tidied() {
     assert_eq!(tidy_title("- 調査\n続き"), "調査 続き");
     assert_eq!(tidy_title("  ## \"『見積もりの作成』\"  "), "見積もりの作成");
     assert_eq!(tidy_title("2026年の計画"), "2026年の計画");
+    // Quotes only go when one pair wraps the whole title.
+    assert_eq!(tidy_title("「保存」ボタンの修正"), "「保存」ボタンの修正");
+    assert_eq!(tidy_title("\"利用規約\"ページの実装"), "\"利用規約\"ページの実装");
+    assert_eq!(tidy_title("「保存」と「削除」"), "「保存」と「削除」");
+    // Decimals and dates are not list numbers.
+    assert_eq!(tidy_title("1.5倍の高速化"), "1.5倍の高速化");
+    assert_eq!(tidy_title("2026.12.03 定例"), "2026.12.03 定例");
     let long = "あ".repeat(101);
     assert_eq!(tidy_title(&long).chars().count(), 100);
 }
@@ -186,6 +193,8 @@ fn secrets_are_noticed() {
         "docs/superpowers/plans/2026-11-10-member-list-design を作成",
         "ブランチ feature/2026-11-12-form-kms-rollout-and-cleanup で作業",
         "crates/track-core/src/candidates/naming_tests.rs を追加",
+        "/Users/x/Workspace/track/docs/superpowers/plans/2026-12-03-conversation-candidates-3-naming.md を作成",
+        "Documents/Projects/2026-11-report/Final-Version-3/notes を確認",
     ] {
         assert!(!looks_secret(s), "{s}");
     }

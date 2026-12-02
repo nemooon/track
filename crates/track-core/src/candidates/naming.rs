@@ -117,16 +117,17 @@ fn first_object(raw: &str) -> Option<&str> {
     None
 }
 
-const QUOTES: &[char] = &['「', '」', '『', '』', '"', '\'', '“', '”', '‘', '’'];
+/// Opening and closing quotes that may wrap a whole title.
+const QUOTE_PAIRS: &[(char, char)] = &[('「', '」'), ('『', '』'), ('"', '"'), ('\'', '\''), ('“', '”'), ('‘', '’')];
 
-/// Drops quotes, list markers, numbering and the closing 。; joins lines; cuts to 100 characters.
+/// Drops list markers, numbering, quotes around the whole title and the closing 。; joins lines;
+/// cuts to 100 characters.
 pub fn tidy_title(raw: &str) -> String {
     let joined = raw.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ");
-    let mut s = joined.as_str();
+    let mut s = strip_number(joined.trim_start_matches(['-', '*', '#']).trim_start()).trim();
     loop {
         let before = s;
-        s = s.trim().trim_start_matches(['-', '*', '#']).trim_matches(QUOTES).trim_end_matches(['。', '．']);
-        s = strip_number(s.trim_start());
+        s = unwrap_quotes(s.trim_end_matches(['。', '．']).trim()).trim();
         if s == before {
             break;
         }
@@ -134,15 +135,29 @@ pub fn tidy_title(raw: &str) -> String {
     s.chars().take(TITLE_CHARS).collect::<String>().trim_end().to_string()
 }
 
-/// "1. " / "2) " / "3、" at the start.
+/// "「…」" → "…" when one pair wraps the whole title and neither quote occurs inside.
+fn unwrap_quotes(s: &str) -> &str {
+    let mut chars = s.chars();
+    let (Some(first), Some(last)) = (chars.next(), chars.next_back()) else { return s };
+    let inner = chars.as_str();
+    match QUOTE_PAIRS.iter().find(|(open, close)| *open == first && *close == last) {
+        Some((open, close)) if !inner.contains([*open, *close]) => inner,
+        _ => s,
+    }
+}
+
+/// "1. " / "2) " (ASCII marks need a space after them) or "3、" / "4．" / "5）" at the start.
 fn strip_number(s: &str) -> &str {
     let rest = s.trim_start_matches(|c: char| c.is_ascii_digit());
     if rest.len() == s.len() {
         return s;
     }
-    match rest.strip_prefix(['.', ')', '、', '．', '）']) {
-        Some(r) => r,
-        None => s,
+    if let Some(r) = rest.strip_prefix(['、', '．', '）']) {
+        return r;
+    }
+    match rest.strip_prefix(['.', ')']) {
+        Some(r) if r.starts_with(char::is_whitespace) => r,
+        _ => s,
     }
 }
 
@@ -196,14 +211,11 @@ fn url_credentials(text: &str) -> bool {
     })
 }
 
-/// 32+ characters of letters, digits and `-_+/=` with a digit, an uppercase and a lowercase letter,
-/// except a commit hash. Paths and branch names (all lowercase) are not caught.
+/// 32+ characters of letters, digits and `-_+=` with a digit, an uppercase and a lowercase letter.
+/// `/` separates runs, so paths are not caught; a commit hash (lowercase hex) never qualifies.
 fn long_random(text: &str) -> bool {
-    text.split(|c: char| !(c.is_ascii_alphanumeric() || "-_+/=".contains(c))).any(|run| {
-        let n = run.len();
-        let hash = (7..=40).contains(&n) && run.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'));
-        n >= 32
-            && !hash
+    text.split(|c: char| !(c.is_ascii_alphanumeric() || "-_+=".contains(c))).any(|run| {
+        run.len() >= 32
             && run.chars().any(|c| c.is_ascii_digit())
             && run.chars().any(|c| c.is_ascii_uppercase())
             && run.chars().any(|c| c.is_ascii_lowercase())
