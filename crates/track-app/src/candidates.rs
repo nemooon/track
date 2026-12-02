@@ -84,6 +84,9 @@ impl AppState {
                 this.set_candidates(result.ok().filter(|_| still_on).unwrap_or_default(), cx);
                 if std::mem::take(&mut this.scan_again) {
                     this.refresh_candidates(cx);
+                } else {
+                    // The next name; when it is done the logs are read again (and this comes back).
+                    this.name_next(cx);
                 }
             });
         })

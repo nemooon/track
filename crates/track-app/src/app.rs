@@ -69,6 +69,10 @@ pub struct AppState {
     pub(crate) scanner: std::sync::Arc<std::sync::Mutex<track_core::candidates::LogScanner>>,
     pub(crate) scanning: bool,
     pub(crate) scan_again: bool,
+    /// A naming request is running (`name_next` / `name_day`); only one at a time.
+    pub naming: bool,
+    /// `name_day` asked while a request was running: named when it ends.
+    pub(crate) naming_day_queued: Option<chrono::NaiveDate>,
 }
 
 /// How many patterns one sparkle goes through.
@@ -235,7 +239,7 @@ impl AppState {
 
     pub fn with_path(api: DataClient, persist_path: PathBuf) -> Self {
         let seed = fresh_seed();
-        Self { reloads: 0, api, data: None, error: None, loading: false, persist: PersistState::load(&persist_path), persist_path, ops_seen: None, history: NoticeHistory::default(), notices: 0, header_seed: seed, header_prev_seed: seed, header_fade: std::time::Duration::ZERO, header_shuffles: 0, sparkle: None, candidates: Vec::new(), candidate_range: None, scan_env: None, scanner: Default::default(), scanning: false, scan_again: false }
+        Self { reloads: 0, api, data: None, error: None, loading: false, persist: PersistState::load(&persist_path), persist_path, ops_seen: None, history: NoticeHistory::default(), notices: 0, header_seed: seed, header_prev_seed: seed, header_fade: std::time::Duration::ZERO, header_shuffles: 0, sparkle: None, candidates: Vec::new(), candidate_range: None, scan_env: None, scanner: Default::default(), scanning: false, scan_again: false, naming: false, naming_day_queued: None }
     }
 
     pub fn update_persist(&mut self, f: impl FnOnce(&mut PersistState)) {

@@ -7,6 +7,7 @@ mod calendar;
 mod candidates;
 mod core;
 mod data;
+mod naming;
 mod persist;
 mod reports;
 mod settings;
@@ -21,6 +22,8 @@ mod app_tests;
 mod calendar_tests;
 #[cfg(test)]
 mod candidates_tests;
+#[cfg(test)]
+mod naming_tests;
 #[cfg(test)]
 mod reports_tests;
 #[cfg(test)]
