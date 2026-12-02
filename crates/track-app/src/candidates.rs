@@ -68,11 +68,15 @@ impl AppState {
         cx.spawn(async move |this, cx| {
             let scanned = cx
                 .background_spawn(async move {
-                    let mut found = scanner.lock().unwrap_or_else(|e| e.into_inner()).scan(&env, &days, IDLE_MINUTES);
-                    days.into_iter().map(|d| (found.remove(&d).unwrap_or_default(), d)).map(|(sessions, d)| (d, sessions)).collect::<Vec<_>>()
+                    let mut scanner = scanner.lock().unwrap_or_else(|e| e.into_inner());
+                    // Once per run: where every conversation worked, to learn the folders' projects.
+                    let folders = scanner.session_folders(&env);
+                    let mut found = scanner.scan(&env, &days, IDLE_MINUTES);
+                    (days.into_iter().map(|d| (found.remove(&d).unwrap_or_default(), d)).map(|(sessions, d)| (d, sessions)).collect::<Vec<_>>(), folders)
                 })
                 .await;
-            let result = api.sync_candidates(scanned, now).await;
+            let (scanned, folders) = scanned;
+            let result = api.sync_candidates(scanned, folders, now).await;
             let _ = this.update(cx, |this, cx| {
                 this.scanning = false;
                 // A closed DB (the development guard) or a failed read shows no candidates rather than stale ones.

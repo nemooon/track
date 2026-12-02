@@ -5,7 +5,7 @@ use crate::core::time::{DAY_MINUTES, format_duration};
 use crate::ui::theme::*;
 use chrono::{Local, NaiveDate, Timelike};
 use gpui::{Div, FontWeight, InteractiveElement, ParentElement, Stateful, Styled, div, prelude::FluentBuilder, px};
-use track_core::model::Candidate;
+use track_core::model::{Candidate, Project};
 use track_core::repo::candidates::folder_label;
 
 /// 「Claude Code · track」: the tool, and the work folder's name where the log has one.
@@ -36,7 +36,8 @@ pub fn candidate_span(c: &Candidate, day: NaiveDate) -> Option<(i64, i64)> {
     Some((from, (from + (c.end - c.start).num_minutes()).min(DAY_MINUTES)))
 }
 
-pub fn render_candidate(p: Palette, c: &Candidate, look: BlockLook) -> Stateful<Div> {
+/// `project`: the one last registered from the candidate's folder, where one is known.
+pub fn render_candidate(p: Palette, c: &Candidate, project: Option<&Project>, look: BlockLook) -> Stateful<Div> {
     let key = candidate_key(c);
     let sel = {
         let key = key.clone();
@@ -83,6 +84,19 @@ pub fn render_candidate(p: Palette, c: &Candidate, look: BlockLook) -> Stateful<
                         .when(open, |d| d.child(div().debug_selector(sel("open")).flex_shrink_0().text_color(p.text_muted).child("作業中")))
                         .child(div().debug_selector(sel("duration")).flex_shrink_0().text_size(px(11.)).line_height(px(15.)).font_family(MONO).text_color(p.text_muted).child(duration)),
                 )
-                .when_some(title, |d, t| d.child(div().debug_selector(sel("title")).truncate().child(t))),
+                .when_some(title, |d, t| d.child(div().debug_selector(sel("title")).truncate().child(t)))
+                // The project it will be registered to unless changed, with its colour as on entries.
+                .when_some(project, |d, pr| {
+                    d.child(
+                        div()
+                            .debug_selector(sel("project"))
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .text_color(p.text_muted)
+                            .child(div().flex_shrink_0().size(px(6.)).rounded_full().bg(hex(&pr.color)))
+                            .child(div().min_w_0().truncate().child(pr.name.clone())),
+                    )
+                }),
         )
 }

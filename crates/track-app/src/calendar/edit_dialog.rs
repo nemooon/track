@@ -1,6 +1,6 @@
 //! EntryEditDialog.tsx 「予定を編集」 form, shown inside a gpui-component Dialog.
 use super::picker::{project_list, tag_chip};
-use track_core::model::{Candidate, EntryPatch, FolderProject, NewEntry, Project, Tag, TimeEntry};
+use track_core::model::{Candidate, EntryPatch, NewEntry, Project, Tag, TimeEntry};
 use crate::core::picking::{locked_tag_ids, merged_tag_ids};
 use crate::ui::theme::*;
 use chrono::{DateTime, Local, NaiveTime, Timelike, Utc};
@@ -18,10 +18,10 @@ pub enum EditEvent {
     Save(String, EntryPatch),
     Delete(String),
     Cancel,
-    /// A candidate (its id) becomes this entry.
-    Register(String, NewEntry),
-    /// A candidate (its id) is dropped for good.
-    Discard(String),
+    /// The candidate becomes this entry.
+    Register(NewEntry),
+    /// The candidate is dropped for good.
+    Discard,
 }
 
 pub struct EditForm {
@@ -114,10 +114,7 @@ impl EditForm {
     /// The same form for a candidate: its time, the conversation's own title to start from and
     /// the project last registered from its folder. It registers or discards instead of saving.
     pub fn for_candidate(c: &Candidate, projects: Vec<Project>, tags: Vec<Tag>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let project_id = match &c.project {
-            Some(FolderProject::Project(id)) if projects.iter().any(|p| &p.id == id) => Some(id.clone()),
-            _ => None,
-        };
+        let project_id = c.project_id.clone().filter(|id| projects.iter().any(|p| &p.id == id));
         let entry = TimeEntry {
             id: c.id.clone().unwrap_or_default(),
             project: project_id.as_ref().and_then(|id| projects.iter().find(|p| &p.id == id).cloned()),
@@ -143,8 +140,8 @@ impl EditForm {
 
     /// 登録: the candidate as edited here. A title is required (it is what a reader outside sees).
     pub fn register(&mut self, cx: &mut Context<Self>) {
-        let (Some(id), title) = (self.candidate.clone(), self.typed_title(cx)) else { return };
-        if title.is_empty() || self.busy {
+        let title = self.typed_title(cx);
+        if self.candidate.is_none() || title.is_empty() || self.busy {
             return;
         }
         let note = self.note.read(cx).value().trim().chars().take(500).collect::<String>();
@@ -164,7 +161,7 @@ impl EditForm {
         };
         self.busy = true;
         self.error = None;
-        cx.emit(EditEvent::Register(id, body));
+        cx.emit(EditEvent::Register(body));
         cx.notify();
     }
 
@@ -338,7 +335,7 @@ impl Render for EditForm {
             })
             .child(field().child(label(p, "メモ")).child(Textarea::new(&self.note)))
             .when_some(self.error.clone(), |d, e| d.child(div().debug_selector(|| "candidate-error".into()).text_sm().text_color(p.danger).child(e)))
-            .child(if let Some(id) = self.candidate.clone() {
+            .child(if self.candidate.is_some() {
                 let ready = !self.busy && !self.typed_title(cx).is_empty();
                 div()
                     .mt_2()
@@ -350,10 +347,10 @@ impl Render for EditForm {
                             .border_color(p.border)
                             .hover(|s| s.bg(p.hover))
                             .child("捨てる")
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_click(cx.listener(|this, _, _, cx| {
                                 if !this.busy {
                                     this.busy = true;
-                                    cx.emit(EditEvent::Discard(id.clone()));
+                                    cx.emit(EditEvent::Discard);
                                 }
                             })),
                     )

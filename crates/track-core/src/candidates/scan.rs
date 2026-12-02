@@ -1,5 +1,5 @@
 //! Reads the conversation logs for the candidates, off the DB thread.
-use crate::prepare::{DailySession, FileFacts, PrepareEnv, Source, daily_windows, day_bounds, file_facts, walk};
+use crate::prepare::{DailySession, FileFacts, PrepareEnv, Source, daily_windows, day_bounds, file_facts, session_folder, walk};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::SystemTime;
@@ -17,20 +17,46 @@ struct Cached {
 #[derive(Default)]
 pub struct LogScanner {
     files: HashMap<PathBuf, Cached>,
+    folders_listed: bool,
 }
 
 impl LogScanner {
+    /// (source, conversation id, work folder) of every log there is, whatever its age: what the
+    /// folders' projects are learnt from (`Db::learn_folder_projects`). Answered the first time
+    /// only (`None` after that): the past does not change while the app runs.
+    pub fn session_folders(&mut self, env: &PrepareEnv) -> Option<Vec<(String, String, String)>> {
+        if std::mem::replace(&mut self.folders_listed, true) {
+            return None;
+        }
+        let mut out = Vec::new();
+        for (source, root) in Self::roots(env) {
+            for file in walk(&root) {
+                if file.components().any(|c| c.as_os_str() == "subagents") {
+                    continue;
+                }
+                if let Some((id, folder)) = session_folder(source, &file) {
+                    out.push((source.as_str().to_string(), id, folder));
+                }
+            }
+        }
+        Some(out)
+    }
+
+    fn roots(env: &PrepareEnv) -> Vec<(Source, PathBuf)> {
+        let mut roots = vec![(Source::Codex, env.codex_root.clone()), (Source::Claude, env.claude_root.clone())];
+        if let Some(archived) = &env.codex_archived_root {
+            roots.push((Source::Codex, archived.clone()));
+        }
+        roots
+    }
+
     /// One walk of the log folders for all `days` (YYYY-MM-DD, JST). Files last modified before the
     /// earliest day are not opened. Automated sessions and subagents are left out.
     pub fn scan(&mut self, env: &PrepareEnv, days: &[String], idle_minutes: i64) -> HashMap<String, Vec<DailySession>> {
         let bounds: Vec<(&String, crate::prepare::Interval)> = days.iter().filter_map(|d| Some((d, day_bounds(d).ok()?))).collect();
         let Some(earliest) = bounds.iter().map(|(_, b)| b.start).min() else { return HashMap::new() };
-        let mut roots = vec![(Source::Codex, env.codex_root.clone()), (Source::Claude, env.claude_root.clone())];
-        if let Some(archived) = &env.codex_archived_root {
-            roots.push((Source::Codex, archived.clone()));
-        }
         let mut seen: Vec<PathBuf> = Vec::new();
-        for (source, root) in roots {
+        for (source, root) in Self::roots(env) {
             for file in walk(&root) {
                 if file.components().any(|c| c.as_os_str() == "subagents") {
                     continue;

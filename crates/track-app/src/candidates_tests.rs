@@ -114,3 +114,19 @@ fn without_log_folders_the_app_reads_nothing(cx: &mut TestAppContext) {
     wait_io(cx);
     assert!(app.read_with(cx, |a, cx| a.state.read(cx).candidates.is_empty()));
 }
+
+#[gpui::test]
+fn folders_learn_their_project_from_earlier_registrations(cx: &mut TestAppContext) {
+    let logs = tempfile::tempdir().unwrap();
+    write_log(logs.path());
+    // The skill registered part of this conversation to Alpha (p1) some days before.
+    let (app, cx, _f) = open_app_db(cx, |db| {
+        let reg = track_core::ai_registration::AiRegistrationInput { request_id: "6f1c1f8e-2a6b-4c1d-9d3e-1a2b3c4d5e6f".into(), source: "claude".into(), session_id: "s1".into(), allow_overlap: false };
+        let at = |h: u32| chrono::TimeZone::with_ymd_and_hms(&chrono::Local, 2026, 11, 5, h, 0, 0).unwrap().to_utc();
+        let body = track_core::model::NewEntry { project_id: Some("p1".into()), title: Some("設計".into()), start: at(9), end: at(10), ..Default::default() };
+        db.create_ai_entry(body, reg).unwrap();
+    });
+    watch(&app, cx, logs.path(), true);
+    let got = app.read_with(cx, |a, cx| a.state.read(cx).candidates.clone());
+    assert_eq!(got.iter().map(|c| c.project_id.as_deref()).collect::<Vec<_>>(), vec![Some("p1")]);
+}

@@ -568,8 +568,9 @@ impl CalendarView {
                 let block_h = (minutes_to_y(g.end_min - g.start_min, hour_px) - 5.).max(14.);
                 let width = col_width * g.span.max(1) as f32 / g.lane_count.max(1) as f32 - 6.;
                 let look = BlockLook { style, title_top: sticky_title_offset(block_top, block_h, visible_top), beside: duration_beside_title(width) };
+                let project = c.project_id.as_ref().and_then(|id| state.data.as_ref()?.projects.iter().find(|p| &p.id == id));
                 lane_slot(&g, hour_px).child(
-                    candidate_block::render_candidate(p, c, look)
+                    candidate_block::render_candidate(p, c, project, look)
                         // A saved candidate opens to be read, put right and registered (or discarded):
                         // a press on it is not the start of a new entry. One still running cannot be
                         // opened, so a press there draws a new entry as on empty space.
@@ -1297,7 +1298,7 @@ impl CalendarView {
                 }
                 EditEvent::Delete(id) => this.delete(&[id], window, cx),
                 // An entry's form never registers or discards.
-                EditEvent::Cancel | EditEvent::Register(..) | EditEvent::Discard(_) => {}
+                EditEvent::Cancel | EditEvent::Register(_) | EditEvent::Discard => {}
             }
             this.editing = None;
             window.close_dialog(cx);
@@ -1334,9 +1335,11 @@ impl CalendarView {
         let form = cx.new(|cx| EditForm::for_candidate(&candidate, data.projects.clone(), data.tags.clone(), window, cx));
         self.candidate_form = Some(form.clone());
         let label = candidate_block::candidate_label(&candidate);
+        // The slice the form knows, and the neighbours shown as part of it.
+        let ids: Vec<String> = candidate.id.iter().chain(&candidate.more_ids).cloned().collect();
         self.edit_sub = Some(cx.subscribe_in(&form, window, move |this, form, ev: &EditEvent, window, cx| match ev.clone() {
-            EditEvent::Register(id, body) => this.register_candidate(id, body, form.clone(), cx),
-            EditEvent::Discard(id) => this.discard_candidate(id, label.clone(), cx),
+            EditEvent::Register(body) => this.register_candidate(ids.clone(), body, form.clone(), cx),
+            EditEvent::Discard => this.discard_candidate(ids.clone(), label.clone(), cx),
             _ => this.close_candidate(window, cx),
         }));
         let weak = cx.weak_entity();
@@ -1373,8 +1376,8 @@ impl CalendarView {
         self.state.update(cx, |s, cx| s.refresh_candidates(cx));
     }
 
-    fn register_candidate(&mut self, id: String, body: NewEntry, form: Entity<EditForm>, cx: &mut Context<Self>) {
-        let fut = self.state.read(cx).api.register_candidate(id, body);
+    fn register_candidate(&mut self, ids: Vec<String>, body: NewEntry, form: Entity<EditForm>, cx: &mut Context<Self>) {
+        let fut = self.state.read(cx).api.register_candidate(ids, body);
         cx.spawn(async move |this, cx| {
             let result = fut.await;
             let _ = this.update(cx, |this, cx| match result {
@@ -1390,8 +1393,8 @@ impl CalendarView {
         .detach();
     }
 
-    fn discard_candidate(&mut self, id: String, label: String, cx: &mut Context<Self>) {
-        let fut = self.state.read(cx).api.discard_candidate(id);
+    fn discard_candidate(&mut self, ids: Vec<String>, label: String, cx: &mut Context<Self>) {
+        let fut = self.state.read(cx).api.discard_candidate(ids);
         cx.spawn(async move |this, cx| {
             let result = fut.await;
             let _ = this.update(cx, |this, cx| {

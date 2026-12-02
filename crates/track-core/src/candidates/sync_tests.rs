@@ -1,7 +1,7 @@
 use super::*;
 use crate::ai_registration::AiRegistrationInput;
 use crate::candidates::LogScanner;
-use crate::model::{FolderProject, NewEntry};
+use crate::model::NewEntry;
 use crate::prepare::{PrepareEnv, Source, daily_windows, day_bounds, parse_ms};
 use crate::repo::repo_tests::{db, seed};
 use chrono::{DateTime, Utc};
@@ -35,8 +35,9 @@ fn session(source: Source, id: &str, cwd: Option<&str>, times: &[&str], spoke: &
     }
 }
 
+/// A conversation in a folder of its own (`/w/<id>`): neighbours from one folder would merge.
 fn claude(id: &str, times: &[&str], spoke: &[&str], now: &str) -> DailySession {
-    session(Source::Claude, id, Some("/w/app"), times, spoke, now)
+    session(Source::Claude, id, Some(&format!("/w/{id}")), times, spoke, now)
 }
 
 /// (session, start, end, saved?) of each candidate.
@@ -54,7 +55,7 @@ fn closed_group_is_saved_and_returned() {
     let got = sync_day(&mut db, &[claude("a", &["10:00", "10:25", "10:50"], &["10:00"], "12:00")], DAY, ms("12:00"), 30).unwrap();
     assert_eq!(spans(&got), vec![("a".into(), at("10:00"), at("11:00"), true)]);
     assert_eq!(got[0].source, "claude");
-    assert_eq!(got[0].folder.as_deref(), Some("/w/app"));
+    assert_eq!(got[0].folder.as_deref(), Some("/w/a"));
     assert_eq!(got[0].provisional_title.as_deref(), Some("a の題"));
 }
 
@@ -104,7 +105,7 @@ fn registering_one_keeps_the_others() {
     let (_d, mut db) = db();
     let s = [claude("a", &["10:00", "10:25", "10:50"], &["10:00", "10:40"], "12:00"), claude("b", &["10:30", "10:55"], &["10:30"], "12:00")];
     let first = sync_day(&mut db, &s, DAY, ms("12:00"), 30).unwrap();
-    db.register_candidate(first[0].id.as_ref().unwrap(), entry("設計", "10:00", "10:45")).unwrap();
+    db.register_candidate(&[first[0].id.clone().unwrap()], entry("設計", "10:00", "10:45")).unwrap();
     let again = sync_day(&mut db, &s, DAY, ms("12:10"), 30).unwrap();
     assert_eq!(again.iter().map(|c| c.id.clone()).collect::<Vec<_>>(), vec![first[1].id.clone()]);
     assert_eq!(spans(&again), spans(&first[1..]));
@@ -115,7 +116,7 @@ fn discarding_one_does_not_hand_its_time_over() {
     let (_d, mut db) = db();
     let s = [claude("a", &["10:00", "10:25", "10:50"], &["10:00", "10:40"], "12:00"), claude("b", &["10:30", "10:55"], &["10:30"], "12:00")];
     let first = sync_day(&mut db, &s, DAY, ms("12:00"), 30).unwrap();
-    db.discard_candidate(first[1].id.as_ref().unwrap()).unwrap();
+    db.discard_candidates(&[first[1].id.clone().unwrap()]).unwrap();
     let again = sync_day(&mut db, &s, DAY, ms("12:10"), 30).unwrap();
     assert_eq!(again, vec![first[0].clone()]);
 }
@@ -145,12 +146,12 @@ fn skill_registrations_are_subtracted() {
 fn folder_mapping_is_filled_in() {
     let (_d, mut db) = db();
     let (p, ..) = seed(&mut db);
-    db.set_folder_project("/w/app", Some(&p)).unwrap();
+    db.set_folder_project("/w/app", &p).unwrap();
     let closed = session(Source::Claude, "a", Some("/w/app/.claude/worktrees/fix-1a2b"), &["10:00", "10:25", "10:50"], &[], "12:00");
     let open = session(Source::Codex, "b", Some("/w/app/"), &["11:40", "11:55"], &[], "12:00");
     let got = sync_day(&mut db, &[closed, open], DAY, ms("12:00"), 30).unwrap();
     assert_eq!(got.len(), 2);
-    assert!(got.iter().all(|c| c.project == Some(FolderProject::Project(p.clone())) && c.folder.as_deref() == Some("/w/app")), "{got:?}");
+    assert!(got.iter().all(|c| c.project_id == Some(p.clone()) && c.folder.as_deref() == Some("/w/app")), "{got:?}");
     assert_eq!((got[1].source.as_str(), got[1].id.is_none()), ("codex", true));
 }
 
@@ -158,7 +159,7 @@ fn folder_mapping_is_filled_in() {
 fn session_without_cwd_does_not_break() {
     let (_d, mut db) = db();
     let got = sync_day(&mut db, &[session(Source::Codex, "a", None, &["10:00", "10:25", "10:50"], &[], "12:00")], DAY, ms("12:00"), 30).unwrap();
-    assert_eq!((got.len(), got[0].folder.clone(), got[0].project.clone()), (1, None, None));
+    assert_eq!((got.len(), got[0].folder.clone(), got[0].project_id.clone()), (1, None, None));
 }
 
 #[test]
@@ -168,7 +169,7 @@ fn a_silent_window_in_a_closed_group_is_saved_without_slices() {
     let first = sync_day(&mut db, &s, DAY, ms("12:00"), 30).unwrap();
     assert_eq!(spans(&first), vec![("a".into(), at("10:00"), at("11:00"), true)]);
     // b got nothing, but is remembered: registering a does not make b appear.
-    db.register_candidate(first[0].id.as_ref().unwrap(), entry("設計", "10:00", "10:30")).unwrap();
+    db.register_candidate(&[first[0].id.clone().unwrap()], entry("設計", "10:00", "10:30")).unwrap();
     assert!(sync_day(&mut db, &s, DAY, ms("12:10"), 30).unwrap().is_empty());
 }
 
@@ -300,11 +301,69 @@ fn an_entry_put_on_a_saved_candidate_leaves_both_parts_to_register() {
     assert_eq!(spans(&parts), vec![("a".into(), at("10:00"), at("10:30"), true), ("a".into(), at("11:00"), at("11:45"), true)]);
     assert_ne!(parts[0].id, parts[1].id);
     // Registering the first part leaves the second.
-    db.register_candidate(parts[0].id.as_ref().unwrap(), entry("設計", "10:00", "10:30")).unwrap();
+    db.register_candidate(&[parts[0].id.clone().unwrap()], entry("設計", "10:00", "10:30")).unwrap();
     let left = sync_day(&mut db, &s, DAY, ms("13:10"), 30).unwrap();
     assert_eq!(spans(&left), vec![("a".into(), at("11:00"), at("11:45"), true)]);
     // And nothing was lost: with the meeting gone, its half hour is a candidate again.
     db.delete_entry(&meeting.id).unwrap();
     let back = sync_day(&mut db, &s, DAY, ms("13:15"), 30).unwrap();
-    assert_eq!(spans(&back), vec![("a".into(), at("10:30"), at("11:00"), true), ("a".into(), at("11:00"), at("11:45"), true)]);
+    // (Shown as one block with the part after it: neighbours from one folder.)
+    assert_eq!(spans(&back), vec![("a".into(), at("10:30"), at("11:45"), true)]);
+    assert_eq!(back[0].more_ids.len(), 1);
+}
+
+// --- one piece of work spread over several conversations ---
+
+fn in_folder(id: &str, folder: &str, times: &[&str], spoke: &[&str], now: &str) -> DailySession {
+    session(Source::Claude, id, Some(folder), times, spoke, now)
+}
+
+#[test]
+fn conversations_in_one_folder_show_as_one_candidate() {
+    let (_d, mut db) = db();
+    // Two conversations in the same repository (one in a worktree), one after the other.
+    let s = [in_folder("a", "/w/app", &["10:00", "10:25"], &["10:00"], "13:00"), in_folder("b", "/w/app/.claude/worktrees/fix-1", &["10:30", "10:55"], &["10:30"], "13:00")];
+    let got = sync_day(&mut db, &s, DAY, ms("13:00"), 30).unwrap();
+    assert_eq!(spans(&got), vec![("a".into(), at("10:00"), at("11:00"), true)]);
+    assert_eq!(got[0].more_ids.len(), 1);
+    assert_eq!(got[0].provisional_title.as_deref(), Some("a の題／b の題"));
+}
+
+#[test]
+fn within_an_overlap_one_folder_keeps_its_time_together() {
+    let (_d, mut db) = db();
+    // x1 and x2 are the same repository; y started between them. All three spoke while they ran together.
+    let s = [
+        in_folder("x1", "/w/x", &["10:00", "10:20", "10:40"], &["10:05"], "13:00"),
+        in_folder("y", "/w/y", &["10:01", "10:20", "10:40"], &["10:06"], "13:00"),
+        in_folder("x2", "/w/x", &["10:02", "10:20", "10:40"], &["10:07"], "13:00"),
+    ];
+    let got = sync_day(&mut db, &s, DAY, ms("13:00"), 30).unwrap();
+    // 45 minutes, 15 each: x's two conversations side by side (one candidate of 30), then y.
+    assert_eq!(spans(&got), vec![("x1".into(), at("10:00"), at("10:30"), true), ("y".into(), at("10:30"), at("10:45"), true)]);
+}
+
+#[test]
+fn open_and_saved_neighbours_are_not_merged() {
+    let (_d, mut db) = db();
+    let s = [in_folder("a", "/w/app", &["10:00", "10:25"], &["10:00"], "11:40"), in_folder("b", "/w/app", &["10:30", "10:55", "11:20"], &["10:30"], "11:40")];
+    let got = sync_day(&mut db, &s, DAY, ms("11:40"), 30).unwrap();
+    assert_eq!(spans(&got), vec![("a".into(), at("10:00"), at("10:30"), true), ("b".into(), at("10:30"), at("11:45"), false)]);
+}
+
+#[test]
+fn scanner_lists_every_conversation_folder_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write(&root.join("codex/2026/10/c1.jsonl"), &[json!({"type": "session_meta", "payload": {"id": "c1", "cwd": "/w/api"}}), json!({"timestamp": "2026-10-01T09:00:00+09:00"})]);
+    // An old log, far outside any day being shown: it still tells its folder.
+    write(&root.join("claude/-w-app/s1.jsonl"), &[json!({"type": "summary"}), json!({"sessionId": "s1", "cwd": "/w/app", "timestamp": "2026-09-01T10:00:00+09:00", "type": "user", "message": {"content": "直して"}})]);
+    write(&root.join("claude/-w-app/nocwd.jsonl"), &[json!({"sessionId": "s2", "timestamp": "2026-09-01T10:00:00+09:00"})]);
+    write(&root.join("claude/-w-app/subagents/agent.jsonl"), &claude_rows("agent", &["2026-09-01T10:05:00+09:00"]));
+    let env = env(root, "2026-11-12T00:00:00+09:00");
+    let mut scanner = LogScanner::default();
+    let mut got = scanner.session_folders(&env).expect("the first time");
+    got.sort();
+    assert_eq!(got, vec![("claude".to_string(), "s1".to_string(), "/w/app".to_string()), ("codex".to_string(), "c1".to_string(), "/w/api".to_string())]);
+    assert!(scanner.session_folders(&env).is_none(), "asked once per run of the app");
 }

@@ -194,6 +194,20 @@ pub struct FileFacts {
     pub user_times: Vec<i64>,
 }
 
+/// The conversation a log file belongs to and its work folder, from the file's first lines
+/// only (old logs are large, and this is asked of every one of them). `None` when they do not say.
+pub fn session_folder(source: Source, file: &Path) -> Option<(String, String)> {
+    use std::io::BufRead;
+    let reader = std::io::BufReader::new(std::fs::File::open(file).ok()?);
+    let head: Vec<Value> = reader.lines().take(40).map_while(|l| l.ok()).filter_map(|l| serde_json::from_str(&l).ok()).collect();
+    let id = match source {
+        Source::Codex => session_meta(&head).and_then(|m| m.get("id")).and_then(Value::as_str).map(String::from),
+        Source::Claude => head.iter().find_map(|r| r.get("sessionId").and_then(Value::as_str).map(String::from)),
+    }?;
+    let cwd = session_meta(&head).and_then(|m| m.get("cwd")).or_else(|| head.iter().find_map(|r| r.get("cwd").filter(|c| c.is_string()))).and_then(Value::as_str)?;
+    Some((id, cwd.to_string()))
+}
+
 /// Reads one log file. `None` when it names no conversation or has no timestamps.
 pub fn file_facts(source: Source, file: &Path) -> Result<Option<FileFacts>> {
     let records = json_lines(file)?;

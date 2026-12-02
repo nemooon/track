@@ -1,6 +1,6 @@
 use super::candidates::*;
 use super::repo_tests::{db, local, seed};
-use crate::model::{Candidate, FolderProject, NewEntry};
+use crate::model::{Candidate, NewEntry};
 use crate::Db;
 use chrono::{DateTime, Utc};
 
@@ -66,10 +66,11 @@ fn folder_project_round_trips() {
     let (_d, mut db) = db();
     let (p, ..) = seed(&mut db);
     assert_eq!(db.folder_project(FOLDER).unwrap(), None);
-    db.set_folder_project(FOLDER, Some(&p)).unwrap();
-    assert_eq!(db.folder_project(FOLDER).unwrap(), Some(FolderProject::Project(p)));
-    db.set_folder_project(FOLDER, None).unwrap();
-    assert_eq!(db.folder_project(FOLDER).unwrap(), Some(FolderProject::NoProject));
+    db.set_folder_project(FOLDER, &p).unwrap();
+    assert_eq!(db.folder_project(FOLDER).unwrap(), Some(p.clone()));
+    let other = db.create_project(&db.clients().unwrap()[0].id.clone(), "Beta", "#ef4444").unwrap();
+    db.set_folder_project(FOLDER, &other).unwrap();
+    assert_eq!(db.folder_project(FOLDER).unwrap(), Some(other));
 }
 
 #[test]
@@ -83,7 +84,8 @@ fn saved_group_comes_back_as_candidates() {
     assert_eq!((got[1].start, got[1].end), (local(10, 11, 0), local(10, 12, 0)));
     assert_eq!(got[0].provisional_title.as_deref(), Some("仮の題"));
     assert_eq!(got[0].folder.as_deref(), Some(FOLDER));
-    assert_eq!(got[0].project, None);
+    assert_eq!(got[0].project_id, None);
+    assert!(got[0].more_ids.is_empty());
     let (from, to) = day();
     assert_eq!(db.saved_windows(from, to).unwrap(), vec![("claude".to_string(), "s1".to_string(), local(10, 10, 0))]);
     assert_eq!(db.saved_slice_spans(from, to).unwrap(), vec![(local(10, 10, 0), local(10, 10, 30)), (local(10, 11, 0), local(10, 12, 0))]);
@@ -115,11 +117,11 @@ fn registering_makes_an_entry_and_remembers_the_folder() {
     let (_d, mut db) = db();
     let (p, ..) = seed(&mut db);
     let id = one(&mut db);
-    let made = db.register_candidate(&id, entry(Some(&p), "設計", (10, 0), (11, 0))).unwrap();
+    let made = db.register_candidate(std::slice::from_ref(&id), entry(Some(&p), "設計", (10, 0), (11, 0))).unwrap();
     assert_eq!((made.start, made.end, made.title.as_deref()), (local(10, 10, 0), local(10, 11, 0), Some("設計")));
     assert_eq!(made.project.as_ref().map(|x| x.id.clone()), Some(p.clone()));
     assert!(shown(&db).is_empty());
-    assert_eq!(db.folder_project(FOLDER).unwrap(), Some(FolderProject::Project(p)));
+    assert_eq!(db.folder_project(FOLDER).unwrap(), Some(p));
     assert_eq!(db.ai_coverage("claude", "s1").unwrap(), vec![(Some(local(10, 10, 0)), local(10, 11, 0))]);
     let (from, to) = day();
     assert_eq!(db.saved_slice_spans(from, to).unwrap().len(), 1);
@@ -128,11 +130,18 @@ fn registering_makes_an_entry_and_remembers_the_folder() {
 }
 
 #[test]
-fn registering_without_a_project_remembers_no_project() {
+fn registering_without_a_project_teaches_nothing() {
     let (_d, mut db) = db();
+    let (p, ..) = seed(&mut db);
     let id = one(&mut db);
-    db.register_candidate(&id, entry(None, "調査", (10, 0), (11, 0))).unwrap();
-    assert_eq!(db.folder_project(FOLDER).unwrap(), Some(FolderProject::NoProject));
+    db.register_candidate(&[id], entry(None, "調査", (10, 0), (11, 0))).unwrap();
+    assert_eq!(db.folder_project(FOLDER).unwrap(), None);
+    // Nor does it wipe what was learnt before.
+    db.set_folder_project(FOLDER, &p).unwrap();
+    db.save_group(&[window("s2", (12, 0), (13, 0), &[((12, 0), (13, 0))])]).unwrap();
+    let id = shown(&db)[0].id.clone().unwrap();
+    db.register_candidate(&[id], entry(None, "調査", (12, 0), (13, 0))).unwrap();
+    assert_eq!(db.folder_project(FOLDER).unwrap(), Some(p));
 }
 
 #[test]
@@ -141,7 +150,7 @@ fn registering_over_an_existing_entry_fails_and_keeps_the_candidate() {
     let id = one(&mut db);
     // Saved before the entry existed; the entry now sits on part of the same time.
     db.create_entry(entry(None, "会議", (10, 30), (11, 0))).unwrap();
-    let err = db.register_candidate(&id, entry(None, "調査", (10, 0), (11, 0))).unwrap_err();
+    let err = db.register_candidate(std::slice::from_ref(&id), entry(None, "調査", (10, 0), (11, 0))).unwrap_err();
     assert_eq!(err.code(), "overlap_requires_confirmation");
     assert_eq!(shown(&db).len(), 1);
     assert_eq!(db.folder_project(FOLDER).unwrap(), None);
@@ -152,27 +161,28 @@ fn registering_over_an_existing_entry_fails_and_keeps_the_candidate() {
 fn a_candidate_is_registered_only_once() {
     let (_d, mut db) = db();
     let id = one(&mut db);
-    db.register_candidate(&id, entry(None, "調査", (10, 0), (10, 30))).unwrap();
-    assert_eq!(db.register_candidate(&id, entry(None, "調査", (10, 30), (11, 0))).unwrap_err().code(), "candidate_gone");
-    assert_eq!(db.register_candidate("nope", entry(None, "調査", (12, 0), (13, 0))).unwrap_err().code(), "candidate_gone");
+    db.register_candidate(std::slice::from_ref(&id), entry(None, "調査", (10, 0), (10, 30))).unwrap();
+    assert_eq!(db.register_candidate(&[id], entry(None, "調査", (10, 30), (11, 0))).unwrap_err().code(), "candidate_gone");
+    assert_eq!(db.register_candidate(&["nope".to_string()], entry(None, "調査", (12, 0), (13, 0))).unwrap_err().code(), "candidate_gone");
+    assert_eq!(db.register_candidate(&[], entry(None, "調査", (12, 0), (13, 0))).unwrap_err().code(), "candidate_gone");
 }
 
 #[test]
 fn discarded_candidates_disappear_but_keep_their_time() {
     let (_d, mut db) = db();
     let id = one(&mut db);
-    db.discard_candidate(&id).unwrap();
+    db.discard_candidates(std::slice::from_ref(&id)).unwrap();
     assert!(shown(&db).is_empty());
     let (from, to) = day();
     assert_eq!(db.saved_slice_spans(from, to).unwrap().len(), 1);
-    assert_eq!(db.discard_candidate(&id).unwrap_err().code(), "candidate_gone");
+    assert_eq!(db.discard_candidates(&[id]).unwrap_err().code(), "candidate_gone");
 }
 
 #[test]
 fn deleting_the_registered_entry_does_not_bring_the_candidate_back() {
     let (_d, mut db) = db();
     let id = one(&mut db);
-    let made = db.register_candidate(&id, entry(None, "調査", (10, 0), (11, 0))).unwrap();
+    let made = db.register_candidate(&[id], entry(None, "調査", (10, 0), (11, 0))).unwrap();
     db.delete_entry(&made.id).unwrap();
     assert!(shown(&db).is_empty());
 }
@@ -192,7 +202,98 @@ fn candidates_are_trimmed_by_later_entries() {
 fn the_folder_project_is_filled_in() {
     let (_d, mut db) = db();
     let (p, ..) = seed(&mut db);
-    db.set_folder_project(FOLDER, Some(&p)).unwrap();
+    db.set_folder_project(FOLDER, &p).unwrap();
     one(&mut db);
-    assert_eq!(shown(&db)[0].project, Some(FolderProject::Project(p)));
+    assert_eq!(shown(&db)[0].project_id, Some(p));
+}
+
+// --- several slices shown as one candidate ---
+
+#[test]
+fn neighbours_from_one_folder_are_merged() {
+    let (_d, mut db) = db();
+    db.save_group(&[window("s1", (10, 0), (11, 0), &[((10, 0), (10, 30))]), window("s2", (10, 0), (11, 0), &[((10, 30), (11, 0))]), window("s3", (10, 0), (12, 0), &[((11, 30), (12, 0))])]).unwrap();
+    let merged = merge_neighbours(shown(&db));
+    assert_eq!(merged.len(), 2, "10:00–11:00 as one, 11:30–12:00 apart");
+    assert_eq!((merged[0].start, merged[0].end, merged[0].more_ids.len()), (local(10, 10, 0), local(10, 11, 0), 1));
+    assert_eq!(merged[0].session_id, "s1", "named after the first");
+    assert!(merged[1].more_ids.is_empty());
+}
+
+#[test]
+fn different_folders_and_no_folder_stay_apart() {
+    let (_d, mut db) = db();
+    let mut other = window("s2", (10, 0), (11, 0), &[((10, 30), (11, 0))]);
+    other.folder = Some("/Users/a/Workspace/api".into());
+    let mut none1 = window("s3", (12, 0), (13, 0), &[((12, 0), (12, 30))]);
+    none1.folder = None;
+    let mut none2 = window("s4", (12, 0), (13, 0), &[((12, 30), (13, 0))]);
+    none2.folder = None;
+    db.save_group(&[window("s1", (10, 0), (11, 0), &[((10, 0), (10, 30))]), other, none1, none2]).unwrap();
+    assert_eq!(merge_neighbours(shown(&db)).len(), 4);
+}
+
+#[test]
+fn merged_titles_are_listed_once_each() {
+    let (_d, mut db) = db();
+    let mut second = window("s2", (10, 0), (11, 0), &[((10, 30), (10, 45))]);
+    second.provisional_title = Some("別の題".into());
+    let mut third = window("s3", (10, 0), (11, 0), &[((10, 45), (11, 0))]);
+    third.provisional_title = None;
+    db.save_group(&[window("s1", (10, 0), (11, 0), &[((10, 0), (10, 15))]), window("s0", (10, 0), (11, 0), &[((10, 15), (10, 30))]), second, third]).unwrap();
+    let merged = merge_neighbours(shown(&db));
+    assert_eq!(merged.len(), 1);
+    assert_eq!(merged[0].provisional_title.as_deref(), Some("仮の題／別の題"));
+}
+
+#[test]
+fn a_merged_candidate_registers_as_one_entry_and_discards_as_one() {
+    let (_d, mut db) = db();
+    let (p, ..) = seed(&mut db);
+    db.save_group(&[window("s1", (10, 0), (11, 0), &[((10, 0), (10, 30))]), window("s2", (10, 0), (11, 0), &[((10, 30), (11, 0))]), window("s3", (13, 0), (14, 0), &[((13, 0), (13, 30))]), window("s4", (13, 0), (14, 0), &[((13, 30), (14, 0))])]).unwrap();
+    let merged = merge_neighbours(shown(&db));
+    let ids = |c: &Candidate| c.id.iter().chain(&c.more_ids).cloned().collect::<Vec<_>>();
+    let made = db.register_candidate(&ids(&merged[0]), entry(Some(&p), "設計", (10, 0), (11, 0))).unwrap();
+    assert_eq!((made.start, made.end), (local(10, 10, 0), local(10, 11, 0)));
+    let (from, to) = day();
+    assert_eq!(db.entries(from, to).unwrap().len(), 1, "one entry for the two slices");
+    let linked: i64 = db.conn().query_row(r#"SELECT count(*) FROM "CandidateSlice" WHERE state = 'registered' AND entryId = ?1"#, [&made.id], |r| r.get(0)).unwrap();
+    assert_eq!(linked, 2);
+    db.discard_candidates(&ids(&merged[1])).unwrap();
+    assert!(shown(&db).is_empty());
+    // One of several already gone: nothing is registered or discarded by halves.
+    db.save_group(&[window("s5", (15, 0), (16, 0), &[((15, 0), (15, 30))])]).unwrap();
+    let left = shown(&db)[0].id.clone().unwrap();
+    assert_eq!(db.register_candidate(&[left.clone(), "nope".into()], entry(None, "調査", (15, 0), (15, 30))).unwrap_err().code(), "candidate_gone");
+    assert_eq!(shown(&db).len(), 1);
+}
+
+// --- learning the folders' projects from what was registered before ---
+
+fn registered(db: &mut Db, session: &str, project: Option<&str>, from: (u32, u32), to: (u32, u32), rid: u8) {
+    let reg = crate::ai_registration::AiRegistrationInput { request_id: format!("6f1c1f8e-2a6b-4c1d-9d3e-1a2b3c4d5e{rid:02x}"), source: "claude".into(), session_id: session.into(), allow_overlap: false };
+    db.create_ai_entry(entry(project, "作業", from, to), reg).unwrap();
+}
+
+#[test]
+fn folders_learn_their_project_from_earlier_registrations() {
+    let (_d, mut db) = db();
+    let (p, ..) = seed(&mut db);
+    let other = db.create_project(&db.clients().unwrap()[0].id.clone(), "Beta", "#ef4444").unwrap();
+    registered(&mut db, "old", Some(&other), (9, 0), (10, 0), 1);
+    registered(&mut db, "new", Some(&p), (11, 0), (12, 0), 2);
+    registered(&mut db, "none", None, (13, 0), (14, 0), 3);
+    let s = |source: &str, id: &str, folder: &str| (source.to_string(), id.to_string(), folder.to_string());
+    let learnt = db
+        .learn_folder_projects(&[s("claude", "old", "/w/app"), s("claude", "new", "/w/app/.claude/worktrees/x-1"), s("claude", "none", "/w/notes"), s("claude", "unknown", "/w/else"), s("codex", "new", "/w/codex")])
+        .unwrap();
+    assert_eq!(learnt, 1);
+    assert_eq!(db.folder_project("/w/app").unwrap(), Some(p.clone()), "the latest registration from the folder (worktrees folded back)");
+    assert_eq!(db.folder_project("/w/notes").unwrap(), None, "registered without a project: nothing to learn");
+    assert_eq!(db.folder_project("/w/else").unwrap(), None);
+    assert_eq!(db.folder_project("/w/codex").unwrap(), None, "another tool's conversation of the same id is not it");
+    // What the user chose since is not overwritten.
+    db.set_folder_project("/w/app", &other).unwrap();
+    assert_eq!(db.learn_folder_projects(&[s("claude", "new", "/w/app")]).unwrap(), 0);
+    assert_eq!(db.folder_project("/w/app").unwrap(), Some(other));
 }

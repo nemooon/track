@@ -220,6 +220,9 @@ pub struct NewEntry {
 pub struct Candidate {
     /// `None` while the group is still open (shown as 作業中, cannot be registered).
     pub id: Option<String>,
+    /// The other saved slices shown as part of this one: neighbours from the same folder
+    /// (one piece of work spread over several conversations). Registered and discarded with it.
+    pub more_ids: Vec<String>,
     /// "codex" or "claude"
     pub source: String,
     pub session_id: String,
@@ -227,17 +230,10 @@ pub struct Candidate {
     pub end: DateTime<Utc>,
     /// The work folder, with a Claude worktree folded back to its repository.
     pub folder: Option<String>,
-    /// The conversation's own title, until a better one is written.
+    /// The conversation's own title, until a better one is written (several, joined, when merged).
     pub provisional_title: Option<String>,
-    /// The project last registered from this folder. `None` = nothing registered from it yet.
-    pub project: Option<FolderProject>,
-}
-
-/// What was chosen the last time a candidate from a folder was registered.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub enum FolderProject {
-    NoProject,
-    Project(String),
+    /// The project last registered from this folder. `None` = none known yet.
+    pub project_id: Option<String>,
 }
 
 /// PATCH body. Outer Option = "send this field"; inner Option = JSON null.

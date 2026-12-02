@@ -1,7 +1,7 @@
 //! Saved candidates and the folder → project memory.
 use crate::ai_registration::AiRegistrationInput;
 use crate::error::{CoreError, Result};
-use crate::model::{Candidate, FolderProject, NewEntry, TimeEntry};
+use crate::model::{Candidate, NewEntry, TimeEntry};
 use crate::prepare::{Interval, QUARTER_MS, subtract_coverage};
 use crate::{Db, ids, time};
 use chrono::{DateTime, Utc};
@@ -38,6 +38,29 @@ pub fn folder_label(folder: &str) -> String {
     folder.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or_default().to_string()
 }
 
+/// Joins neighbours into one candidate: slices that touch, come from the same folder and are
+/// both saved (or both still open). One piece of work spread over several conversations in a
+/// repository reads as one block. It keeps the first one's conversation; the titles are listed
+/// once each. `candidates` come earliest first.
+pub fn merge_neighbours(candidates: Vec<Candidate>) -> Vec<Candidate> {
+    let mut out: Vec<Candidate> = Vec::new();
+    for c in candidates {
+        match out.last_mut() {
+            Some(prev) if prev.end == c.start && prev.folder.is_some() && prev.folder == c.folder && prev.id.is_some() == c.id.is_some() => {
+                prev.end = c.end;
+                prev.more_ids.extend(c.id.into_iter().chain(c.more_ids));
+                let mut titles: Vec<&str> = prev.provisional_title.as_deref().map(|t| t.split('／').collect()).unwrap_or_default();
+                if let Some(t) = c.provisional_title.as_deref().filter(|t| !t.trim().is_empty() && !titles.contains(t)) {
+                    titles.push(t);
+                    prev.provisional_title = Some(titles.join("／"));
+                }
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
 fn gone() -> CoreError {
     CoreError::code_msg("candidate_gone", "この候補はもうありません。")
 }
@@ -47,13 +70,13 @@ fn both(start: String, end: String) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
 }
 
 impl Db {
-    /// What was last registered from `folder`; `None` when nothing was.
-    pub fn folder_project(&self, folder: &str) -> Result<Option<FolderProject>> {
+    /// The project last registered from `folder`; `None` when none is known.
+    pub fn folder_project(&self, folder: &str) -> Result<Option<String>> {
         let row: Option<Option<String>> = self.conn().query_row(r#"SELECT projectId FROM "FolderProject" WHERE folder = ?1"#, [folder], |r| r.get(0)).optional()?;
-        Ok(row.map(|p| p.map_or(FolderProject::NoProject, FolderProject::Project)))
+        Ok(row.flatten())
     }
 
-    pub fn set_folder_project(&mut self, folder: &str, project_id: Option<&str>) -> Result<()> {
+    pub fn set_folder_project(&mut self, folder: &str, project_id: &str) -> Result<()> {
         self.ensure_writable()?;
         self.conn().execute(
             r#"INSERT INTO "FolderProject"(folder, projectId, updatedAt) VALUES (?1, ?2, ?3)
@@ -61,6 +84,40 @@ impl Db {
             params![folder, project_id, time::to_db(Utc::now())],
         )?;
         Ok(())
+    }
+
+    /// Fills in the project of folders that have none yet from what was registered for their
+    /// conversations before (the skill's registrations, and this app's): the newest such entry
+    /// with a project decides. `sessions` are (source, conversation id, work folder). Returns
+    /// how many folders learnt one. A folder that already has a project is left alone.
+    pub fn learn_folder_projects(&mut self, sessions: &[(String, String, String)]) -> Result<usize> {
+        self.ensure_writable()?;
+        let mut newest: std::collections::HashMap<String, (String, String)> = std::collections::HashMap::new();
+        for (source, session_id, folder) in sessions {
+            let folder = normalize_folder(folder);
+            let found: Option<(String, String)> = self
+                .conn()
+                .query_row(
+                    r#"SELECT e.start, e.projectId FROM "AiRegistration" r JOIN "TimeEntry" e ON e.id = r.entryId
+                       WHERE r.source = ?1 AND r.sessionId = ?2 AND e.projectId IS NOT NULL ORDER BY e.start DESC LIMIT 1"#,
+                    [source, session_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            if let Some((start, project)) = found
+                && newest.get(&folder).is_none_or(|(known, _)| *known < start)
+            {
+                newest.insert(folder, (start, project));
+            }
+        }
+        let mut learnt = 0;
+        for (folder, (_, project)) in newest {
+            if self.folder_project(&folder)?.is_none() {
+                self.set_folder_project(&folder, &project)?;
+                learnt += 1;
+            }
+        }
+        Ok(learnt)
     }
 
     /// Keys of the windows already saved that start inside [from, to): (source, sessionId, windowStart).
@@ -159,18 +216,19 @@ impl Db {
                 Some(f) => self.folder_project(f)?,
                 None => None,
             };
-            out.push(Candidate { id: Some(id), source, session_id, start, end, folder, provisional_title, project });
+            out.push(Candidate { id: Some(id), more_ids: vec![], source, session_id, start, end, folder, provisional_title, project_id: project });
         }
         out.sort_by_key(|c| c.start);
         Ok(out)
     }
 
-    /// Turns a waiting candidate into an entry with `input` as edited, and remembers the project
-    /// for its folder. An entry already on that time refuses it and the candidate stays.
-    pub fn register_candidate(&mut self, id: &str, input: NewEntry) -> Result<TimeEntry> {
+    /// Turns waiting candidates (one, or the slices merged into one) into a single entry with
+    /// `input` as edited, and remembers its project for their folder. An entry already on that
+    /// time refuses it; so does a slice that is no longer waiting. Either way nothing changes.
+    pub fn register_candidate(&mut self, ids: &[String], input: NewEntry) -> Result<TimeEntry> {
         self.ensure_writable()?;
         self.conn().execute_batch("BEGIN IMMEDIATE")?;
-        let result = self.register_candidate_locked(id, input);
+        let result = self.register_candidate_locked(ids, input);
         let end = if result.is_ok() { "COMMIT" } else { "ROLLBACK" };
         if let Err(e) = self.conn().execute_batch(end) {
             let _ = self.conn().execute_batch("ROLLBACK");
@@ -179,31 +237,49 @@ impl Db {
         result
     }
 
-    fn register_candidate_locked(&mut self, id: &str, input: NewEntry) -> Result<TimeEntry> {
-        let row: Option<(String, String, Option<String>)> = self
-            .conn()
-            .query_row(
-                r#"SELECT w.source, w.sessionId, w.folder FROM "CandidateSlice" s JOIN "CandidateWindow" w ON w.id = s.windowId
-                   WHERE s.id = ?1 AND s.state = 'candidate'"#,
-                [id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .optional()?;
-        let Some((source, session_id, folder)) = row else { return Err(gone()) };
+    fn register_candidate_locked(&mut self, ids: &[String], input: NewEntry) -> Result<TimeEntry> {
+        let mut first: Option<(String, String, Option<String>)> = None;
+        for id in ids {
+            let row: Option<(String, String, Option<String>)> = self
+                .conn()
+                .query_row(
+                    r#"SELECT w.source, w.sessionId, w.folder FROM "CandidateSlice" s JOIN "CandidateWindow" w ON w.id = s.windowId
+                       WHERE s.id = ?1 AND s.state = 'candidate'"#,
+                    [id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()?;
+            let Some(row) = row else { return Err(gone()) };
+            first.get_or_insert(row);
+        }
+        let Some((source, session_id, folder)) = first else { return Err(gone()) };
         let project_id = input.project_id.clone();
         let reg = AiRegistrationInput { request_id: uuid::Uuid::new_v4().to_string(), source, session_id, allow_overlap: false };
         let (entry, _) = self.create_ai_entry(input, reg)?;
-        self.conn().execute(r#"UPDATE "CandidateSlice" SET state = 'registered', entryId = ?1 WHERE id = ?2"#, params![entry.id, id])?;
-        if let Some(folder) = folder {
-            self.set_folder_project(&folder, project_id.as_deref())?;
+        for id in ids {
+            self.conn().execute(r#"UPDATE "CandidateSlice" SET state = 'registered', entryId = ?1 WHERE id = ?2"#, params![entry.id, id])?;
+        }
+        // Registered without a project teaches nothing: the folder keeps what it knew.
+        if let (Some(folder), Some(project)) = (folder, project_id) {
+            self.set_folder_project(&folder, &project)?;
         }
         Ok(entry)
     }
 
-    /// Drops a waiting candidate for good. Its time is not handed to another conversation.
-    pub fn discard_candidate(&mut self, id: &str) -> Result<()> {
+    /// Drops waiting candidates for good (all of them or none). Their time is not handed to
+    /// another conversation.
+    pub fn discard_candidates(&mut self, ids: &[String]) -> Result<()> {
         self.ensure_writable()?;
-        let changed = self.conn().execute(r#"UPDATE "CandidateSlice" SET state = 'discarded' WHERE id = ?1 AND state = 'candidate'"#, [id])?;
-        if changed == 0 { Err(gone()) } else { Ok(()) }
+        let tx = self.conn_mut().transaction()?;
+        for id in ids {
+            if tx.execute(r#"UPDATE "CandidateSlice" SET state = 'discarded' WHERE id = ?1 AND state = 'candidate'"#, [id])? == 0 {
+                return Err(gone());
+            }
+        }
+        if ids.is_empty() {
+            return Err(gone());
+        }
+        tx.commit()?;
+        Ok(())
     }
 }

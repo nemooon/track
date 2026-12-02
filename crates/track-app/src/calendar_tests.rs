@@ -1176,7 +1176,8 @@ fn candidate(id: Option<&str>, session: &str, from: (u32, u32), to: (u32, u32)) 
         end: at(12, to.0, to.1),
         folder: Some("/w/app".into()),
         provisional_title: Some("仮の題".into()),
-        project: None,
+        project_id: None,
+        more_ids: vec![],
     }
 }
 
@@ -1263,7 +1264,7 @@ fn setup_with_candidate<'a>(cx: &'a mut TestAppContext, title: Option<&str>) -> 
     let (app, cx, f) = setup(cx);
     {
         let mut db = f.db();
-        db.set_folder_project("/w/app", Some("p1")).unwrap();
+        db.set_folder_project("/w/app", "p1").unwrap();
         db.save_group(&[track_core::repo::candidates::NewCandidateWindow {
             source: "claude".into(),
             session_id: "s1".into(),
@@ -1418,4 +1419,43 @@ fn a_new_entry_can_be_drawn_over_a_running_conversation(cx: &mut TestAppContext)
     let drag = app.read_with(cx, |a, cx| a.calendar.read(cx).drag.clone());
     let DragState::Picking { start_min, end_min, .. } = drag else { panic!("expected Picking, got {drag:?}") };
     assert_eq!((start_min, end_min), (13 * 60 + 15, 13 * 60 + 45));
+}
+
+#[gpui::test]
+fn a_candidate_shows_its_folders_project(cx: &mut TestAppContext) {
+    let (app, cx, _f) = setup(cx);
+    let mut known = candidate(Some("c1"), "s1", (13, 0), (14, 0));
+    known.project_id = Some("p1".into());
+    show_candidates(&app, cx, vec![known, candidate(Some("c2"), "s2", (14, 0), (15, 0))]);
+    assert!(cx.debug_bounds("candidate-c1-project").is_some(), "Alpha");
+    assert!(cx.debug_bounds("candidate-c2-project").is_none(), "none known: nothing to show");
+}
+
+#[gpui::test]
+fn a_merged_candidate_registers_every_slice_as_one_entry(cx: &mut TestAppContext) {
+    let (app, cx, f, id) = setup_with_candidate(cx, Some("仮の題"));
+    // A second conversation in the same folder, right after the first.
+    f.db()
+        .save_group(&[track_core::repo::candidates::NewCandidateWindow {
+            source: "claude".into(),
+            session_id: "s2".into(),
+            window_start: at(12, 14, 0),
+            window_end: at(12, 14, 30),
+            folder: Some("/w/app".into()),
+            provisional_title: Some("続き".into()),
+            slices: vec![(at(12, 14, 0), at(12, 14, 30))],
+        }])
+        .unwrap();
+    app.update(cx, |a, cx| a.state.update(cx, |s, cx| s.refresh_candidates(cx)));
+    wait_io(cx);
+    let shown = app.read_with(cx, |a, cx| a.state.read(cx).candidates.clone());
+    assert_eq!((shown.len(), shown[0].more_ids.len(), shown[0].end), (1, 1, at(12, 14, 30)));
+    press(cx, format!("candidate-{id}"));
+    click(cx, "candidate-register");
+    wait_io(cx);
+    let made: Vec<_> = entries_on_the_12th(&f).into_iter().filter(|e| e.id != "a").collect();
+    assert_eq!(made.len(), 1);
+    assert_eq!((made[0].start, made[0].end, made[0].title.as_deref()), (at(12, 13, 0), at(12, 14, 30), Some("仮の題／続き")));
+    let waiting: i64 = f.db().conn().query_row(r#"SELECT count(*) FROM "CandidateSlice" WHERE state = 'candidate'"#, [], |r| r.get(0)).unwrap();
+    assert_eq!(waiting, 0);
 }

@@ -3,7 +3,7 @@ use super::allocate::{AllocInput, allocate};
 use crate::error::Result;
 use crate::model::Candidate;
 use crate::prepare::{DailySession, Interval, day_bounds, subtract_coverage};
-use crate::repo::candidates::{NewCandidateWindow, normalize_folder};
+use crate::repo::candidates::{NewCandidateWindow, merge_neighbours, normalize_folder};
 use crate::Db;
 use chrono::{DateTime, Utc};
 
@@ -25,6 +25,22 @@ fn span(start: DateTime<Utc>, end: DateTime<Utc>) -> Interval {
 /// conversation) is cut away before the split.
 pub fn sync_day(db: &mut Db, sessions: &[DailySession], day: &str, now: i64, idle_minutes: i64) -> Result<Vec<Candidate>> {
     let bounds = day_bounds(day)?;
+    // Conversations of one folder next to each other (the folder that began first comes first),
+    // so the time an overlap gives them lies side by side and reads as one block.
+    let began = |s: &DailySession| s.windows.first().map(|w| w.start).unwrap_or(i64::MAX);
+    let folder_of = |s: &DailySession| s.cwd.as_deref().map(normalize_folder);
+    let mut folder_began: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
+    for s in sessions {
+        if let Some(f) = folder_of(s) {
+            let at = folder_began.entry(f).or_insert(i64::MAX);
+            *at = (*at).min(began(s));
+        }
+    }
+    let mut sessions: Vec<&DailySession> = sessions.iter().collect();
+    sessions.sort_by_key(|s| {
+        let folder = folder_of(s);
+        (folder.as_ref().map(|f| folder_began[f]).unwrap_or_else(|| began(s)), folder, began(s))
+    });
     let (from, to) = (utc(bounds.start), utc(bounds.end));
     let saved = db.saved_windows(from, to)?;
     let mut taken: Vec<Interval> = db.entries(from, to)?.iter().map(|e| span(e.start, e.end)).collect();
@@ -34,7 +50,7 @@ pub fn sync_day(db: &mut Db, sessions: &[DailySession], day: &str, now: i64, idl
     // `inputs[i].windows[k]` was cut from.
     let mut inputs: Vec<AllocInput> = Vec::new();
     let mut raw: Vec<Vec<Interval>> = Vec::new();
-    for s in sessions {
+    for s in &sessions {
         let mut covered = taken.clone();
         covered.extend(db.ai_coverage(s.source.as_str(), &s.id)?.into_iter().map(|(f, until)| Interval {
             start: f.map(|f| f.timestamp_millis()).unwrap_or(bounds.start),
@@ -80,7 +96,7 @@ pub fn sync_day(db: &mut Db, sessions: &[DailySession], day: &str, now: i64, idl
         let mut windows: Vec<(usize, Interval)> = together.iter().flat_map(|group| group.members.iter().map(|&(si, wi)| (si, raw[si][wi]))).collect();
         windows.sort_by_key(|&(si, w)| (si, w.start));
         windows.dedup();
-        if windows.iter().all(|&(si, w)| closed(&sessions[si], w)) {
+        if windows.iter().all(|&(si, w)| closed(sessions[si], w)) {
             let new: Vec<NewCandidateWindow> = windows
                 .into_iter()
                 .map(|(si, w)| NewCandidateWindow {
@@ -96,13 +112,13 @@ pub fn sync_day(db: &mut Db, sessions: &[DailySession], day: &str, now: i64, idl
             db.save_group(&new)?;
         } else {
             for x in together.iter().flat_map(|group| group.slices.iter()) {
-                let s = &sessions[x.session];
+                let s = sessions[x.session];
                 let folder = s.cwd.as_deref().map(normalize_folder);
                 let project = match &folder {
                     Some(f) => db.folder_project(f)?,
                     None => None,
                 };
-                open.push(Candidate { id: None, source: s.source.as_str().into(), session_id: s.id.clone(), start: utc(x.start), end: utc(x.end), folder, provisional_title: s.title.clone(), project });
+                open.push(Candidate { id: None, more_ids: vec![], source: s.source.as_str().into(), session_id: s.id.clone(), start: utc(x.start), end: utc(x.end), folder, provisional_title: s.title.clone(), project_id: project });
             }
         }
     }
@@ -111,7 +127,7 @@ pub fn sync_day(db: &mut Db, sessions: &[DailySession], day: &str, now: i64, idl
     let mut out = db.saved_candidates(from, to)?;
     out.extend(open);
     out.sort_by_key(|c| c.start);
-    Ok(out)
+    Ok(merge_neighbours(out))
 }
 
 #[cfg(test)]
