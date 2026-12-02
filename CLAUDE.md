@@ -8,7 +8,7 @@
 
 ## コード配置
 
-- `crates/track-core/` — DB・集計・検証・AI 登録・`prepare`・AI 生成・バックアップ・連携のインストール
+- `crates/track-core/` — DB・集計・検証・AI 登録・`prepare`・会話からの候補（`candidates/`）・AI 生成・バックアップ・連携のインストール
 - `crates/track-cli/` — `track-cli`（AI スキルから呼ぶ CLI。JSON で答える）
 - `crates/track-app/` — GPUI アプリ（`track-gpui`）。`calendar/`、`reports/`、`settings/`、`ui/`
 - `database/migrations/` — 手書き SQL。`track-core/src/migrate.rs` が `include_str!` で埋め込み、起動時とリストア後に当てる
