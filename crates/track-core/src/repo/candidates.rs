@@ -266,6 +266,28 @@ impl Db {
         Ok(entry)
     }
 
+    /// Registers part of a conversation that is still going (nothing of it is saved yet): the
+    /// entry as edited, recorded as that conversation's so the time is not offered again, and
+    /// its project remembered for the folder.
+    pub fn register_open_candidate(&mut self, source: &str, session_id: &str, folder: Option<&str>, input: NewEntry) -> Result<TimeEntry> {
+        self.ensure_writable()?;
+        self.conn().execute_batch("BEGIN IMMEDIATE")?;
+        let project_id = input.project_id.clone();
+        let reg = AiRegistrationInput { request_id: uuid::Uuid::new_v4().to_string(), source: source.into(), session_id: session_id.into(), allow_overlap: false };
+        let result = self.create_ai_entry(input, reg).and_then(|(entry, _)| {
+            if let (Some(folder), Some(project)) = (folder, project_id) {
+                self.set_folder_project(&normalize_folder(folder), &project)?;
+            }
+            Ok(entry)
+        });
+        let end = if result.is_ok() { "COMMIT" } else { "ROLLBACK" };
+        if let Err(e) = self.conn().execute_batch(end) {
+            let _ = self.conn().execute_batch("ROLLBACK");
+            return Err(e.into());
+        }
+        result
+    }
+
     /// Drops waiting candidates for good (all of them or none). Their time is not handed to
     /// another conversation.
     pub fn discard_candidates(&mut self, ids: &[String]) -> Result<()> {

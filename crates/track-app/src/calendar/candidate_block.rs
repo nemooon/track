@@ -68,8 +68,7 @@ pub fn render_candidate(p: Palette, c: &Candidate, project: Option<&Project>, lo
         .px_2()
         .py_1()
         .text_xs()
-        // Still running: nothing to open yet.
-        .when(!open, |d| d.cursor(gpui::CursorStyle::PointingHand))
+        .cursor(gpui::CursorStyle::PointingHand)
         .child(
             div()
                 .pt(px(look.title_top))
@@ -80,11 +79,20 @@ pub fn render_candidate(p: Palette, c: &Candidate, project: Option<&Project>, lo
                         .flex()
                         .gap_1()
                         .when(!look.beside, |d| d.flex_col().gap_0())
-                        .child(div().debug_selector(sel("label")).min_w_0().flex_shrink_0().when(look.beside, |d| d.flex_1()).truncate().font_weight(FontWeight::SEMIBOLD).child(candidate_label(c)))
+                        // The conversation's title is what tells the work; the tool and folder
+                        // only stand in when there is none.
+                        .child(match title {
+                            Some(t) => div().debug_selector(sel("title")).child(t),
+                            None => div().debug_selector(sel("label")).child(candidate_label(c)),
+                        }
+                        .min_w_0()
+                        .flex_shrink_0()
+                        .when(look.beside, |d| d.flex_1())
+                        .truncate()
+                        .font_weight(FontWeight::SEMIBOLD))
                         .when(open, |d| d.child(div().debug_selector(sel("open")).flex_shrink_0().text_color(p.text_muted).child("作業中")))
                         .child(div().debug_selector(sel("duration")).flex_shrink_0().text_size(px(11.)).line_height(px(15.)).font_family(MONO).text_color(p.text_muted).child(duration)),
                 )
-                .when_some(title, |d, t| d.child(div().debug_selector(sel("title")).truncate().child(t)))
                 // The project it will be registered to unless changed, with its colour as on entries.
                 .when_some(project, |d, pr| {
                     d.child(

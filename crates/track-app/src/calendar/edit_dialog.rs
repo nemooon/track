@@ -33,8 +33,10 @@ pub struct EditForm {
     pub end: Entity<TimeFieldState>,
     break_min: Entity<InputState>,
     note: Entity<TextareaState>,
-    /// The candidate this form registers (its id); `None` when it edits an entry.
-    candidate: Option<String>,
+    /// This form registers a candidate (it does not edit an entry).
+    candidate: bool,
+    /// The candidate is saved, so it can be discarded (one still running cannot: nothing of it is kept yet).
+    discardable: bool,
     /// Why the last 登録 was refused, shown above the buttons.
     pub error: Option<String>,
     /// A 登録 or 捨てる is on its way.
@@ -101,7 +103,8 @@ impl EditForm {
             end,
             break_min,
             note,
-            candidate: None,
+            candidate: false,
+            discardable: false,
             error: None,
             busy: false,
             select_open: false,
@@ -130,7 +133,8 @@ impl EditForm {
             kind: track_core::model::EntryKind::Normal,
         };
         let mut form = Self::new(entry, projects, tags, window, cx);
-        form.candidate = c.id.clone();
+        form.candidate = true;
+        form.discardable = c.id.is_some();
         form
     }
 
@@ -141,7 +145,7 @@ impl EditForm {
     /// 登録: the candidate as edited here. A title is required (it is what a reader outside sees).
     pub fn register(&mut self, cx: &mut Context<Self>) {
         let title = self.typed_title(cx);
-        if self.candidate.is_none() || title.is_empty() || self.busy {
+        if !self.candidate || title.is_empty() || self.busy {
             return;
         }
         let note = self.note.read(cx).value().trim().chars().take(500).collect::<String>();
@@ -240,7 +244,7 @@ impl Render for EditForm {
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
                 if ev.keystroke.key == "enter" && ev.keystroke.modifiers.platform {
                     cx.stop_propagation();
-                    if this.candidate.is_some() { this.register(cx) } else { this.save(cx) }
+                    if this.candidate { this.register(cx) } else { this.save(cx) }
                 }
             }))
             .child(field().child(label(p, "タイトル")).child(Input::new(&self.title)))
@@ -335,13 +339,13 @@ impl Render for EditForm {
             })
             .child(field().child(label(p, "メモ")).child(Textarea::new(&self.note)))
             .when_some(self.error.clone(), |d, e| d.child(div().debug_selector(|| "candidate-error".into()).text_sm().text_color(p.danger).child(e)))
-            .child(if self.candidate.is_some() {
+            .child(if self.candidate {
                 let ready = !self.busy && !self.typed_title(cx).is_empty();
                 div()
                     .mt_2()
                     .flex()
                     .justify_between()
-                    .child(
+                    .child(if self.discardable {
                         footer_button("candidate-discard")
                             .border_1()
                             .border_color(p.border)
@@ -352,8 +356,12 @@ impl Render for EditForm {
                                     this.busy = true;
                                     cx.emit(EditEvent::Discard);
                                 }
-                            })),
-                    )
+                            }))
+                            .into_any_element()
+                    } else {
+                        // Keeps キャンセル and 登録 at the right.
+                        div().into_any_element()
+                    })
                     .child(
                         div()
                             .flex()

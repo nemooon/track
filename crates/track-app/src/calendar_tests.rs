@@ -1202,8 +1202,9 @@ fn candidates_are_drawn_in_their_day_column(cx: &mut TestAppContext) {
     assert!((c.top() - entry.top() - px(HOUR * 3.)).abs() < px(1.), "{c:?} / {entry:?}");
     assert!((c.size.height - entry.size.height).abs() < px(1.));
     assert!((c.left() - entry.left()).abs() < px(1.) && (c.size.width - entry.size.width).abs() < px(1.));
-    assert!(cx.debug_bounds("candidate-c1-label").is_some());
+    // The conversation's title is what the block says; the tool and folder are left out.
     assert!(cx.debug_bounds("candidate-c1-title").is_some());
+    assert!(cx.debug_bounds("candidate-c1-label").is_none());
     assert!(cx.debug_bounds("candidate-c1-open").is_none(), "a saved candidate is not 作業中");
     let open = cx.debug_bounds("candidate-open-s2-1500").expect("open candidate");
     assert!((open.top() - entry.top() - px(HOUR * 5.)).abs() < px(1.));
@@ -1381,12 +1382,23 @@ fn discarding_removes_the_candidate_for_good(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn open_candidates_do_not_open_the_dialog(cx: &mut TestAppContext) {
-    let (app, cx, _f) = setup(cx);
-    show_candidates(&app, cx, vec![candidate(None, "s2", (15, 0), (15, 30))]);
-    click(cx, "candidate-open-s2-1500");
+fn a_running_conversation_can_be_registered_from_its_candidate(cx: &mut TestAppContext) {
+    let (app, cx, f) = setup(cx);
+    let mut running = candidate(None, "s2", (13, 0), (14, 0));
+    running.project_id = Some("p1".into());
+    show_candidates(&app, cx, vec![running]);
+    click(cx, "candidate-open-s2-1300");
     cx.run_until_parked();
-    assert!(cx.debug_bounds("candidate-register").is_none());
+    assert!(cx.debug_bounds("candidate-register").is_some(), "作業中 opens too");
+    assert!(cx.debug_bounds("candidate-discard").is_none(), "nothing of it is saved yet, so nothing to discard");
+    click(cx, "candidate-register");
+    wait_io(cx);
+    let made: Vec<_> = entries_on_the_12th(&f).into_iter().filter(|e| e.id != "a").collect();
+    assert_eq!(made.len(), 1);
+    assert_eq!((made[0].start, made[0].end, made[0].title.as_deref(), made[0].project_id.as_deref()), (at(12, 13, 0), at(12, 14, 0), Some("仮の題"), Some("p1")));
+    assert_eq!(f.db().ai_coverage("claude", "s2").unwrap().len(), 1, "recorded as that conversation's, so it is not offered again");
+    assert_eq!(f.db().folder_project("/w/app").unwrap().as_deref(), Some("p1"));
+    assert!(cx.debug_bounds("candidate-register").is_none(), "the dialog closed");
 }
 
 #[gpui::test]
@@ -1406,19 +1418,14 @@ fn the_edited_time_is_what_gets_registered(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_new_entry_can_be_drawn_over_a_running_conversation(cx: &mut TestAppContext) {
+fn a_candidate_without_a_title_says_where_it_comes_from(cx: &mut TestAppContext) {
     let (app, cx, _f) = setup(cx);
-    show_candidates(&app, cx, vec![candidate(None, "s2", (13, 0), (14, 0))]);
-    // 作業中 cannot be opened, so a press on it draws a new entry as on empty space
-    // (a meeting held while the conversation ran).
-    let c = cx.debug_bounds("candidate-open-s2-1300").unwrap();
-    let (from, to) = (c.center() - point(px(0.), px(HOUR / 4.)), c.center() + point(px(0.), px(HOUR / 4.)));
-    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
-    cx.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::none());
-    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
-    let drag = app.read_with(cx, |a, cx| a.calendar.read(cx).drag.clone());
-    let DragState::Picking { start_min, end_min, .. } = drag else { panic!("expected Picking, got {drag:?}") };
-    assert_eq!((start_min, end_min), (13 * 60 + 15, 13 * 60 + 45));
+    let mut untitled = candidate(Some("c1"), "s1", (13, 0), (14, 0));
+    untitled.provisional_title = None;
+    show_candidates(&app, cx, vec![untitled]);
+    // Nothing else to tell it by: the tool and folder stand in for the title.
+    assert!(cx.debug_bounds("candidate-c1-label").is_some());
+    assert!(cx.debug_bounds("candidate-c1-title").is_none());
 }
 
 #[gpui::test]

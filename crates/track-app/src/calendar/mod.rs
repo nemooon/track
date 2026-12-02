@@ -571,11 +571,12 @@ impl CalendarView {
                 let project = c.project_id.as_ref().and_then(|id| state.data.as_ref()?.projects.iter().find(|p| &p.id == id));
                 lane_slot(&g, hour_px).child(
                     candidate_block::render_candidate(p, c, project, look)
-                        // A saved candidate opens to be read, put right and registered (or discarded):
-                        // a press on it is not the start of a new entry. One still running cannot be
-                        // opened, so a press there draws a new entry as on empty space.
-                        .when_some(c.id.clone(), |d, id| {
-                            d.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).on_click(cx.listener(move |this, _, w, cx| this.open_candidate(&id, w, cx)))
+                        // A candidate opens to be read, put right and registered: a press on it is not
+                        // the start of a new entry. One still running opens too, as it stands now.
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click({
+                            let key = candidate_block::candidate_key(c);
+                            cx.listener(move |this, _, w, cx| this.open_candidate(&key, w, cx))
                         }),
                 )
             }))
@@ -1326,10 +1327,12 @@ impl CalendarView {
 }
 
 impl CalendarView {
-    /// Opens a saved candidate in the entry dialog as 「候補を登録」.
-    pub fn open_candidate(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+    /// Opens a candidate (by `candidate_key`) in the entry dialog as 「候補を登録」. One still
+    /// running opens with its time as it stands now; what is registered is taken off it, and
+    /// the rest goes on as a candidate.
+    pub fn open_candidate(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         let state = self.state.read(cx);
-        let Some(candidate) = state.candidates.iter().find(|c| c.id.as_deref() == Some(id)).cloned() else { return };
+        let Some(candidate) = state.candidates.iter().find(|c| candidate_block::candidate_key(c) == key).cloned() else { return };
         let Some(data) = state.data.clone() else { return };
         self.window = Some(window.window_handle());
         let form = cx.new(|cx| EditForm::for_candidate(&candidate, data.projects.clone(), data.tags.clone(), window, cx));
@@ -1338,7 +1341,15 @@ impl CalendarView {
         // The slice the form knows, and the neighbours shown as part of it.
         let ids: Vec<String> = candidate.id.iter().chain(&candidate.more_ids).cloned().collect();
         self.edit_sub = Some(cx.subscribe_in(&form, window, move |this, form, ev: &EditEvent, window, cx| match ev.clone() {
-            EditEvent::Register(body) => this.register_candidate(ids.clone(), body, form.clone(), cx),
+            EditEvent::Register(body) => {
+                let api = this.state.read(cx).api.clone();
+                let fut: std::pin::Pin<Box<dyn Future<Output = crate::data::DataResult<TimeEntry>> + Send>> = if ids.is_empty() {
+                    Box::pin(api.register_open_candidate(candidate.source.clone(), candidate.session_id.clone(), candidate.folder.clone(), body))
+                } else {
+                    Box::pin(api.register_candidate(ids.clone(), body))
+                };
+                this.register_candidate(fut, form.clone(), cx)
+            }
             EditEvent::Discard => this.discard_candidate(ids.clone(), label.clone(), cx),
             _ => this.close_candidate(window, cx),
         }));
@@ -1376,8 +1387,7 @@ impl CalendarView {
         self.state.update(cx, |s, cx| s.refresh_candidates(cx));
     }
 
-    fn register_candidate(&mut self, ids: Vec<String>, body: NewEntry, form: Entity<EditForm>, cx: &mut Context<Self>) {
-        let fut = self.state.read(cx).api.register_candidate(ids, body);
+    fn register_candidate(&mut self, fut: std::pin::Pin<Box<dyn Future<Output = crate::data::DataResult<TimeEntry>> + Send>>, form: Entity<EditForm>, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             let result = fut.await;
             let _ = this.update(cx, |this, cx| match result {

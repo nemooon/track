@@ -367,3 +367,34 @@ fn scanner_lists_every_conversation_folder_once() {
     assert_eq!(got, vec![("claude".to_string(), "s1".to_string(), "/w/app".to_string()), ("codex".to_string(), "c1".to_string(), "/w/api".to_string())]);
     assert!(scanner.session_folders(&env).is_none(), "asked once per run of the app");
 }
+
+// --- registering while the conversation is still going ---
+
+#[test]
+fn a_running_conversation_can_be_registered_up_to_now() {
+    let (_d, mut db) = db();
+    let (p, ..) = seed(&mut db);
+    let s = [in_folder("a", "/w/app/.claude/worktrees/x-1", &["10:00", "10:25", "10:50"], &["10:00"], "11:00")];
+    let open = sync_day(&mut db, &s, DAY, ms("11:00"), 30).unwrap();
+    assert_eq!(spans(&open), vec![("a".into(), at("10:00"), at("11:00"), false)]);
+    let body = NewEntry { project_id: Some(p.clone()), ..entry("設計", "10:00", "10:45") };
+    let made = db.register_open_candidate("claude", "a", open[0].folder.as_deref(), body).unwrap();
+    assert_eq!((made.start, made.end), (at("10:00"), at("10:45")));
+    assert_eq!(db.folder_project("/w/app").unwrap(), Some(p));
+    // It goes on: what was registered is not offered again, the rest still is.
+    let later = [in_folder("a", "/w/app/.claude/worktrees/x-1", &["10:00", "10:25", "10:50", "11:15"], &["10:00"], "11:20")];
+    let rest = sync_day(&mut db, &later, DAY, ms("11:20"), 30).unwrap();
+    assert_eq!(spans(&rest), vec![("a".into(), at("10:45"), at("11:30"), false)]);
+    // And once it has ended, the rest is saved like any other.
+    let done = sync_day(&mut db, &later, DAY, ms("13:00"), 30).unwrap();
+    assert_eq!(spans(&done), vec![("a".into(), at("10:45"), at("11:30"), true)]);
+}
+
+#[test]
+fn registering_a_running_conversation_over_an_entry_is_refused() {
+    let (_d, mut db) = db();
+    db.create_entry(entry("会議", "10:30", "11:00")).unwrap();
+    let err = db.register_open_candidate("claude", "a", None, entry("設計", "10:00", "10:45")).unwrap_err();
+    assert_eq!(err.code(), "overlap_requires_confirmation");
+    assert!(db.ai_coverage("claude", "a").unwrap().is_empty());
+}
