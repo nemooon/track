@@ -1,3 +1,4 @@
+pub mod candidate_block;
 mod day_menu;
 mod edit_dialog;
 mod entry_block;
@@ -505,7 +506,10 @@ impl CalendarView {
             let (s, e2) = entry_span_minutes(e, day);
             (s, e2.min(DAY_MINUTES))
         }).collect();
-        let mut laid = layout_blocks(&spans, |s| *s);
+        // Candidates take lanes along with the entries, so one beside an entry sits next to it.
+        let day_candidates: Vec<(&track_core::model::Candidate, (i64, i64))> = state.candidates.iter().filter_map(|c| Some((c, candidate_block::candidate_span(c, day)?))).collect();
+        let all_spans: Vec<(i64, i64)> = spans.iter().copied().chain(day_candidates.iter().map(|(_, s)| *s)).collect();
+        let (mut laid, candidates_laid): (Vec<_>, Vec<_>) = layout_blocks(&all_spans, |s| *s).into_iter().partition(|l| l.index < spans.len());
         // GPUI paints in child order: draw the selected block last so it sits on top (z-index: 2).
         laid.sort_by_key(|l| self.selected.contains(&day_entries[l.index].id));
         let now = Local::now();
@@ -553,6 +557,20 @@ impl CalendarView {
                     .child(div().absolute().top_0().bottom_0().left(px(-1.)).w(px(1.)).bg(gradient(&|a| grid::off_hours_divider(&p, a))))
             }))
             .child(canvas(|_, _, _| (), move |b, _, w, cx| grid::paint_grid_lines(b, hour_px, hours, band, w, cx)).absolute().size_full())
+            // Under the entries: a candidate never covers one.
+            .children(candidates_laid.iter().map(|l| {
+                let (c, (start_min, end_min)) = day_candidates[l.index - spans.len()];
+                let g = BlockGeometry { start_min, end_min, lane: l.lane, lane_count: l.lane_count, span: l.span };
+                let block_top = minutes_to_y(g.start_min, hour_px) + 2.;
+                let block_h = (minutes_to_y(g.end_min - g.start_min, hour_px) - 5.).max(14.);
+                let width = col_width * g.span.max(1) as f32 / g.lane_count.max(1) as f32 - 6.;
+                let look = BlockLook { style, title_top: sticky_title_offset(block_top, block_h, visible_top), beside: duration_beside_title(width) };
+                lane_slot(&g, hour_px).child(
+                    candidate_block::render_candidate(p, c, look)
+                        // A press here is not the start of a new entry.
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
+                )
+            }))
             .children(laid.iter().map(|l| {
                 let e = day_entries[l.index];
                 let g = BlockGeometry { start_min: spans[l.index].0, end_min: spans[l.index].1, lane: l.lane, lane_count: l.lane_count, span: l.span };

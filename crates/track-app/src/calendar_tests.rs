@@ -1164,3 +1164,92 @@ fn footer_dots_count_half_days_as_half(cx: &mut TestAppContext) {
     // 60 of 225 minutes × 10 = 2.7 → 3 dots.
     assert!(cx.debug_bounds("day-dot-2026-11-12-2").is_some() && cx.debug_bounds("day-dot-2026-11-12-3").is_none(), "a half day: three dots");
 }
+
+// --- candidates from AI conversations ---
+
+fn candidate(id: Option<&str>, session: &str, from: (u32, u32), to: (u32, u32)) -> track_core::model::Candidate {
+    track_core::model::Candidate {
+        id: id.map(String::from),
+        source: "claude".into(),
+        session_id: session.into(),
+        start: at(12, from.0, from.1),
+        end: at(12, to.0, to.1),
+        folder: Some("/w/app".into()),
+        provisional_title: Some("仮の題".into()),
+        project: None,
+    }
+}
+
+/// Puts `candidates` in the state as a finished read of the logs would.
+fn show_candidates(app: &gpui::Entity<crate::app::TrackApp>, cx: &mut gpui::VisualTestContext, candidates: Vec<track_core::model::Candidate>) {
+    app.update(cx, |a, cx| {
+        a.state.update(cx, |s, cx| {
+            s.candidates = candidates;
+            cx.emit(crate::app::StateEvent::CandidatesChanged);
+        })
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn candidates_are_drawn_in_their_day_column(cx: &mut TestAppContext) {
+    let (app, cx, _f) = setup(cx);
+    let entry = cx.debug_bounds("entry-a").expect("entry block");
+    show_candidates(&app, cx, vec![candidate(Some("c1"), "s1", (13, 0), (14, 0)), candidate(None, "s2", (15, 0), (15, 30))]);
+    let c = cx.debug_bounds("candidate-c1").expect("saved candidate");
+    // Three hours below the 10:00 entry, as tall and as wide as it: the same column, the same scale.
+    assert!((c.top() - entry.top() - px(HOUR * 3.)).abs() < px(1.), "{c:?} / {entry:?}");
+    assert!((c.size.height - entry.size.height).abs() < px(1.));
+    assert!((c.left() - entry.left()).abs() < px(1.) && (c.size.width - entry.size.width).abs() < px(1.));
+    assert!(cx.debug_bounds("candidate-c1-label").is_some());
+    assert!(cx.debug_bounds("candidate-c1-title").is_some());
+    assert!(cx.debug_bounds("candidate-c1-open").is_none(), "a saved candidate is not 作業中");
+    let open = cx.debug_bounds("candidate-open-s2-1500").expect("open candidate");
+    assert!((open.top() - entry.top() - px(HOUR * 5.)).abs() < px(1.));
+    assert!(cx.debug_bounds("candidate-open-s2-1500-open").is_some(), "作業中");
+    // Another day's column has none of them.
+    show_candidates(&app, cx, vec![]);
+    assert!(cx.debug_bounds("candidate-c1").is_none());
+}
+
+#[gpui::test]
+fn a_candidate_beside_an_entry_shares_the_column(cx: &mut TestAppContext) {
+    let (app, cx, _f) = setup(cx);
+    let alone = cx.debug_bounds("entry-a").unwrap();
+    show_candidates(&app, cx, vec![candidate(Some("c1"), "s1", (10, 0), (11, 0))]);
+    let (entry, c) = (cx.debug_bounds("entry-a").unwrap(), cx.debug_bounds("candidate-c1").unwrap());
+    assert!(entry.size.width < alone.size.width * 0.6 && c.size.width < alone.size.width * 0.6, "half each: {entry:?} / {c:?}");
+    assert!(c.left() >= entry.right() || entry.left() >= c.right(), "side by side: {entry:?} / {c:?}");
+    assert!((c.top() - entry.top()).abs() < px(1.));
+}
+
+#[gpui::test]
+fn candidates_do_not_count_in_the_totals_and_cannot_be_dragged(cx: &mut TestAppContext) {
+    let (app, cx, _f) = setup(cx);
+    show_candidates(&app, cx, vec![candidate(Some("c1"), "s1", (13, 0), (14, 0))]);
+    let total = app.read_with(cx, |a, cx| a.calendar.read(cx).visible_total_minutes(&[day(12)]));
+    assert_eq!(total, 60, "the entry's hour only");
+    // Pressing one neither selects anything nor starts drawing a new entry under it.
+    let c = cx.debug_bounds("candidate-c1").unwrap();
+    cx.simulate_mouse_down(c.center(), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(c.center() + point(px(0.), px(HOUR)), MouseButton::Left, Modifiers::none());
+    let (selected, idle) = app.read_with(cx, |a, cx| {
+        let c = a.calendar.read(cx);
+        (c.selected.clone(), matches!(c.drag, DragState::Idle))
+    });
+    cx.simulate_mouse_up(c.center() + point(px(0.), px(HOUR)), MouseButton::Left, Modifiers::none());
+    assert!(selected.is_empty() && idle, "{selected:?}");
+}
+
+#[test]
+fn candidate_labels_name_the_tool_and_folder() {
+    use crate::calendar::candidate_block::candidate_label;
+    let mut c = candidate(Some("c1"), "s1", (13, 0), (14, 0));
+    c.folder = Some("/Users/a/app".into());
+    assert_eq!(candidate_label(&c), "Claude Code · app");
+    c.source = "codex".into();
+    c.folder = Some(r"C:\Users\a\app".into());
+    assert_eq!(candidate_label(&c), "Codex · app");
+    c.folder = None;
+    assert_eq!(candidate_label(&c), "Codex");
+}

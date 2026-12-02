@@ -1,0 +1,88 @@
+//! A candidate inside a day column: unregistered time found in an AI conversation log, drawn as
+//! a dashed outline until it is registered or discarded.
+use super::entry_block::BlockLook;
+use crate::core::time::{DAY_MINUTES, format_duration};
+use crate::ui::theme::*;
+use chrono::{Local, NaiveDate, Timelike};
+use gpui::{Div, FontWeight, InteractiveElement, ParentElement, Stateful, Styled, div, prelude::FluentBuilder, px};
+use track_core::model::Candidate;
+use track_core::repo::candidates::folder_label;
+
+/// 「Claude Code · track」: the tool, and the work folder's name where the log has one.
+pub fn candidate_label(c: &Candidate) -> String {
+    let tool = if c.source == "codex" { "Codex" } else { "Claude Code" };
+    match c.folder.as_deref().map(folder_label).filter(|f| !f.is_empty()) {
+        Some(folder) => format!("{tool} · {folder}"),
+        None => tool.to_string(),
+    }
+}
+
+/// What tells this candidate from the others on screen: its id once saved, else its
+/// conversation and start time (it is still 作業中).
+pub fn candidate_key(c: &Candidate) -> String {
+    match &c.id {
+        Some(id) => id.clone(),
+        None => format!("open-{}-{}", c.session_id, c.start.with_timezone(&Local).format("%H%M")),
+    }
+}
+
+/// The candidate's minutes within `day` (local time); `None` when it starts on another day.
+pub fn candidate_span(c: &Candidate, day: NaiveDate) -> Option<(i64, i64)> {
+    let start = c.start.with_timezone(&Local);
+    if start.date_naive() != day {
+        return None;
+    }
+    let from = (start.hour() * 60 + start.minute()) as i64;
+    Some((from, (from + (c.end - c.start).num_minutes()).min(DAY_MINUTES)))
+}
+
+pub fn render_candidate(p: Palette, c: &Candidate, look: BlockLook) -> Stateful<Div> {
+    let key = candidate_key(c);
+    let sel = {
+        let key = key.clone();
+        move |part: &'static str| {
+            let key = key.clone();
+            move || format!("candidate-{key}-{part}")
+        }
+    };
+    let open = c.id.is_none();
+    let duration = format_duration((c.end - c.start).num_minutes(), look.style);
+    let title = c.provisional_title.clone().filter(|t| !t.trim().is_empty());
+    let whole = key.clone();
+    div()
+        .id(gpui::SharedString::from(format!("candidate-{key}")))
+        .debug_selector(move || format!("candidate-{whole}"))
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .left(px(2.))
+        .right(px(4.))
+        .overflow_hidden()
+        .rounded_md()
+        .border_1()
+        .border_dashed()
+        .border_color(p.candidate_border)
+        .bg(p.candidate_bg)
+        .text_color(p.candidate_text)
+        .px_2()
+        .py_1()
+        .text_xs()
+        // Still running: nothing to open yet.
+        .when(!open, |d| d.cursor(gpui::CursorStyle::PointingHand))
+        .child(
+            div()
+                .pt(px(look.title_top))
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .flex()
+                        .gap_1()
+                        .when(!look.beside, |d| d.flex_col().gap_0())
+                        .child(div().debug_selector(sel("label")).min_w_0().flex_shrink_0().when(look.beside, |d| d.flex_1()).truncate().font_weight(FontWeight::SEMIBOLD).child(candidate_label(c)))
+                        .when(open, |d| d.child(div().debug_selector(sel("open")).flex_shrink_0().text_color(p.text_muted).child("作業中")))
+                        .child(div().debug_selector(sel("duration")).flex_shrink_0().text_size(px(11.)).line_height(px(15.)).font_family(MONO).text_color(p.text_muted).child(duration)),
+                )
+                .when_some(title, |d, t| d.child(div().debug_selector(sel("title")).truncate().child(t))),
+        )
+}
