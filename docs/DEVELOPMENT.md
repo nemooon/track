@@ -10,7 +10,7 @@
 
 ## 構成
 
-- `crates/track-core` — DB・集計・AI 登録・`prepare`・AI 生成プロバイダ・連携のインストール
+- `crates/track-core` — DB・集計・AI 登録・`prepare`・会話からの候補（`candidates/`）・AI 生成プロバイダ・連携のインストール
 - `crates/track-cli` — `track-cli`（`src/cli/index.ts` と同じサブコマンドと JSON）
 - `crates/track-app` — GPUI アプリ（`track-gpui`）
 
@@ -144,6 +144,18 @@ AI 生成（週報・カスタム出力）は `config.json` の `aiProvider` に
 Apple Intelligence ヘルパーをアプリから直接起動する。
 ヘルパーのソースは `helpers/apple-intelligence/`、ビルドは `scripts/build-ai-helper.sh`（アプリと同じ `target/debug/` に置く。`release` を付けると `target/release/`。macOS 26 SDK が要る）。
 アプリはまず自分の隣、次に `.app` の `Contents/Resources/`、最後にインストール済みの `/Applications/Track.app` の中を探す。
+
+## 会話からの候補
+
+AI との会話ログから見つけた未登録の時間を、カレンダーに候補（破線の枠）として出す。設計は `docs/superpowers/specs/2026-12-02-conversation-candidates-design.md`。
+
+- `track-core/src/candidates/scan.rs` — `LogScanner`。ログを読む（ファイル I/O はここだけ）。大きさと更新時刻が変わっていないファイルは読み直さない。アプリは裏のスレッドで呼ぶ
+- `track-core/src/candidates/allocate.rs` — 重なった時間の配分。DB も時計も使わない
+- `track-core/src/candidates/sync.rs` — `sync_day`。閉じた集まり（重なりでつながった区間がすべて30分あいたもの）の配分を保存し、その日の候補を返す。保存した配分は計算し直さない
+- `track-core/src/repo/candidates.rs` — 表 `CandidateWindow`・`CandidateSlice`・`FolderProject`（マイグレーション `0018`）と、登録・捨てる。同じ作業フォルダの隣り合う枠を1つの候補にまとめる（`merge_neighbours`。保存は会話ごとのまま）。フォルダのプロジェクトは、選んで登録したときと、起動のたびに一度の過去の登録からの学習（`learn_folder_projects`）で覚える
+- `track-app/src/candidates.rs` — 5分ごと、ウインドウが前に出たとき、出ている期間が変わったときに読み直し、`AppState::candidates` を入れ替える
+- 自動実行の会話（Codex の `thread_source: automation`・`source: exec`、Claude Code の `entrypoint: sdk-cli`）は候補にしない。`track-cli prepare` にも同じ決まりが効く
+- テストは実際の `~/.claude`・`~/.codex` を読まない（`AppState::scan_env` が `None` のあいだは何も読まない）
 
 ## 休暇と終日
 

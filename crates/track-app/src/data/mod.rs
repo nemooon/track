@@ -39,6 +39,19 @@ pub type DataResult<T> = Result<T, DataError>;
 
 type Job = Box<dyn FnOnce(Result<&mut Db, &DataError>) + Send>;
 
+// Tests: the calls still unanswered, for every client made on this (test) thread. The DB
+// thread answers outside the test's scheduler, so a test waits on this rather than on a
+// fixed time (`testing::wait_io`).
+#[cfg(test)]
+thread_local! {
+    static UNANSWERED: std::cell::RefCell<Vec<Arc<std::sync::atomic::AtomicUsize>>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+pub fn unanswered_calls() -> usize {
+    UNANSWERED.with(|all| all.borrow().iter().map(|n| n.load(std::sync::atomic::Ordering::SeqCst)).sum())
+}
+
 #[derive(Clone)]
 pub struct DataClient {
     tx: mpsc::Sender<Job>,
@@ -48,6 +61,9 @@ pub struct DataClient {
     pub dev_root: PathBuf,
     /// Test hook: operations named here fail with `test_failure`.
     failing: Arc<Mutex<HashSet<&'static str>>>,
+    /// Test hook: calls sent and not yet answered (see `unanswered_calls`).
+    #[cfg(test)]
+    unanswered: Arc<std::sync::atomic::AtomicUsize>,
     /// One message per operation that changed rows (see `changes`).
     changed_tx: async_channel::Sender<()>,
     changed_rx: async_channel::Receiver<()>,
@@ -97,7 +113,22 @@ impl DataClient {
             })
             .expect("db thread");
         let (changed_tx, changed_rx) = async_channel::unbounded();
-        DataClient { tx, data_dir, dev_root, failing: Arc::default(), changed_tx, changed_rx }
+        #[cfg(test)]
+        let unanswered = {
+            let n = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            UNANSWERED.with(|all| all.borrow_mut().push(n.clone()));
+            n
+        };
+        DataClient {
+            tx,
+            data_dir,
+            dev_root,
+            failing: Arc::default(),
+            #[cfg(test)]
+            unanswered,
+            changed_tx,
+            changed_rx,
+        }
     }
 
     /// Receives a message after every operation that inserted, updated or deleted rows through
@@ -115,6 +146,10 @@ impl DataClient {
         let (tx, rx) = async_channel::bounded(1);
         let fail = self.failing.lock().unwrap().contains(op);
         let changed = self.changed_tx.clone();
+        #[cfg(test)]
+        let unanswered = self.unanswered.clone();
+        #[cfg(test)]
+        unanswered.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let job: Job = Box::new(move |db| {
             let result = if fail {
                 Err(DataError { code: "test_failure".into(), message: format!("{op} failed (test)") })
@@ -135,8 +170,14 @@ impl DataClient {
                 }
             };
             let _ = tx.send_blocking(result);
+            #[cfg(test)]
+            unanswered.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
         });
         let sent = self.tx.send(job).is_ok();
+        #[cfg(test)]
+        if !sent {
+            self.unanswered.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        }
         async move {
             if !sent {
                 return Err(DataError { code: "closed".into(), message: "DB スレッドが終了しています。".into() });
@@ -197,6 +238,38 @@ impl DataClient {
     pub fn delete_entry(&self, id: &str) -> impl Future<Output = DataResult<()>> + Send + 'static {
         let id = id.to_string();
         self.call("delete_entry", move |db| db.delete_entry(&id))
+    }
+
+    /// Saves the groups that have closed and returns the candidates of `days`, earliest first.
+    /// The logs were read elsewhere (`LogScanner`): nothing here touches a file.
+    /// `folders` (every conversation's work folder, once per run) first teaches the folders their
+    /// projects from earlier registrations.
+    pub fn sync_candidates(&self, days: Vec<(String, Vec<track_core::prepare::DailySession>)>, folders: Option<Vec<(String, String, String)>>, now: i64) -> impl Future<Output = DataResult<Vec<track_core::model::Candidate>>> + Send + 'static {
+        self.call("sync_candidates", move |db| {
+            if let Some(folders) = &folders {
+                db.learn_folder_projects(folders)?;
+            }
+            let mut out = Vec::new();
+            for (day, sessions) in &days {
+                out.extend(track_core::candidates::sync_day(db, sessions, day, now, crate::candidates::IDLE_MINUTES)?);
+            }
+            out.sort_by_key(|c| c.start);
+            Ok(out)
+        })
+    }
+
+    /// `ids`: the candidate's slice and the ones merged into it.
+    pub fn register_candidate(&self, ids: Vec<String>, body: NewEntry) -> impl Future<Output = DataResult<TimeEntry>> + Send + 'static {
+        self.call("register_candidate", move |db| db.register_candidate(&ids, body))
+    }
+
+    /// Registers part of a conversation that is still going (see `Db::register_open_candidate`).
+    pub fn register_open_candidate(&self, source: String, session_id: String, folder: Option<String>, body: NewEntry) -> impl Future<Output = DataResult<TimeEntry>> + Send + 'static {
+        self.call("register_open_candidate", move |db| db.register_open_candidate(&source, &session_id, folder.as_deref(), body))
+    }
+
+    pub fn discard_candidate(&self, ids: Vec<String>) -> impl Future<Output = DataResult<()>> + Send + 'static {
+        self.call("discard_candidate", move |db| db.discard_candidates(&ids))
     }
 
     pub fn projects(&self) -> impl Future<Output = DataResult<Vec<Project>>> + Send + 'static {

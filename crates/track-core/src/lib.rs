@@ -2,6 +2,7 @@
 pub mod ai;
 pub mod ai_registration;
 pub mod backup;
+pub mod candidates;
 pub mod config;
 pub mod dates;
 pub mod edit;

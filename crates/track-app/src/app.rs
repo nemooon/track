@@ -26,6 +26,8 @@ pub struct AppData {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StateEvent {
     Reloaded,
+    /// `AppState::candidates` changed: the calendar redraws (nothing is reloaded).
+    CandidatesChanged,
 }
 
 /// A seed that differs from the last (the clock's nanoseconds).
@@ -58,6 +60,15 @@ pub struct AppState {
     /// How many times the pattern has changed (tests; also keys the fade).
     pub header_shuffles: u64,
     sparkle: Option<gpui::Task<()>>,
+    /// Unregistered time found in the AI conversation logs, for the days read last.
+    pub candidates: Vec<track_core::model::Candidate>,
+    /// The days the calendar shows (end exclusive); read along with today and the three days before.
+    pub candidate_range: Option<(chrono::NaiveDate, chrono::NaiveDate)>,
+    /// Where the conversation logs are. `None` (tests, unless they point at a folder): nothing is read.
+    pub scan_env: Option<track_core::prepare::PrepareEnv>,
+    pub(crate) scanner: std::sync::Arc<std::sync::Mutex<track_core::candidates::LogScanner>>,
+    pub(crate) scanning: bool,
+    pub(crate) scan_again: bool,
 }
 
 /// How many patterns one sparkle goes through.
@@ -77,6 +88,8 @@ pub enum StatusNote {
     Deleted(Vec<track_core::model::TimeEntry>),
     /// A change that could not be saved, in red until closed.
     Error(String),
+    /// Something done that the history cannot take back (a discarded candidate).
+    Done(String),
 }
 
 impl StatusNote {
@@ -87,7 +100,7 @@ impl StatusNote {
                 [e] => format!("1件削除しました：{}", e.title.clone().filter(|t| !t.is_empty()).unwrap_or_else(|| "タイトルなし".into())),
                 all => format!("{}件削除しました", all.len()),
             },
-            StatusNote::Error(msg) => msg.clone(),
+            StatusNote::Error(msg) | StatusNote::Done(msg) => msg.clone(),
         }
     }
 }
@@ -222,7 +235,7 @@ impl AppState {
 
     pub fn with_path(api: DataClient, persist_path: PathBuf) -> Self {
         let seed = fresh_seed();
-        Self { reloads: 0, api, data: None, error: None, loading: false, persist: PersistState::load(&persist_path), persist_path, ops_seen: None, history: NoticeHistory::default(), notices: 0, header_seed: seed, header_prev_seed: seed, header_fade: std::time::Duration::ZERO, header_shuffles: 0, sparkle: None }
+        Self { reloads: 0, api, data: None, error: None, loading: false, persist: PersistState::load(&persist_path), persist_path, ops_seen: None, history: NoticeHistory::default(), notices: 0, header_seed: seed, header_prev_seed: seed, header_fade: std::time::Duration::ZERO, header_shuffles: 0, sparkle: None, candidates: Vec::new(), candidate_range: None, scan_env: None, scanner: Default::default(), scanning: false, scan_again: false }
     }
 
     pub fn update_persist(&mut self, f: impl FnOnce(&mut PersistState)) {
@@ -337,6 +350,7 @@ impl AppState {
         match note {
             StatusNote::Deleted(entries) => self.notice(text, false, Some(HistoryAction::Restore(entries)), cx),
             StatusNote::Error(_) => self.notice(text, true, None, cx),
+            StatusNote::Done(_) => self.notice(text, false, None, cx),
         }
     }
 
@@ -428,6 +442,7 @@ impl AppState {
                     Ok(data) => this.data = Some(data),
                     Err(e) => this.error = Some(e.message),
                 }
+                this.refresh_candidates(cx);
                 cx.notify();
             });
         })
@@ -524,6 +539,7 @@ pub struct TrackApp {
     _backups: gpui::Task<()>,
     _new_day: gpui::Task<()>,
     _changes: gpui::Task<()>,
+    _candidates: gpui::Task<()>,
 }
 
 /// The header's icons (tabs and settings): large enough for the day in the calendar icon.
@@ -577,7 +593,11 @@ impl TrackApp {
         {
             let _ = track_core::runtime::write_runtime(&data.data_dir, &cli);
         }
-        let state = cx.new(|_| AppState::new(data));
+        let state = cx.new(|_| {
+            let mut s = AppState::new(data);
+            s.scan_env = Some(track_core::prepare::PrepareEnv::from_env());
+            s
+        });
         state.update(cx, |s, cx| s.load(cx));
         // Dev/screenshots: TRACK_GPUI_SETTINGS=<calendar|reports|projects|ai|backup> opens settings too.
         if let Some(section) = std::env::var("TRACK_GPUI_SETTINGS").ok().and_then(|k| crate::settings::SettingsSection::from_key(&k)) {
@@ -609,9 +629,21 @@ impl TrackApp {
             cx.notify();
         })
         .detach();
-        cx.subscribe(&state, |this, _, _: &StateEvent, cx| {
-            this.calendar.update(cx, |c, cx| c.reload(cx));
-            this.reports.update(cx, |r, cx| r.reload_if_shown(cx));
+        cx.subscribe(&state, |this, state, ev: &StateEvent, cx| match ev {
+            StateEvent::Reloaded => {
+                this.calendar.update(cx, |c, cx| c.reload(cx));
+                this.reports.update(cx, |r, cx| r.reload_if_shown(cx));
+                // Entries registered elsewhere take their time away from the candidates.
+                state.update(cx, |s, cx| s.refresh_candidates(cx));
+            }
+            StateEvent::CandidatesChanged => this.calendar.update(cx, |_, cx| cx.notify()),
+        })
+        .detach();
+        // Back in front: the conversations have moved on meanwhile.
+        cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                this.state.update(cx, |s, cx| s.refresh_candidates(cx));
+            }
         })
         .detach();
         let calendar = cx.new(|cx| CalendarView::new(state.clone(), window, cx));
@@ -626,6 +658,7 @@ impl TrackApp {
         let watcher = Self::watch_external_changes(state.clone(), cx);
         let changes = Self::sparkle_on_changes(state.clone(), cx);
         let backups = Self::auto_backup(state.read(cx).api.clone(), cx);
+        let candidates = crate::candidates::watch(state.clone(), cx);
         // Redraw just after midnight so the calendar tab shows the new day.
         let new_day = cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(until_next_day(chrono::Local::now().naive_local())).await;
@@ -649,6 +682,7 @@ impl TrackApp {
             _backups: backups,
             _new_day: new_day,
             _changes: changes,
+            _candidates: candidates,
         }
     }
 

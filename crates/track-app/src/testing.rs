@@ -136,11 +136,21 @@ fn open_with(cx: &mut TestAppContext, data: DataClient, persist: PathBuf, preloa
     (view, vcx)
 }
 
-/// Let DB-thread and network results land.
+/// Let DB-thread and network results land: at least 0.6 s as before, then for as long as a DB
+/// call is still unanswered (up to 10 s). On a busy CI runner the DB thread can take longer
+/// than any fixed wait, and what the answer sets off may ask the DB again.
 pub fn wait_io(cx: &mut VisualTestContext) {
-    for _ in 0..60 {
+    let mut quiet = 0;
+    for round in 0..1000 {
         cx.run_until_parked();
         std::thread::sleep(std::time::Duration::from_millis(10));
+        if round < 59 {
+            continue;
+        }
+        quiet = if crate::data::unanswered_calls() == 0 { quiet + 1 } else { 0 };
+        if quiet >= 3 {
+            break;
+        }
     }
 }
 
