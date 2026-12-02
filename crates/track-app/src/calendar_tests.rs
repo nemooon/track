@@ -1253,3 +1253,153 @@ fn candidate_labels_name_the_tool_and_folder() {
     c.folder = None;
     assert_eq!(candidate_label(&c), "Codex");
 }
+
+// --- registering and discarding a candidate ---
+
+/// `setup`, plus one saved candidate on the 12th, 13:00–14:00 (Claude Code in /w/app, whose
+/// candidates were last registered to Alpha). The app reads an empty log folder, so what it
+/// shows is what the DB holds. Returns the candidate's id.
+fn setup_with_candidate<'a>(cx: &'a mut TestAppContext, title: Option<&str>) -> (gpui::Entity<crate::app::TrackApp>, &'a mut gpui::VisualTestContext, Fixture, String) {
+    let (app, cx, f) = setup(cx);
+    {
+        let mut db = f.db();
+        db.set_folder_project("/w/app", Some("p1")).unwrap();
+        db.save_group(&[track_core::repo::candidates::NewCandidateWindow {
+            source: "claude".into(),
+            session_id: "s1".into(),
+            window_start: at(12, 13, 0),
+            window_end: at(12, 14, 0),
+            folder: Some("/w/app".into()),
+            provisional_title: title.map(String::from),
+            slices: vec![(at(12, 13, 0), at(12, 14, 0))],
+        }])
+        .unwrap();
+    }
+    let logs = tempfile::tempdir().unwrap().keep();
+    app.update(cx, |a, cx| {
+        a.state.update(cx, |s, cx| {
+            s.data.as_mut().unwrap().config.candidates_enabled = true;
+            s.scan_env = Some(track_core::prepare::PrepareEnv { now: 0, codex_root: logs.join("codex"), codex_archived_root: None, claude_root: logs.join("claude"), cwd: logs.clone(), codex_thread_id: None });
+            s.refresh_candidates(cx);
+        })
+    });
+    wait_io(cx);
+    let id = app.read_with(cx, |a, cx| a.state.read(cx).candidates[0].id.clone().unwrap());
+    (app, cx, f, id)
+}
+
+fn press(cx: &mut gpui::VisualTestContext, selector: String) {
+    let b = cx.debug_bounds(Box::leak(selector.clone().into_boxed_str())).unwrap_or_else(|| panic!("{selector} not rendered"));
+    cx.simulate_click(b.center(), Modifiers::none());
+}
+
+fn entries_on_the_12th(f: &Fixture) -> Vec<track_core::model::TimeEntry> {
+    f.db().entries(at(12, 0, 0), at(13, 0, 0)).unwrap()
+}
+
+fn slice_state(f: &Fixture, id: &str) -> String {
+    f.db().conn().query_row(r#"SELECT state FROM "CandidateSlice" WHERE id = ?1"#, [id], |r| r.get(0)).unwrap()
+}
+
+#[gpui::test]
+fn registering_a_candidate_turns_it_into_an_entry(cx: &mut TestAppContext) {
+    let (app, cx, f, id) = setup_with_candidate(cx, Some("仮の題"));
+    press(cx, format!("candidate-{id}"));
+    assert!(cx.debug_bounds("candidate-register").is_some() && cx.debug_bounds("candidate-discard").is_some());
+    assert!(cx.debug_bounds("edit-save").is_none() && cx.debug_bounds("edit-delete").is_none(), "a candidate is registered or discarded, not saved or deleted");
+    // The conversation's title is there to start from, and the folder's project.
+    cx.simulate_keystrokes("secondary-a");
+    cx.simulate_input("設計の見直し");
+    click(cx, "candidate-register");
+    wait_io(cx);
+    let made: Vec<_> = entries_on_the_12th(&f).into_iter().filter(|e| e.id != "a").collect();
+    assert_eq!(made.len(), 1);
+    assert_eq!((made[0].title.as_deref(), made[0].project_id.as_deref(), made[0].start, made[0].end), (Some("設計の見直し"), Some("p1"), at(12, 13, 0), at(12, 14, 0)));
+    assert_eq!(slice_state(&f, &id), "registered");
+    assert!(cx.debug_bounds("candidate-register").is_none(), "the dialog closed");
+    assert!(app.read_with(cx, |a, cx| a.state.read(cx).candidates.is_empty()));
+    assert!(cx.debug_bounds(Box::leak(format!("entry-{}", made[0].id).into_boxed_str())).is_some(), "drawn as an entry now");
+}
+
+#[gpui::test]
+fn a_candidate_opens_with_its_conversation_title(cx: &mut TestAppContext) {
+    let (_app, cx, f, id) = setup_with_candidate(cx, Some("仮の題"));
+    press(cx, format!("candidate-{id}"));
+    click(cx, "candidate-register");
+    wait_io(cx);
+    let made: Vec<_> = entries_on_the_12th(&f).into_iter().filter(|e| e.id != "a").collect();
+    assert_eq!((made[0].title.as_deref(), made[0].note.clone(), made[0].break_minutes), (Some("仮の題"), None, 0));
+}
+
+#[gpui::test]
+fn register_needs_a_title(cx: &mut TestAppContext) {
+    let (app, cx, f, id) = setup_with_candidate(cx, None);
+    press(cx, format!("candidate-{id}"));
+    click(cx, "candidate-register");
+    wait_io(cx);
+    assert_eq!(entries_on_the_12th(&f).len(), 1, "nothing registered without a title");
+    assert!(cx.debug_bounds("candidate-register").is_some(), "still open");
+    // (Typed into the title field itself: the press on 登録 took the focus.)
+    let title = app.read_with(cx, |a, cx| a.calendar.read(cx).candidate_form.clone().unwrap().read(cx).title_state());
+    cx.update(|w, cx| title.update(cx, |t, cx| t.set_value("調査", w, cx)));
+    cx.run_until_parked();
+    click(cx, "candidate-register");
+    wait_io(cx);
+    let made: Vec<_> = entries_on_the_12th(&f).into_iter().filter(|e| e.id != "a").collect();
+    assert_eq!(made.iter().map(|e| e.title.as_deref()).collect::<Vec<_>>(), vec![Some("調査")]);
+}
+
+#[gpui::test]
+fn overlap_error_stays_in_the_dialog(cx: &mut TestAppContext) {
+    let (app, cx, f, id) = setup_with_candidate(cx, Some("仮の題"));
+    press(cx, format!("candidate-{id}"));
+    // Meanwhile an entry lands on the same time (from the CLI, say).
+    insert_entry(&f.db(), "late", at(12, 13, 0), at(12, 14, 0), None, "会議");
+    click(cx, "candidate-register");
+    wait_io(cx);
+    assert!(cx.debug_bounds("candidate-error").is_some(), "この時間には、すでに稼働があります。");
+    assert!(cx.debug_bounds("candidate-register").is_some(), "the dialog stays open");
+    assert_eq!(slice_state(&f, &id), "candidate");
+    assert!(!app.read_with(cx, |a, cx| a.state.read(cx).history.items.iter().any(|i| i.error)), "said in the dialog, not in the status bar");
+}
+
+#[gpui::test]
+fn discarding_removes_the_candidate_for_good(cx: &mut TestAppContext) {
+    let (app, cx, f, id) = setup_with_candidate(cx, Some("仮の題"));
+    press(cx, format!("candidate-{id}"));
+    click(cx, "candidate-discard");
+    wait_io(cx);
+    assert_eq!(slice_state(&f, &id), "discarded");
+    assert!(cx.debug_bounds("candidate-discard").is_none(), "the dialog closed");
+    app.update(cx, |a, cx| a.state.update(cx, |s, cx| s.refresh_candidates(cx)));
+    wait_io(cx);
+    assert!(app.read_with(cx, |a, cx| a.state.read(cx).candidates.is_empty()));
+    assert_eq!(entries_on_the_12th(&f).len(), 1, "no entry was made");
+    let said = app.read_with(cx, |a, cx| a.state.read(cx).history.items.front().map(|i| (i.text.clone(), i.error, i.action.is_none())));
+    assert_eq!(said, Some(("候補を捨てました：Claude Code · app".to_string(), false, true)));
+}
+
+#[gpui::test]
+fn open_candidates_do_not_open_the_dialog(cx: &mut TestAppContext) {
+    let (app, cx, _f) = setup(cx);
+    show_candidates(&app, cx, vec![candidate(None, "s2", (15, 0), (15, 30))]);
+    click(cx, "candidate-open-s2-1500");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("candidate-register").is_none());
+}
+
+#[gpui::test]
+fn the_edited_time_is_what_gets_registered(cx: &mut TestAppContext) {
+    let (app, cx, f, id) = setup_with_candidate(cx, Some("仮の題"));
+    press(cx, format!("candidate-{id}"));
+    let form = app.read_with(cx, |a, cx| a.calendar.read(cx).candidate_form.clone()).expect("the open form");
+    cx.update(|w, cx| form.update(cx, |f, cx| f.end.update(cx, |s, cx| s.set_time(chrono::NaiveTime::from_hms_opt(13, 30, 0).unwrap(), w, cx))));
+    click(cx, "candidate-register");
+    wait_io(cx);
+    let made: Vec<_> = entries_on_the_12th(&f).into_iter().filter(|e| e.id != "a").collect();
+    assert_eq!((made[0].start, made[0].end), (at(12, 13, 0), at(12, 13, 30)));
+    // The half hour cut off does not come back as a candidate.
+    app.update(cx, |a, cx| a.state.update(cx, |s, cx| s.refresh_candidates(cx)));
+    wait_io(cx);
+    assert!(app.read_with(cx, |a, cx| a.state.read(cx).candidates.is_empty()));
+}

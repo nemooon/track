@@ -88,6 +88,8 @@ pub enum StatusNote {
     Deleted(Vec<track_core::model::TimeEntry>),
     /// A change that could not be saved, in red until closed.
     Error(String),
+    /// Something done that the history cannot take back (a discarded candidate).
+    Done(String),
 }
 
 impl StatusNote {
@@ -98,7 +100,7 @@ impl StatusNote {
                 [e] => format!("1件削除しました：{}", e.title.clone().filter(|t| !t.is_empty()).unwrap_or_else(|| "タイトルなし".into())),
                 all => format!("{}件削除しました", all.len()),
             },
-            StatusNote::Error(msg) => msg.clone(),
+            StatusNote::Error(msg) | StatusNote::Done(msg) => msg.clone(),
         }
     }
 }
@@ -348,6 +350,7 @@ impl AppState {
         match note {
             StatusNote::Deleted(entries) => self.notice(text, false, Some(HistoryAction::Restore(entries)), cx),
             StatusNote::Error(_) => self.notice(text, true, None, cx),
+            StatusNote::Done(_) => self.notice(text, false, None, cx),
         }
     }
 

@@ -121,6 +121,8 @@ pub struct CalendarView {
     pub load_error: Option<String>,
     pub drag: DragState,
     pub editing: Option<String>,
+    /// The form of the candidate being registered, while its dialog is open.
+    pub candidate_form: Option<Entity<EditForm>>,
     pub picker: Option<(Entity<ProjectPicker>, Subscription)>,
     edit_sub: Option<Subscription>,
     focus: FocusHandle,
@@ -167,6 +169,7 @@ impl CalendarView {
             load_error: None,
             drag: DragState::Idle,
             editing: None,
+            candidate_form: None,
             picker: None,
             edit_sub: None,
             focus: cx.focus_handle(),
@@ -568,7 +571,9 @@ impl CalendarView {
                 lane_slot(&g, hour_px).child(
                     candidate_block::render_candidate(p, c, look)
                         // A press here is not the start of a new entry.
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        // A saved candidate opens to be read, put right and registered (or discarded).
+                        .when_some(c.id.clone(), |d, id| d.on_click(cx.listener(move |this, _, w, cx| this.open_candidate(&id, w, cx)))),
                 )
             }))
             .children(laid.iter().map(|l| {
@@ -1289,7 +1294,8 @@ impl CalendarView {
                     this.commit_patch(&id, patch, snapshot, window, cx);
                 }
                 EditEvent::Delete(id) => this.delete(&[id], window, cx),
-                EditEvent::Cancel => {}
+                // An entry's form never registers or discards.
+                EditEvent::Cancel | EditEvent::Register(..) | EditEvent::Discard(_) => {}
             }
             this.editing = None;
             window.close_dialog(cx);
@@ -1313,6 +1319,88 @@ impl CalendarView {
                 })
         });
         cx.notify();
+    }
+}
+
+impl CalendarView {
+    /// Opens a saved candidate in the entry dialog as 「候補を登録」.
+    pub fn open_candidate(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let state = self.state.read(cx);
+        let Some(candidate) = state.candidates.iter().find(|c| c.id.as_deref() == Some(id)).cloned() else { return };
+        let Some(data) = state.data.clone() else { return };
+        self.window = Some(window.window_handle());
+        let form = cx.new(|cx| EditForm::for_candidate(&candidate, data.projects.clone(), data.tags.clone(), window, cx));
+        self.candidate_form = Some(form.clone());
+        let label = candidate_block::candidate_label(&candidate);
+        self.edit_sub = Some(cx.subscribe_in(&form, window, move |this, form, ev: &EditEvent, window, cx| match ev.clone() {
+            EditEvent::Register(id, body) => this.register_candidate(id, body, form.clone(), cx),
+            EditEvent::Discard(id) => this.discard_candidate(id, label.clone(), cx),
+            _ => this.close_candidate(window, cx),
+        }));
+        let weak = cx.weak_entity();
+        let first = std::cell::Cell::new(true);
+        window.open_dialog(cx, move |dialog, window, cx| {
+            if first.replace(false) {
+                let title = form.read(cx).title_state();
+                title.update(cx, |s, cx| s.focus(window, cx));
+            }
+            let weak = weak.clone();
+            dialog.title("候補を登録").w(px(512.)).child(form.clone()).on_close(move |_, _, cx| {
+                let _ = weak.update(cx, |this, _| this.candidate_form = None);
+            })
+        });
+        cx.notify();
+    }
+
+    fn close_candidate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.candidate_form = None;
+        window.close_dialog(cx);
+        self.focus.focus(window, cx);
+    }
+
+    /// The dialog goes away once its candidate is gone (registered or discarded); the entries
+    /// and the candidates are read again.
+    fn finish_candidate(&mut self, cx: &mut Context<Self>) {
+        if let Some(handle) = self.window {
+            let _ = cx.update_window(handle, |_, window, cx| {
+                window.close_dialog(cx);
+            });
+        }
+        self.candidate_form = None;
+        self.reload(cx);
+        self.state.update(cx, |s, cx| s.refresh_candidates(cx));
+    }
+
+    fn register_candidate(&mut self, id: String, body: NewEntry, form: Entity<EditForm>, cx: &mut Context<Self>) {
+        let fut = self.state.read(cx).api.register_candidate(id, body);
+        cx.spawn(async move |this, cx| {
+            let result = fut.await;
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(_) => this.finish_candidate(cx),
+                // Said in the dialog, which stays open so the time or title can be put right.
+                Err(e) => form.update(cx, |f, cx| {
+                    f.busy = false;
+                    f.error = Some(if e.code == "overlap_requires_confirmation" { "この時間には、すでに稼働があります。時間を直してください。".into() } else { e.message });
+                    cx.notify();
+                }),
+            });
+        })
+        .detach();
+    }
+
+    fn discard_candidate(&mut self, id: String, label: String, cx: &mut Context<Self>) {
+        let fut = self.state.read(cx).api.discard_candidate(id);
+        cx.spawn(async move |this, cx| {
+            let result = fut.await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(()) => this.note(StatusNote::Done(format!("候補を捨てました：{label}")), cx),
+                    Err(e) => this.note(StatusNote::Error(e.message), cx),
+                }
+                this.finish_candidate(cx);
+            });
+        })
+        .detach();
     }
 }
 

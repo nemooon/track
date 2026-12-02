@@ -1,6 +1,6 @@
 //! EntryEditDialog.tsx 「予定を編集」 form, shown inside a gpui-component Dialog.
 use super::picker::{project_list, tag_chip};
-use track_core::model::{EntryPatch, Project, Tag, TimeEntry};
+use track_core::model::{Candidate, EntryPatch, FolderProject, NewEntry, Project, Tag, TimeEntry};
 use crate::core::picking::{locked_tag_ids, merged_tag_ids};
 use crate::ui::theme::*;
 use chrono::{DateTime, Local, NaiveTime, Timelike, Utc};
@@ -18,6 +18,10 @@ pub enum EditEvent {
     Save(String, EntryPatch),
     Delete(String),
     Cancel,
+    /// A candidate (its id) becomes this entry.
+    Register(String, NewEntry),
+    /// A candidate (its id) is dropped for good.
+    Discard(String),
 }
 
 pub struct EditForm {
@@ -25,10 +29,16 @@ pub struct EditForm {
     projects: Vec<Project>,
     tags: Vec<Tag>,
     title: Entity<InputState>,
-    start: Entity<TimeFieldState>,
-    end: Entity<TimeFieldState>,
+    pub start: Entity<TimeFieldState>,
+    pub end: Entity<TimeFieldState>,
     break_min: Entity<InputState>,
     note: Entity<TextareaState>,
+    /// The candidate this form registers (its id); `None` when it edits an entry.
+    candidate: Option<String>,
+    /// Why the last 登録 was refused, shown above the buttons.
+    pub error: Option<String>,
+    /// A 登録 or 捨てる is on its way.
+    pub busy: bool,
     project_id: Option<String>,
     tag_ids: Vec<String>,
     select_open: bool,
@@ -77,7 +87,8 @@ impl EditForm {
         let break_min = cx.new(|cx| InputState::new(window, cx).default_value(entry.break_minutes.to_string()));
         let note = cx.new(|cx| TextareaState::new(window, cx).placeholder("メモ（任意）").rows(3).default_value(entry.note.clone().unwrap_or_default()));
         let select_query = cx.new(|cx| InputState::new(window, cx).placeholder("プロジェクトを検索"));
-        let subs = vec![cx.subscribe(&select_query, |_, _, _: &InputEvent, cx| cx.notify())];
+        // The title decides whether a candidate can be registered: redraw as it changes.
+        let subs = vec![cx.subscribe(&select_query, |_, _, _: &InputEvent, cx| cx.notify()), cx.subscribe(&title, |_, _, _: &InputEvent, cx| cx.notify())];
         title.update(cx, |s, cx| s.focus(window, cx));
         Self {
             project_id: entry.project_id.clone(),
@@ -90,11 +101,71 @@ impl EditForm {
             end,
             break_min,
             note,
+            candidate: None,
+            error: None,
+            busy: false,
             select_open: false,
             select_query,
             focus: cx.focus_handle(),
             _subs: subs,
         }
+    }
+
+    /// The same form for a candidate: its time, the conversation's own title to start from and
+    /// the project last registered from its folder. It registers or discards instead of saving.
+    pub fn for_candidate(c: &Candidate, projects: Vec<Project>, tags: Vec<Tag>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let project_id = match &c.project {
+            Some(FolderProject::Project(id)) if projects.iter().any(|p| &p.id == id) => Some(id.clone()),
+            _ => None,
+        };
+        let entry = TimeEntry {
+            id: c.id.clone().unwrap_or_default(),
+            project: project_id.as_ref().and_then(|id| projects.iter().find(|p| &p.id == id).cloned()),
+            project_id,
+            start: c.start,
+            end: c.end,
+            title: c.provisional_title.clone(),
+            note: None,
+            tags: vec![],
+            external_event_id: None,
+            external_event_source: None,
+            break_minutes: 0,
+            kind: track_core::model::EntryKind::Normal,
+        };
+        let mut form = Self::new(entry, projects, tags, window, cx);
+        form.candidate = c.id.clone();
+        form
+    }
+
+    fn typed_title(&self, cx: &gpui::App) -> String {
+        self.title.read(cx).value().trim().chars().take(100).collect()
+    }
+
+    /// 登録: the candidate as edited here. A title is required (it is what a reader outside sees).
+    pub fn register(&mut self, cx: &mut Context<Self>) {
+        let (Some(id), title) = (self.candidate.clone(), self.typed_title(cx)) else { return };
+        if title.is_empty() || self.busy {
+            return;
+        }
+        let note = self.note.read(cx).value().trim().chars().take(500).collect::<String>();
+        let locked = locked_tag_ids(self.selected_project());
+        let mut tag_ids = merged_tag_ids(&locked, &self.tag_ids);
+        tag_ids.sort_by_key(|id| self.tag_ids.iter().position(|t| t == id).unwrap_or(usize::MAX));
+        let (start, end) = edited_span(self.entry.start, self.start.read(cx).time(), self.end.read(cx).time());
+        let body = NewEntry {
+            project_id: self.project_id.clone(),
+            start,
+            end,
+            title: Some(title),
+            note: (!note.is_empty()).then_some(note),
+            tag_ids,
+            break_minutes: parse_break(&self.break_min.read(cx).value()),
+            ..Default::default()
+        };
+        self.busy = true;
+        self.error = None;
+        cx.emit(EditEvent::Register(id, body));
+        cx.notify();
     }
 
     pub fn title_state(&self) -> Entity<InputState> {
@@ -172,7 +243,7 @@ impl Render for EditForm {
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
                 if ev.keystroke.key == "enter" && ev.keystroke.modifiers.platform {
                     cx.stop_propagation();
-                    this.save(cx);
+                    if this.candidate.is_some() { this.register(cx) } else { this.save(cx) }
                 }
             }))
             .child(field().child(label(p, "タイトル")).child(Input::new(&self.title)))
@@ -266,7 +337,47 @@ impl Render for EditForm {
                 }))))
             })
             .child(field().child(label(p, "メモ")).child(Textarea::new(&self.note)))
-            .child(
+            .when_some(self.error.clone(), |d, e| d.child(div().debug_selector(|| "candidate-error".into()).text_sm().text_color(p.danger).child(e)))
+            .child(if let Some(id) = self.candidate.clone() {
+                let ready = !self.busy && !self.typed_title(cx).is_empty();
+                div()
+                    .mt_2()
+                    .flex()
+                    .justify_between()
+                    .child(
+                        footer_button("candidate-discard")
+                            .border_1()
+                            .border_color(p.border)
+                            .hover(|s| s.bg(p.hover))
+                            .child("捨てる")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if !this.busy {
+                                    this.busy = true;
+                                    cx.emit(EditEvent::Discard(id.clone()));
+                                }
+                            })),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(
+                                footer_button("edit-cancel")
+                                    .border_1()
+                                    .border_color(p.border)
+                                    .hover(|s| s.bg(p.hover))
+                                    .child("キャンセル")
+                                    .on_click(cx.listener(|_, _, _, cx| cx.emit(EditEvent::Cancel))),
+                            )
+                            .child(
+                                crate::ui::controls::disabled(
+                                    footer_button("candidate-register").bg(p.primary).text_color(p.on_color).hover(move |s| s.bg(p.primary_hover)).child("登録"),
+                                    !ready,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| this.register(cx))),
+                            ),
+                    )
+            } else {
                 div()
                     .mt_2()
                     .flex()
@@ -300,8 +411,8 @@ impl Render for EditForm {
                                     .child("保存")
                                     .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
                             ),
-                    ),
-            )
+                    )
+            })
     }
 }
 
