@@ -1,7 +1,8 @@
 //! Saved candidates and the folder → project memory.
 use crate::ai_registration::AiRegistrationInput;
 use crate::error::{CoreError, Result};
-use crate::model::{Candidate, NewEntry, TimeEntry};
+use crate::candidates::Name;
+use crate::model::{Candidate, CandidateName, NewEntry, TimeEntry};
 use crate::prepare::{Interval, QUARTER_MS, subtract_coverage};
 use crate::{Db, ids, time};
 use chrono::{DateTime, Utc};
@@ -68,6 +69,21 @@ pub fn merge_neighbours(candidates: Vec<Candidate>) -> Vec<Candidate> {
         }
     }
     out
+}
+
+/// The key a candidate's name is stored under: its slice ids, sorted and joined by `,`. `None`
+/// while the candidate is still open (nothing is saved to key it by).
+pub fn name_key(c: &Candidate) -> Option<String> {
+    let first = c.id.as_ref()?;
+    let mut ids: Vec<&str> = std::iter::once(first).chain(&c.more_ids).map(String::as_str).collect();
+    ids.sort_unstable();
+    Some(ids.join(","))
+}
+
+/// Ready to be registered in bulk: saved, named, not flagged, and its folder has a known project
+/// (a project only the AI guessed does not count).
+pub fn bulk_ready(c: &Candidate) -> bool {
+    c.id.is_some() && c.project_id.is_some() && c.name.as_ref().is_some_and(|n| !n.flagged)
 }
 
 fn gone() -> CoreError {
@@ -164,6 +180,44 @@ impl Db {
         Ok(rows.into_iter().filter_map(|(s, e)| both(s, e)).collect())
     }
 
+    /// Stores the name for `key`, replacing any earlier one and clearing the failure count.
+    pub fn save_candidate_name(&mut self, key: &str, name: &Name) -> Result<()> {
+        self.ensure_writable()?;
+        self.conn().execute(
+            r#"INSERT INTO "CandidateName"(key, title, memo, guessedProjectId, flagged, failures, updatedAt) VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6)
+               ON CONFLICT(key) DO UPDATE SET title = excluded.title, memo = excluded.memo, guessedProjectId = excluded.guessedProjectId,
+                 flagged = excluded.flagged, failures = 0, updatedAt = excluded.updatedAt"#,
+            params![key, name.title, name.memo, name.project_id, name.flagged, time::to_db(Utc::now())],
+        )?;
+        Ok(())
+    }
+
+    /// Counts one failed naming request for `key`.
+    pub fn note_naming_failure(&mut self, key: &str) -> Result<()> {
+        self.ensure_writable()?;
+        self.conn().execute(
+            r#"INSERT INTO "CandidateName"(key, failures, updatedAt) VALUES (?1, 1, ?2)
+               ON CONFLICT(key) DO UPDATE SET failures = failures + 1, updatedAt = excluded.updatedAt"#,
+            params![key, time::to_db(Utc::now())],
+        )?;
+        Ok(())
+    }
+
+    /// Puts the stored name and failure count on each saved candidate that has them.
+    pub fn attach_names(&self, candidates: &mut [Candidate]) -> Result<()> {
+        let mut st = self.conn().prepare(r#"SELECT title, memo, guessedProjectId, flagged, failures FROM "CandidateName" WHERE key = ?1"#)?;
+        for c in candidates {
+            let Some(key) = name_key(c) else { continue };
+            type Row = (Option<String>, Option<String>, Option<String>, bool, u32);
+            let row: Option<Row> = st.query_row([&key], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).optional()?;
+            if let Some((title, memo, guessed_project_id, flagged, failures)) = row {
+                c.name = title.map(|title| CandidateName { title, memo, guessed_project_id, flagged });
+                c.naming_failures = failures;
+            }
+        }
+        Ok(())
+    }
+
     /// Saves the windows of a closed group with their slices. A window saved before is left as it is.
     pub fn save_group(&mut self, windows: &[NewCandidateWindow]) -> Result<()> {
         self.ensure_writable()?;
@@ -246,7 +300,7 @@ impl Db {
                 Some(f) => self.folder_project(f)?,
                 None => None,
             };
-            out.push(Candidate { id: Some(id), more_ids: vec![], source, session_id, start, end, folder, provisional_title, project_id: project });
+            out.push(Candidate { id: Some(id), more_ids: vec![], source, session_id, start, end, folder, provisional_title, project_id: project, name: None, naming_failures: 0 });
         }
         out.sort_by_key(|c| c.start);
         Ok(out)

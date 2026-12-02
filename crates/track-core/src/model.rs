@@ -236,6 +236,22 @@ pub struct Candidate {
     pub provisional_title: Option<String>,
     /// The project last registered from this folder. `None` = none known yet.
     pub project_id: Option<String>,
+    /// The AI-written title and memo, once made.
+    pub name: Option<CandidateName>,
+    /// How many times naming this candidate failed (given up after two).
+    pub naming_failures: u32,
+}
+
+/// The stored name shown on a candidate.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CandidateName {
+    pub title: String,
+    pub memo: Option<String>,
+    /// The project the AI guessed from the conversation. Kept apart from the folder's project.
+    pub guessed_project_id: Option<String>,
+    /// The title or memo looks like it carries a secret value.
+    pub flagged: bool,
 }
 
 /// PATCH body. Outer Option = "send this field"; inner Option = JSON null.

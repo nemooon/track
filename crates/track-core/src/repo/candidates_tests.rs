@@ -297,3 +297,121 @@ fn folders_learn_their_project_from_earlier_registrations() {
     assert_eq!(db.learn_folder_projects(&[s("claude", "new", "/w/app")]).unwrap(), 0);
     assert_eq!(db.folder_project("/w/app").unwrap(), Some(other));
 }
+
+// --- names ---
+
+fn name(title: &str, project: Option<&str>) -> crate::candidates::Name {
+    crate::candidates::Name { title: title.into(), memo: Some("メモ".into()), project_id: project.map(String::from), flagged: false }
+}
+
+fn two_slices(db: &mut Db) -> Vec<Candidate> {
+    db.save_group(&[window("s1", (10, 0), (11, 0), &[((10, 0), (11, 0))]), window("s2", (12, 0), (13, 0), &[((12, 0), (13, 0))])]).unwrap();
+    shown(db)
+}
+
+#[test]
+fn a_saved_name_comes_back_on_the_candidate() {
+    let (_d, mut db) = db();
+    let mut c = two_slices(&mut db);
+    let key = name_key(&c[0]).unwrap();
+    db.save_candidate_name(&key, &name("設計", None)).unwrap();
+    db.save_candidate_name(&key, &name("設計し直し", None)).unwrap();
+    db.attach_names(&mut c).unwrap();
+    let got = c[0].name.as_ref().unwrap();
+    assert_eq!((got.title.as_str(), got.memo.as_deref(), got.guessed_project_id.clone(), got.flagged), ("設計し直し", Some("メモ"), None, false));
+    assert!(c[1].name.is_none());
+}
+
+#[test]
+fn the_key_is_the_set_of_slices() {
+    let (_d, mut db) = db();
+    db.save_group(&[window("s1", (10, 0), (11, 0), &[((10, 0), (10, 30))]), window("s2", (10, 0), (11, 0), &[((10, 30), (11, 0))])]).unwrap();
+    let merged = merge_neighbours(shown(&db));
+    let mut swapped = merged[0].clone();
+    swapped.more_ids.push(swapped.id.clone().unwrap());
+    swapped.id = Some(merged[0].more_ids[0].clone());
+    swapped.more_ids.retain(|i| Some(i) != swapped.id.as_ref());
+    let key = name_key(&merged[0]).unwrap();
+    assert_eq!(key, name_key(&swapped).unwrap());
+    assert!(key.contains(','));
+    let mut open = merged[0].clone();
+    open.id = None;
+    open.more_ids.clear();
+    assert_eq!(name_key(&open), None);
+}
+
+#[test]
+fn a_changed_merge_drops_the_old_name() {
+    let (_d, mut db) = db();
+    let (p, ..) = seed(&mut db);
+    db.save_group(&[window("s1", (10, 0), (11, 0), &[((10, 0), (10, 30))]), window("s2", (10, 0), (11, 0), &[((10, 30), (11, 0))])]).unwrap();
+    let mut merged = merge_neighbours(shown(&db));
+    assert_eq!(merged.len(), 1);
+    db.save_candidate_name(&name_key(&merged[0]).unwrap(), &name("設計", None)).unwrap();
+    db.register_candidate(&[merged[0].id.clone().unwrap()], entry(Some(&p), "設計", (10, 0), (10, 30))).unwrap();
+    let mut now = merge_neighbours(shown(&db));
+    assert_eq!(now.len(), 1);
+    assert!(now[0].more_ids.is_empty());
+    db.attach_names(&mut now).unwrap();
+    assert!(now[0].name.is_none());
+    db.attach_names(&mut merged).unwrap();
+    assert!(merged[0].name.is_some(), "the old set still has its row");
+}
+
+#[test]
+fn failures_are_counted_and_cleared_by_a_name() {
+    let (_d, mut db) = db();
+    let mut c = two_slices(&mut db);
+    let key = name_key(&c[0]).unwrap();
+    db.note_naming_failure(&key).unwrap();
+    db.note_naming_failure(&key).unwrap();
+    db.attach_names(&mut c).unwrap();
+    assert_eq!((c[0].naming_failures, c[0].name.is_none(), c[1].naming_failures), (2, true, 0));
+    db.save_candidate_name(&key, &name("設計", None)).unwrap();
+    db.attach_names(&mut c).unwrap();
+    assert_eq!((c[0].naming_failures, c[0].name.is_some()), (0, true));
+}
+
+#[test]
+fn the_guess_is_kept_apart_from_the_folders_project() {
+    let (_d, mut db) = db();
+    let (p, ..) = seed(&mut db);
+    let mut c = two_slices(&mut db);
+    db.save_candidate_name(&name_key(&c[0]).unwrap(), &name("設計", Some(&p))).unwrap();
+    db.attach_names(&mut c).unwrap();
+    assert_eq!(c[0].name.as_ref().unwrap().guessed_project_id.as_deref(), Some(p.as_str()));
+    assert_eq!(c[0].project_id, None);
+    assert_eq!(db.folder_project(FOLDER).unwrap(), None);
+}
+
+#[test]
+fn a_deleted_project_clears_the_guess() {
+    let (_d, mut db) = db();
+    let (p, ..) = seed(&mut db);
+    let mut c = two_slices(&mut db);
+    db.save_candidate_name(&name_key(&c[0]).unwrap(), &name("設計", Some(&p))).unwrap();
+    db.delete_project(&p).unwrap();
+    db.attach_names(&mut c).unwrap();
+    let got = c[0].name.as_ref().unwrap();
+    assert_eq!((got.title.as_str(), got.guessed_project_id.clone()), ("設計", None));
+}
+
+#[test]
+fn bulk_ready_needs_a_name_a_known_project_and_no_flag() {
+    let (_d, mut db) = db();
+    let (p, ..) = seed(&mut db);
+    let c = two_slices(&mut db).remove(0);
+    let named = |flagged: bool, guessed: Option<&str>, folder_project: Option<&str>| {
+        let mut c = c.clone();
+        c.name = Some(crate::model::CandidateName { title: "設計".into(), memo: None, guessed_project_id: guessed.map(String::from), flagged });
+        c.project_id = folder_project.map(String::from);
+        c
+    };
+    assert!(!bulk_ready(&c), "no name");
+    assert!(!bulk_ready(&named(false, Some(&p), None)), "only guessed by the AI");
+    assert!(!bulk_ready(&named(true, None, Some(&p))), "flagged");
+    assert!(bulk_ready(&named(false, None, Some(&p))));
+    let mut open = named(false, None, Some(&p));
+    open.id = None;
+    assert!(!bulk_ready(&open), "still open");
+}

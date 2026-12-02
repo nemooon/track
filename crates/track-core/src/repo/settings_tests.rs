@@ -144,7 +144,7 @@ fn an_existing_settings_row_gets_the_sample_texts_from_the_migration() {
     let d = tempfile::tempdir().unwrap();
     {
         let db = crate::Db::open(d.path()).unwrap();
-        db.conn().execute_batch(r#"DELETE FROM _local_migrations WHERE name = '0019_candidate_naming.sql'; ALTER TABLE "Settings" DROP COLUMN "candidateTitleGuide"; ALTER TABLE "Settings" DROP COLUMN "candidateMemoGuide";"#).unwrap();
+        db.conn().execute_batch(r#"DELETE FROM _local_migrations WHERE name = '0019_candidate_naming.sql'; DROP TABLE "CandidateName"; ALTER TABLE "Settings" DROP COLUMN "candidateTitleGuide"; ALTER TABLE "Settings" DROP COLUMN "candidateMemoGuide";"#).unwrap();
     }
     let db = crate::Db::open(d.path()).unwrap();
     let s = db.settings().unwrap();

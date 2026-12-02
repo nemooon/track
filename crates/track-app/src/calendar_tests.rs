@@ -1178,6 +1178,8 @@ fn candidate(id: Option<&str>, session: &str, from: (u32, u32), to: (u32, u32)) 
         provisional_title: Some("仮の題".into()),
         project_id: None,
         more_ids: vec![],
+        name: None,
+        naming_failures: 0,
     }
 }
 
