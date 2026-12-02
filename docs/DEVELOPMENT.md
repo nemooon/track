@@ -152,7 +152,7 @@ AI との会話ログから見つけた未登録の時間を、カレンダー�
 - `track-core/src/candidates/scan.rs` — `LogScanner`。ログを読む（ファイル I/O はここだけ）。大きさと更新時刻が変わっていないファイルは読み直さない。アプリは裏のスレッドで呼ぶ
 - `track-core/src/candidates/allocate.rs` — 重なった時間の配分。DB も時計も使わない
 - `track-core/src/candidates/sync.rs` — `sync_day`。閉じた集まり（重なりでつながった区間がすべて30分あいたもの）の配分を保存し、その日の候補を返す。保存した配分は計算し直さない
-- `track-core/src/repo/candidates.rs` — 表 `CandidateWindow`・`CandidateSlice`・`FolderProject`（マイグレーション `0018`）と、登録・捨てる
+- `track-core/src/repo/candidates.rs` — 表 `CandidateWindow`・`CandidateSlice`・`FolderProject`（マイグレーション `0018`）と、登録・捨てる。同じ作業フォルダの隣り合う枠を1つの候補にまとめる（`merge_neighbours`。保存は会話ごとのまま）。フォルダのプロジェクトは、選んで登録したときと、起動のたびに一度の過去の登録からの学習（`learn_folder_projects`）で覚える
 - `track-app/src/candidates.rs` — 5分ごと、ウインドウが前に出たとき、出ている期間が変わったときに読み直し、`AppState::candidates` を入れ替える
 - 自動実行の会話（Codex の `thread_source: automation`・`source: exec`、Claude Code の `entrypoint: sdk-cli`）は候補にしない。`track-cli prepare` にも同じ決まりが効く
 - テストは実際の `~/.claude`・`~/.codex` を読まない（`AppState::scan_env` が `None` のあいだは何も読まない）
