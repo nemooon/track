@@ -52,6 +52,17 @@ fn settle(cx: &mut gpui::VisualTestContext) {
     crate::testing::wait_io(cx);
 }
 
+/// `settle`, again and again until `done` (at most ~6 s): the DB thread answers outside the test's
+/// scheduler, and on a busy CI runner one fixed wait is sometimes too short.
+fn settle_until(cx: &mut gpui::VisualTestContext, mut done: impl FnMut(&mut gpui::VisualTestContext) -> bool) {
+    for _ in 0..10 {
+        settle(cx);
+        if done(cx) {
+            return;
+        }
+    }
+}
+
 #[gpui::test]
 fn refuses_to_run_outside_the_copy_db(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
@@ -83,7 +94,7 @@ fn calendar_shows_error_when_entries_fail(cx: &mut TestAppContext) {
     let (app, cx, f) = crate::testing::open_app_db(cx, |_| {});
     f.data.fail_ops(&["entries"]);
     cx.simulate_keystrokes("secondary-]");
-    settle(cx);
+    settle_until(cx, |cx| app.read_with(cx, |a, cx| a.calendar.read(cx).load_error.is_some()));
     assert!(app.read_with(cx, |a, cx| a.calendar.read(cx).load_error.is_some()));
     assert!(cx.debug_bounds("calendar-retry").is_some(), "retry button shown");
 }
