@@ -88,6 +88,21 @@ fn codex_args_match_sdk() {
 }
 
 #[test]
+fn codex_is_given_the_candidate_name_shape() {
+    let args = codex::exec_args(None, AiMode::CandidateName, std::path::Path::new("/w"), Some(std::path::Path::new("/w/schema.json")));
+    assert!(args.windows(2).any(|w| w[0] == "--output-schema" && w[1] == "/w/schema.json"));
+    assert!(args.windows(2).any(|w| w[0] == "--config" && w[1] == "model_reasoning_effort=\"low\""));
+    let schema: serde_json::Value = serde_json::from_str(codex::output_schema(AiMode::CandidateName).unwrap()).unwrap();
+    assert_eq!(schema["required"], serde_json::json!(["title", "memo", "projectId"]));
+    assert_eq!(schema["additionalProperties"], false);
+    assert!(codex::output_schema(AiMode::ReportAggregation).is_some());
+    for mode in [AiMode::WeeklyReport, AiMode::NoteTitle, AiMode::CandidateTitle, AiMode::CandidateMemo] {
+        assert_eq!(codex::output_schema(mode), None);
+        assert!(!codex::exec_args(None, mode, std::path::Path::new("/w"), None).iter().any(|a| a.starts_with("model_reasoning_effort")));
+    }
+}
+
+#[test]
 fn codex_error_messages() {
     assert_eq!(codex::friendly_error("401 Unauthorized"), "Codexへログインしていません。ターミナルで「codex login」を実行してください。");
     assert_eq!(codex::friendly_error("boom"), "Codexで生成できませんでした: boom");
