@@ -570,10 +570,12 @@ impl CalendarView {
                 let look = BlockLook { style, title_top: sticky_title_offset(block_top, block_h, visible_top), beside: duration_beside_title(width) };
                 lane_slot(&g, hour_px).child(
                     candidate_block::render_candidate(p, c, look)
-                        // A press here is not the start of a new entry.
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        // A saved candidate opens to be read, put right and registered (or discarded).
-                        .when_some(c.id.clone(), |d, id| d.on_click(cx.listener(move |this, _, w, cx| this.open_candidate(&id, w, cx)))),
+                        // A saved candidate opens to be read, put right and registered (or discarded):
+                        // a press on it is not the start of a new entry. One still running cannot be
+                        // opened, so a press there draws a new entry as on empty space.
+                        .when_some(c.id.clone(), |d, id| {
+                            d.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).on_click(cx.listener(move |this, _, w, cx| this.open_candidate(&id, w, cx)))
+                        }),
                 )
             }))
             .children(laid.iter().map(|l| {

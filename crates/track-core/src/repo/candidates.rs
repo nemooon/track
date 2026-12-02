@@ -2,7 +2,7 @@
 use crate::ai_registration::AiRegistrationInput;
 use crate::error::{CoreError, Result};
 use crate::model::{Candidate, FolderProject, NewEntry, TimeEntry};
-use crate::prepare::{Interval, subtract_coverage};
+use crate::prepare::{Interval, QUARTER_MS, subtract_coverage};
 use crate::{Db, ids, time};
 use chrono::{DateTime, Utc};
 use rusqlite::{OptionalExtension, params};
@@ -96,6 +96,43 @@ impl Db {
             }
         }
         tx.commit()?;
+        Ok(())
+    }
+
+    /// Cuts the waiting slices in [from, to) where an entry now begins or ends inside them, so the
+    /// part before an entry and the part after it are candidates of their own (registering one
+    /// leaves the other). No time is dropped: the part under the entry stays a slice too, hidden
+    /// while the entry is there.
+    pub fn split_candidates_at_entries(&mut self, from: DateTime<Utc>, to: DateTime<Utc>) -> Result<()> {
+        self.ensure_writable()?;
+        let rows: Vec<(String, String, String, String)> = {
+            let mut st = self.conn().prepare(r#"SELECT id, windowId, start, "end" FROM "CandidateSlice" WHERE state = 'candidate' AND start < ?1 AND "end" > ?2"#)?;
+            st.query_map([time::to_db(to), time::to_db(from)], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<std::result::Result<_, _>>()?
+        };
+        for (id, window_id, start, end) in rows {
+            let Some((start, end)) = both(start, end) else { continue };
+            let (s, e) = (start.timestamp_millis(), end.timestamp_millis());
+            // Entry edges, widened to the quarter hour as the candidates' own edges are.
+            let mut cuts: Vec<i64> = self
+                .entries(start, end)?
+                .iter()
+                .flat_map(|x| [x.start.timestamp_millis().div_euclid(QUARTER_MS) * QUARTER_MS, -((-x.end.timestamp_millis()).div_euclid(QUARTER_MS)) * QUARTER_MS])
+                .filter(|t| s < *t && *t < e)
+                .collect();
+            if cuts.is_empty() {
+                continue;
+            }
+            cuts.sort();
+            cuts.dedup();
+            cuts.push(e);
+            let tx = self.conn_mut().transaction()?;
+            tx.execute(r#"UPDATE "CandidateSlice" SET "end" = ?1 WHERE id = ?2"#, params![time::to_db(DateTime::from_timestamp_millis(cuts[0]).unwrap_or(end)), id])?;
+            for pair in cuts.windows(2) {
+                let (Some(a), Some(b)) = (DateTime::from_timestamp_millis(pair[0]), DateTime::from_timestamp_millis(pair[1])) else { continue };
+                tx.execute(r#"INSERT INTO "CandidateSlice"(id, windowId, start, "end") VALUES (?1, ?2, ?3, ?4)"#, params![ids::cuid(), window_id, time::to_db(a), time::to_db(b)])?;
+            }
+            tx.commit()?;
+        }
         Ok(())
     }
 

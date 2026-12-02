@@ -56,11 +56,31 @@ pub fn sync_day(db: &mut Db, sessions: &[DailySession], day: &str, now: i64, idl
 
     let idle = idle_minutes * 60_000;
     let closed = |s: &DailySession, w: Interval| s.times.iter().rev().find(|t| **t >= w.start && **t <= w.end).is_none_or(|last| now - last >= idle);
+    // An entry in the middle of a window cuts it in two, and the two sides can land in different
+    // groups. They are saved together or not at all (a window is saved once, with all its
+    // slices), so groups sharing a window are settled as one.
+    let groups = allocate(&inputs);
+    let mut settled_with: Vec<usize> = (0..groups.len()).collect();
+    let mut first_group: std::collections::HashMap<(usize, i64), usize> = std::collections::HashMap::new();
+    for (g, group) in groups.iter().enumerate() {
+        for &(si, wi) in &group.members {
+            let earlier = *first_group.entry((si, raw[si][wi].start)).or_insert(g);
+            let (from_root, to_root) = (settled_with[g], settled_with[earlier]);
+            if from_root != to_root {
+                settled_with.iter_mut().filter(|r| **r == from_root).for_each(|r| *r = to_root);
+            }
+        }
+    }
     let mut open: Vec<Candidate> = Vec::new();
-    for group in allocate(&inputs) {
-        if group.members.iter().all(|&(si, wi)| closed(&sessions[si], raw[si][wi])) {
-            let mut windows: Vec<(usize, Interval)> = group.members.iter().map(|&(si, wi)| (si, raw[si][wi])).collect();
-            windows.dedup();
+    let mut roots: Vec<usize> = settled_with.clone();
+    roots.sort();
+    roots.dedup();
+    for root in roots {
+        let together: Vec<&super::allocate::Group> = groups.iter().enumerate().filter(|(g, _)| settled_with[*g] == root).map(|(_, group)| group).collect();
+        let mut windows: Vec<(usize, Interval)> = together.iter().flat_map(|group| group.members.iter().map(|&(si, wi)| (si, raw[si][wi]))).collect();
+        windows.sort_by_key(|&(si, w)| (si, w.start));
+        windows.dedup();
+        if windows.iter().all(|&(si, w)| closed(&sessions[si], w)) {
             let new: Vec<NewCandidateWindow> = windows
                 .into_iter()
                 .map(|(si, w)| NewCandidateWindow {
@@ -70,12 +90,12 @@ pub fn sync_day(db: &mut Db, sessions: &[DailySession], day: &str, now: i64, idl
                     window_end: utc(w.end),
                     folder: sessions[si].cwd.as_deref().map(normalize_folder),
                     provisional_title: sessions[si].title.clone(),
-                    slices: group.slices.iter().filter(|x| x.session == si && raw[si][x.window] == w).map(|x| (utc(x.start), utc(x.end))).collect(),
+                    slices: together.iter().flat_map(|group| group.slices.iter()).filter(|x| x.session == si && raw[si][x.window] == w).map(|x| (utc(x.start), utc(x.end))).collect(),
                 })
                 .collect();
             db.save_group(&new)?;
         } else {
-            for x in &group.slices {
+            for x in together.iter().flat_map(|group| group.slices.iter()) {
                 let s = &sessions[x.session];
                 let folder = s.cwd.as_deref().map(normalize_folder);
                 let project = match &folder {
@@ -86,6 +106,8 @@ pub fn sync_day(db: &mut Db, sessions: &[DailySession], day: &str, now: i64, idl
             }
         }
     }
+    // An entry put on a saved candidate since: its two sides become candidates of their own.
+    db.split_candidates_at_entries(from, to)?;
     let mut out = db.saved_candidates(from, to)?;
     out.extend(open);
     out.sort_by_key(|c| c.start);

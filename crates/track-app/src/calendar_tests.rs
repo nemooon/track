@@ -1403,3 +1403,19 @@ fn the_edited_time_is_what_gets_registered(cx: &mut TestAppContext) {
     wait_io(cx);
     assert!(app.read_with(cx, |a, cx| a.state.read(cx).candidates.is_empty()));
 }
+
+#[gpui::test]
+fn a_new_entry_can_be_drawn_over_a_running_conversation(cx: &mut TestAppContext) {
+    let (app, cx, _f) = setup(cx);
+    show_candidates(&app, cx, vec![candidate(None, "s2", (13, 0), (14, 0))]);
+    // 作業中 cannot be opened, so a press on it draws a new entry as on empty space
+    // (a meeting held while the conversation ran).
+    let c = cx.debug_bounds("candidate-open-s2-1300").unwrap();
+    let (from, to) = (c.center() - point(px(0.), px(HOUR / 4.)), c.center() + point(px(0.), px(HOUR / 4.)));
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::none());
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    let drag = app.read_with(cx, |a, cx| a.calendar.read(cx).drag.clone());
+    let DragState::Picking { start_min, end_min, .. } = drag else { panic!("expected Picking, got {drag:?}") };
+    assert_eq!((start_min, end_min), (13 * 60 + 15, 13 * 60 + 45));
+}

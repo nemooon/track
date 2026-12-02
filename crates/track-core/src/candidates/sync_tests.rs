@@ -254,3 +254,57 @@ fn window_crossing_midnight_is_cut_per_day() {
     // Each day is read on its own (as `prepare` does), so the second day starts at its first timestamp.
     assert_eq!(spans(&second), vec![("s1".into(), t("2026-11-11T00:15:00+09:00"), t("2026-11-11T00:30:00+09:00"), true)]);
 }
+
+// --- an entry in the middle of a conversation ---
+
+const LONG: [&str; 5] = ["10:00", "10:25", "10:50", "11:15", "11:40"];
+
+#[test]
+fn an_entry_in_the_middle_keeps_both_sides() {
+    let (_d, mut db) = db();
+    db.create_entry(entry("会議", "10:30", "11:00")).unwrap();
+    let s = [claude("a", &LONG, &["10:00"], "13:00")];
+    let want = vec![("a".to_string(), at("10:00"), at("10:30"), true), ("a".to_string(), at("11:00"), at("11:45"), true)];
+    assert_eq!(spans(&sync_day(&mut db, &s, DAY, ms("13:00"), 30).unwrap()), want);
+    assert_eq!(spans(&sync_day(&mut db, &s, DAY, ms("13:05"), 30).unwrap()), want, "and it stays so");
+}
+
+#[test]
+fn a_window_cut_by_an_entry_is_saved_only_when_both_sides_have_closed() {
+    let (_d, mut db) = db();
+    db.create_entry(entry("会議", "10:30", "11:00")).unwrap();
+    // b runs beside a's second half and is still going at 12:00.
+    let a = claude("a", &LONG, &["10:00", "11:15"], "12:00");
+    let b = claude("b", &["11:20", "11:45"], &["11:20"], "12:00");
+    let early = sync_day(&mut db, &[a, b], DAY, ms("12:00"), 30).unwrap();
+    assert!(early.iter().all(|c| c.id.is_none()), "{:?}", spans(&early));
+    assert_eq!(early.iter().map(|c| (c.end - c.start).num_minutes()).sum::<i64>(), 30 + 60);
+    // An hour later both have ended: everything is saved, a's two sides included.
+    let b = claude("b", &["11:20", "11:45"], &["11:20"], "13:00");
+    let a = claude("a", &LONG, &["10:00", "11:15"], "13:00");
+    let late = sync_day(&mut db, &[a, b], DAY, ms("13:00"), 30).unwrap();
+    assert!(late.iter().all(|c| c.id.is_some()), "{:?}", spans(&late));
+    assert_eq!(late.iter().filter(|c| c.session_id == "a").map(|c| (c.end - c.start).num_minutes()).sum::<i64>(), 30 + 30);
+    // b ended at 11:45 (while it ran, its window reached to "now"): 10:00–10:30 and 11:00–11:45.
+    assert_eq!(late.iter().map(|c| (c.end - c.start).num_minutes()).sum::<i64>(), 30 + 45);
+}
+
+#[test]
+fn an_entry_put_on_a_saved_candidate_leaves_both_parts_to_register() {
+    let (_d, mut db) = db();
+    let s = [claude("a", &LONG, &["10:00"], "13:00")];
+    let whole = sync_day(&mut db, &s, DAY, ms("13:00"), 30).unwrap();
+    assert_eq!(spans(&whole), vec![("a".into(), at("10:00"), at("11:45"), true)]);
+    let meeting = db.create_entry(entry("会議", "10:30", "11:00")).unwrap();
+    let parts = sync_day(&mut db, &s, DAY, ms("13:05"), 30).unwrap();
+    assert_eq!(spans(&parts), vec![("a".into(), at("10:00"), at("10:30"), true), ("a".into(), at("11:00"), at("11:45"), true)]);
+    assert_ne!(parts[0].id, parts[1].id);
+    // Registering the first part leaves the second.
+    db.register_candidate(parts[0].id.as_ref().unwrap(), entry("設計", "10:00", "10:30")).unwrap();
+    let left = sync_day(&mut db, &s, DAY, ms("13:10"), 30).unwrap();
+    assert_eq!(spans(&left), vec![("a".into(), at("11:00"), at("11:45"), true)]);
+    // And nothing was lost: with the meeting gone, its half hour is a candidate again.
+    db.delete_entry(&meeting.id).unwrap();
+    let back = sync_day(&mut db, &s, DAY, ms("13:15"), 30).unwrap();
+    assert_eq!(spans(&back), vec![("a".into(), at("10:30"), at("11:00"), true), ("a".into(), at("11:00"), at("11:45"), true)]);
+}
