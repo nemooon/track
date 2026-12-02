@@ -353,6 +353,9 @@ pub struct AppConfig {
     pub ai_command_executable: String,
     #[serde(default)]
     pub ai_command_args: Vec<String>,
+    /// Show unregistered time found in AI conversation logs in the calendar.
+    #[serde(default)]
+    pub candidates_enabled: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

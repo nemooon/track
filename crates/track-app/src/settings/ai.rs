@@ -54,6 +54,8 @@ pub struct AiSettings {
     pub codex_executable: Entity<InputState>,
     pub command_executable: Entity<InputState>,
     pub command_args: Entity<TextareaState>,
+    /// 「AI との会話から候補を出す」
+    pub candidates_enabled: bool,
     saved: Config,
     pub status: Option<AiStatus>,
     pub models: Option<CodexModelCatalog>,
@@ -89,6 +91,7 @@ impl AiSettings {
             codex_executable,
             command_executable,
             command_args,
+            candidates_enabled: saved.candidates_enabled,
             saved,
             status: None,
             models: None,
@@ -111,6 +114,7 @@ impl AiSettings {
             ai_codex_executable: Some(self.codex_executable.read(cx).value().trim().to_string()),
             ai_command_executable: Some(self.command_executable.read(cx).value().trim().to_string()),
             ai_command_args: Some(args_from_text(&self.command_args.read(cx).value())),
+            candidates_enabled: Some(self.candidates_enabled),
             ..Default::default()
         }
     }
@@ -123,6 +127,7 @@ impl AiSettings {
             || d.ai_codex_executable.as_deref() != Some(s.ai_codex_executable.as_str())
             || d.ai_command_executable.as_deref() != Some(s.ai_command_executable.as_str())
             || d.ai_command_args.as_ref() != Some(&s.ai_command_args)
+            || d.candidates_enabled != Some(s.candidates_enabled)
     }
 
     /// Checks before saving.
@@ -190,6 +195,7 @@ impl AiSettings {
         self.codex_executable.update(cx, |i, cx| i.set_value(s.ai_codex_executable.clone(), window, cx));
         self.command_executable.update(cx, |i, cx| i.set_value(s.ai_command_executable.clone(), window, cx));
         self.command_args.update(cx, |i, cx| i.set_value(s.ai_command_args.join("\n"), window, cx));
+        self.candidates_enabled = s.candidates_enabled;
         self.save_error = None;
         cx.notify();
     }
@@ -351,6 +357,22 @@ impl Render for AiSettings {
             // Nothing chosen yet (Windows starts this way).
             _ => root.child(div().debug_selector(|| "ai-unset".into()).mt_2().text_sm().text_color(p.text_muted).child("生成に使う方法をまだ選んでいません。上のプロバイダーから選んでください。")),
         };
+        // 会話からの候補: on or off, the same segmented control as the provider.
+        let candidates = div().flex().child(crate::ui::controls::group(&p).children([(true, "candidates-enabled-on", "出す"), (false, "candidates-enabled-off", "出さない")].map(|(on, id, label)| {
+            crate::ui::controls::button(&p, id, self.candidates_enabled == on, false).debug_selector(move || id.into()).child(label).on_click(cx.listener(move |this, _, _, cx| {
+                this.candidates_enabled = on;
+                cx.notify();
+            }))
+        })));
+        root = root.child(
+            form::section(p, "ai-section-candidates", "会話からの候補", "Claude Code と Codex の会話ログを読み、まだ登録していない稼働をカレンダーに候補として出します。", false).child(form::field(
+                p,
+                "ai-field-candidates",
+                "AI との会話から候補を出す",
+                "読むのはこの端末の中の会話ログだけです。外には何も送りません。",
+                candidates,
+            )),
+        );
         let status = (!dirty).then(|| self.status.clone()).flatten();
         root.when(validation.is_some() || status.is_some(), |d| {
             d.child(form::section(p, "ai-section-status", "状態", "現在の設定でAI機能を利用できるか確認します。", false).when_some(status, |d, s| {

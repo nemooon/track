@@ -62,6 +62,8 @@ pub struct Config {
     pub ai_command_executable: String,
     pub ai_command_args: Vec<String>,
     pub appearance: Appearance,
+    /// Show unregistered time found in AI conversation logs in the calendar.
+    pub candidates_enabled: bool,
 }
 
 impl Config {
@@ -76,6 +78,7 @@ impl Config {
             ai_command_executable: String::new(),
             ai_command_args: vec![],
             appearance: Appearance::System,
+            candidates_enabled: true,
         }
     }
 
@@ -86,6 +89,7 @@ impl Config {
             ai_codex_model: self.ai_codex_model.clone(),
             ai_command_executable: self.ai_command_executable.clone(),
             ai_command_args: self.ai_command_args.clone(),
+            candidates_enabled: self.candidates_enabled,
         }
     }
 
@@ -102,6 +106,7 @@ impl Config {
         set("aiCommandExecutable", Value::String(self.ai_command_executable.clone()));
         set("aiCommandArgs", self.ai_command_args.clone().into());
         set("appearance", Value::String(self.appearance.key().into()));
+        set("candidatesEnabled", self.candidates_enabled.into());
     }
 }
 
@@ -170,6 +175,7 @@ fn normalize(data_dir: &Path, v: Map<String, Value>) -> Config {
             .map(|a| a.iter().filter_map(Value::as_str).map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect())
             .unwrap_or_default(),
         appearance: v.get("appearance").and_then(Value::as_str).and_then(Appearance::from_key).unwrap_or_default(),
+        candidates_enabled: v.get("candidatesEnabled").and_then(Value::as_bool).unwrap_or(base.candidates_enabled),
     }
 }
 
@@ -185,6 +191,7 @@ pub struct ConfigPatch {
     pub ai_command_executable: Option<String>,
     pub ai_command_args: Option<Vec<String>>,
     pub appearance: Option<Appearance>,
+    pub candidates_enabled: Option<bool>,
 }
 
 fn invalid(message: &str) -> CoreError {
@@ -235,6 +242,9 @@ pub fn save_config_in(data_dir: &Path, patch: ConfigPatch, dev_root: &Path) -> R
     let mut next = normalize(data_dir, read_object(data_dir));
     if let Some(a) = patch.appearance {
         next.appearance = a;
+    }
+    if let Some(on) = patch.candidates_enabled {
+        next.candidates_enabled = on;
     }
     if let Some(h) = patch.backup_interval_hours {
         if !(0..=24 * 30).contains(&h) {

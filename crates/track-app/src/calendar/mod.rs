@@ -251,6 +251,9 @@ impl CalendarView {
         if self.requested != Some(key) {
             self.requested = Some(key);
             self.reload(cx);
+            // The candidates follow the shown days (deferred: this runs while drawing).
+            let state = self.state.clone();
+            cx.defer(move |cx| state.update(cx, |s, cx| s.set_candidate_range(Some(key), cx)));
         }
     }
 

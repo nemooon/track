@@ -33,6 +33,7 @@ pub struct Interval {
 }
 
 /// Where logs live and what "now" is (environment-driven in production, fixed in tests).
+#[derive(Debug, Clone)]
 pub struct PrepareEnv {
     pub now: i64,
     pub codex_root: PathBuf,

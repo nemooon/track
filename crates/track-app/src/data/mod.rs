@@ -199,6 +199,27 @@ impl DataClient {
         self.call("delete_entry", move |db| db.delete_entry(&id))
     }
 
+    /// Saves the groups that have closed and returns the candidates of `days`, earliest first.
+    /// The logs were read elsewhere (`LogScanner`): nothing here touches a file.
+    pub fn sync_candidates(&self, days: Vec<(String, Vec<track_core::prepare::DailySession>)>, now: i64) -> impl Future<Output = DataResult<Vec<track_core::model::Candidate>>> + Send + 'static {
+        self.call("sync_candidates", move |db| {
+            let mut out = Vec::new();
+            for (day, sessions) in &days {
+                out.extend(track_core::candidates::sync_day(db, sessions, day, now, crate::candidates::IDLE_MINUTES)?);
+            }
+            out.sort_by_key(|c| c.start);
+            Ok(out)
+        })
+    }
+
+    pub fn register_candidate(&self, id: String, body: NewEntry) -> impl Future<Output = DataResult<TimeEntry>> + Send + 'static {
+        self.call("register_candidate", move |db| db.register_candidate(&id, body))
+    }
+
+    pub fn discard_candidate(&self, id: String) -> impl Future<Output = DataResult<()>> + Send + 'static {
+        self.call("discard_candidate", move |db| db.discard_candidate(&id))
+    }
+
     pub fn projects(&self) -> impl Future<Output = DataResult<Vec<Project>>> + Send + 'static {
         self.call("projects", |db| db.projects(false))
     }

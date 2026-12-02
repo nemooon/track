@@ -1182,3 +1182,17 @@ fn a_save_reads_once(cx: &mut TestAppContext) {
     wait_io(&mut scx);
     assert_eq!(p.read_with(&scx, |p, _| p.reloads) - before, 1);
 }
+
+#[gpui::test]
+fn candidates_can_be_switched_off_in_ai_settings(cx: &mut TestAppContext) {
+    let (app, cx, f) = open_app_db(cx, |_| {});
+    let (mut scx, a) = ai_section(cx);
+    assert!(scx.debug_bounds("ai-section-candidates").is_some());
+    assert!(a.read_with(&scx, |a, _| a.candidates_enabled), "on until switched off");
+    click(&mut scx, "candidates-enabled-off");
+    click(&mut scx, "ai-save");
+    wait_io(&mut scx);
+    wait_io(cx);
+    assert_eq!(config_json(&f)["candidatesEnabled"], false);
+    assert_eq!(app.read_with(cx, |a, cx| a.state.read(cx).data.as_ref().map(|d| d.config.candidates_enabled)), Some(false));
+}
