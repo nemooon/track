@@ -116,6 +116,9 @@ pub struct CalendarView {
     pub leaves: HashMap<NaiveDate, track_core::model::LeaveKind>,
     /// The day whose 休暇・予定 menu is open.
     day_menu: Option<NaiveDate>,
+    /// Naming is on and its AI can run, as last checked when a day menu opened: the menu then
+    /// offers 「候補に名前を付ける」.
+    naming_ready: bool,
     /// The open picker makes the framed day's 終日 (from the day menu), not a plain entry.
     all_day: bool,
     pub load_error: Option<String>,
@@ -165,6 +168,7 @@ impl CalendarView {
             cache: EntryCache::default(),
             leaves: HashMap::new(),
             day_menu: None,
+            naming_ready: false,
             all_day: false,
             load_error: None,
             drag: DragState::Idle,
@@ -568,9 +572,12 @@ impl CalendarView {
                 let block_h = (minutes_to_y(g.end_min - g.start_min, hour_px) - 5.).max(14.);
                 let width = col_width * g.span.max(1) as f32 / g.lane_count.max(1) as f32 - 6.;
                 let look = BlockLook { style, title_top: sticky_title_offset(block_top, block_h, visible_top), beside: duration_beside_title(width) };
-                let project = c.project_id.as_ref().and_then(|id| state.data.as_ref()?.projects.iter().find(|p| &p.id == id));
+                let find = |id: &String| state.data.as_ref()?.projects.iter().find(|p| &p.id == id);
+                // The folder's project; failing that, the one the AI guessed (marked as a guess).
+                let known = c.project_id.as_ref().and_then(find);
+                let guess = known.is_none().then(|| c.name.as_ref()?.guessed_project_id.as_ref().and_then(find)).flatten();
                 lane_slot(&g, hour_px).child(
-                    candidate_block::render_candidate(p, c, project, look)
+                    candidate_block::render_candidate(p, c, known.or(guess), guess.is_some(), look)
                         // A candidate opens to be read, put right and registered: a press on it is not
                         // the start of a new entry. One still running opens too, as it stands now.
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -1335,7 +1342,8 @@ impl CalendarView {
         let Some(candidate) = state.candidates.iter().find(|c| candidate_block::candidate_key(c) == key).cloned() else { return };
         let Some(data) = state.data.clone() else { return };
         self.window = Some(window.window_handle());
-        let form = cx.new(|cx| EditForm::for_candidate(&candidate, data.projects.clone(), data.tags.clone(), window, cx));
+        let app_state = self.state.clone();
+        let form = cx.new(|cx| EditForm::for_candidate(&candidate, data.projects.clone(), data.tags.clone(), app_state, window, cx));
         self.candidate_form = Some(form.clone());
         let label = candidate_block::candidate_label(&candidate);
         // The slice the form knows, and the neighbours shown as part of it.

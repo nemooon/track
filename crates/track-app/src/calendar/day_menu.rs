@@ -1,7 +1,8 @@
 //! The day header's 休暇・予定 menu and mark. The menu is a popover from a small button: leave
 //! (全日・前半・後半・なし, 「休暇にしない」 on a holiday, saved at once) and 予定: 「終日」 frames the
 //! day's work hours and opens the picker new entries use (or the day's 終日 with 「外す」). Leave
-//! and a 終日 never share a day (core keeps that).
+//! and a 終日 never share a day (core keeps that). Below, 「候補に名前を付ける」 while the day has
+//! candidates without a name and the AI can name them.
 use super::CalendarView;
 use crate::core::holidays::holiday_name;
 use crate::settings::popover::Trigger;
@@ -68,6 +69,26 @@ impl CalendarView {
         cx.notify();
     }
 
+    /// Looks again whether the AI can name candidates (the menu offers it only then).
+    fn check_naming_ready(&mut self, cx: &mut Context<Self>) {
+        let ready = self.state.read(cx).naming_ai_ready(cx);
+        cx.spawn(async move |this, cx| {
+            let ready = ready.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.naming_ready != ready {
+                    this.naming_ready = ready;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The day has saved candidates without a name, and the AI can name them.
+    fn has_candidates_to_name(&self, d: NaiveDate, cx: &gpui::App) -> bool {
+        self.naming_ready && self.state.read(cx).candidates.iter().any(|c| c.id.is_some() && c.name.is_none() && c.start.with_timezone(&chrono::Local).date_naive() == d)
+    }
+
     pub(super) fn render_day_menu(&self, d: NaiveDate, cx: &mut Context<Self>) -> AnyElement {
         let p = palette(cx);
         let open = self.day_menu == Some(d);
@@ -80,6 +101,9 @@ impl CalendarView {
                 let open = *open;
                 let _ = this.update(cx, |this, cx| {
                     this.day_menu = open.then_some(d);
+                    if open {
+                        this.check_naming_ready(cx);
+                    }
                     cx.notify();
                 });
             })
@@ -128,6 +152,7 @@ impl CalendarView {
                 _ => false,
             };
         let full_on = direct.is_none() && (current == Some(LeaveKind::Full) || (current.is_none() && holiday));
+        let to_name = self.has_candidates_to_name(d, cx);
         div()
             .debug_selector(|| "day-menu-list".into())
             .w(px(MENU_WIDTH))
@@ -177,6 +202,19 @@ impl CalendarView {
                             ),
                     )
                 }
+            })
+            // The day's candidates named now (outside the last few days nothing names them by itself).
+            .when(to_name, |c| {
+                c.child(div().my_1().h(px(1.)).bg(p.border_subtle)).child(
+                    row("day-menu-name-candidates")
+                        .child(div().w(px(14.)).flex_none().text_color(p.text_muted).child(gpui_component::Icon::new(gpui_component::IconName::Bot).size(px(13.))))
+                        .child("候補に名前を付ける")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.day_menu = None;
+                            this.state.update(cx, |s, cx| s.name_day(d, cx));
+                            cx.notify();
+                        })),
+                )
             })
     }
 }

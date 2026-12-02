@@ -57,7 +57,7 @@ enum Outcome {
 
 impl AppState {
     /// Naming is on (and so are the candidates).
-    fn naming_on(&self) -> bool {
+    pub(crate) fn naming_on(&self) -> bool {
         self.data.as_ref().is_some_and(|d| d.config.candidates_enabled && d.config.candidate_naming)
     }
 
@@ -69,6 +69,7 @@ impl AppState {
         }
         let Some(next) = next_to_name(&self.candidates, Local::now().date_naive()).cloned() else { return };
         self.naming = true;
+        cx.notify();
         let (api, scanner) = (self.api.clone(), self.scanner.clone());
         cx.spawn(async move |this, cx| {
             let outcome = name_one(&api, &scanner, next, cx).await;
@@ -92,6 +93,7 @@ impl AppState {
             return;
         }
         self.naming = true;
+        cx.notify();
         let (api, scanner) = (self.api.clone(), self.scanner.clone());
         cx.spawn(async move |this, cx| {
             let mut outcome = Outcome::Stop;
@@ -110,8 +112,57 @@ impl AppState {
         .detach();
     }
 
+    /// Whether a name can be asked for by hand now: naming is on and its AI can run (checked
+    /// off the UI thread: finding the AI's program reads the disk).
+    pub fn naming_ai_ready(&self, cx: &gpui::App) -> gpui::Task<bool> {
+        if !self.naming_on() {
+            return gpui::Task::ready(false);
+        }
+        let api = self.api.clone();
+        cx.background_spawn(async move { track_core::ai::provider_from_config(&track_core::config::naming_config(&api.config())).status().available })
+    }
+
+    /// Names `c` now, for its dialog: a saved candidate's name is stored (and shown, once the
+    /// logs are read again); one still running is named from its own time and nothing is kept.
+    /// Counts as the one running request, so none other starts meanwhile. `None` while one runs.
+    pub fn name_by_hand(&mut self, c: Candidate, cx: &mut Context<Self>) -> Option<gpui::Task<crate::data::DataResult<track_core::candidates::Name>>> {
+        if self.naming {
+            return None;
+        }
+        self.naming = true;
+        cx.notify();
+        let (api, scanner) = (self.api.clone(), self.scanner.clone());
+        Some(cx.spawn(async move |this, cx| {
+            let saved = c.id.is_some();
+            let windows = if saved {
+                let ids: Vec<String> = c.id.iter().chain(&c.more_ids).cloned().collect();
+                api.naming_inputs(ids).await
+            } else {
+                // Still running: no windows are saved yet; its time as it stands now is the window.
+                Ok(vec![NamingWindow { source: c.source.clone(), session_id: c.session_id.clone(), start: c.start, end: c.end }])
+            };
+            let result = match windows {
+                Ok(windows) => {
+                    let scanner = scanner.clone();
+                    let files = cx.background_spawn(async move { files_of(&scanner, windows) }).await;
+                    api.name_candidate(c, files, saved).await
+                }
+                Err(e) => Err(e),
+            };
+            // A saved candidate's name (or counted failure) is read back with the candidates.
+            let outcome = match &result {
+                Err(e) if e.code == AI_UNAVAILABLE || e.code == NOT_SAVED => Outcome::Stop,
+                _ if saved => Outcome::Saved,
+                _ => Outcome::Stop,
+            };
+            let _ = this.update(cx, |this, cx| this.naming_done(outcome, cx));
+            result
+        }))
+    }
+
     fn naming_done(&mut self, outcome: Outcome, cx: &mut Context<Self>) {
         self.naming = false;
+        cx.notify();
         if let Some(day) = self.naming_day_queued.take() {
             self.name_day(day, cx);
             if self.naming {
