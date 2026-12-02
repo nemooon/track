@@ -6,7 +6,10 @@ use chrono::{DateTime, Utc};
 
 const FOLDER: &str = "/Users/a/Workspace/app";
 
-fn window(session: &str, from: (u32, u32), to: (u32, u32), slices: &[((u32, u32), (u32, u32))]) -> NewCandidateWindow {
+/// (hour, minute) on the 10th.
+type Clock = (u32, u32);
+
+fn window(session: &str, from: Clock, to: Clock, slices: &[(Clock, Clock)]) -> NewCandidateWindow {
     NewCandidateWindow {
         source: "claude".into(),
         session_id: session.into(),

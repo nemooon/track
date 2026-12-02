@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 pub const QUARTER_MS: i64 = 15 * 60_000;
 const DAY_MS: i64 = 24 * 60 * 60_000;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Source {
     Codex,
     Claude,
@@ -92,7 +92,7 @@ pub fn json_lines(file: &Path) -> Result<Vec<Value>> {
     Ok(text.split('\n').filter(|l| !l.is_empty()).filter_map(|l| serde_json::from_str(l).ok()).collect())
 }
 
-fn walk(dir: &Path) -> Vec<PathBuf> {
+pub(crate) fn walk(dir: &Path) -> Vec<PathBuf> {
     let Ok(rd) = std::fs::read_dir(dir) else { return vec![] };
     // Filesystem order (not sorted, as before); ties in the final
     // session order depend on it.
@@ -169,15 +169,52 @@ pub struct Session {
     pub file: PathBuf,
 }
 
-fn session_from_file(source: Source, file: &Path) -> Result<Session> {
-    let records = json_lines(file)?;
-    let id = match source {
-        Source::Codex => session_meta(&records).and_then(|m| m.get("id")).and_then(Value::as_str).map(String::from),
+fn session_id_of(source: Source, records: &[Value], file: &Path) -> Option<String> {
+    match source {
+        Source::Codex => session_meta(records).and_then(|m| m.get("id")).and_then(Value::as_str).map(String::from),
         Source::Claude => records
             .iter()
             .find_map(|r| r.get("sessionId").and_then(Value::as_str).map(String::from))
             .or_else(|| file.file_stem().map(|s| s.to_string_lossy().into_owned())),
-    };
+    }
+}
+
+/// What one log file says about its conversation, whatever the day.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FileFacts {
+    pub id: String,
+    pub cwd: Option<String>,
+    pub title: Option<String>,
+    /// An automated run or a subagent: never a candidate.
+    pub unattended: bool,
+    /// Every timestamp in the file, ascending.
+    pub times: Vec<i64>,
+    /// When the user spoke, ascending.
+    pub user_times: Vec<i64>,
+}
+
+/// Reads one log file. `None` when it names no conversation or has no timestamps.
+pub fn file_facts(source: Source, file: &Path) -> Result<Option<FileFacts>> {
+    let records = json_lines(file)?;
+    let Some(id) = session_id_of(source, &records, file).filter(|id| !id.is_empty() && id.chars().count() <= 200) else { return Ok(None) };
+    let mut times: Vec<i64> = records.iter().filter_map(timestamp_ms).collect();
+    if times.is_empty() {
+        return Ok(None);
+    }
+    times.sort();
+    times.dedup();
+    let mut user_times: Vec<i64> = records.iter().filter(|r| is_user_utterance(source, r)).filter_map(timestamp_ms).collect();
+    user_times.sort();
+    user_times.dedup();
+    let meta = session_meta(&records);
+    let subagent = source == Source::Codex && meta.and_then(|m| m.get("source")).is_some_and(|o| o.is_object() && o.get("subagent").is_some());
+    let cwd = meta.and_then(|m| m.get("cwd")).or_else(|| records.iter().find_map(|r| r.get("cwd").filter(|c| c.is_string()))).and_then(Value::as_str).map(String::from);
+    Ok(Some(FileFacts { id, cwd, title: session_title(&records), unattended: subagent || is_automated(source, &records), times, user_times }))
+}
+
+fn session_from_file(source: Source, file: &Path) -> Result<Session> {
+    let records = json_lines(file)?;
+    let id = session_id_of(source, &records, file);
     match id {
         Some(id) if !id.is_empty() && id.chars().count() <= 200 => Ok(Session { id, file: file.to_path_buf() }),
         _ => Err(CoreError::with_details("invalid_session", "ログからセッションIDを確認できません。", json!({ "file": file }))),
