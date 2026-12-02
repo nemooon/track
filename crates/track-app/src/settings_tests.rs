@@ -1196,3 +1196,20 @@ fn candidates_can_be_switched_off_in_ai_settings(cx: &mut TestAppContext) {
     assert_eq!(config_json(&f)["candidatesEnabled"], false);
     assert_eq!(app.read_with(cx, |a, cx| a.state.read(cx).data.as_ref().map(|d| d.config.candidates_enabled)), Some(false));
 }
+
+/// Windows starts with no provider chosen: the candidates switch on the same page must still save.
+#[gpui::test]
+fn candidates_switch_saves_while_no_provider_is_chosen(cx: &mut TestAppContext) {
+    let (_app, cx, f) = open_app_db(cx, |_| {});
+    let (mut scx, a) = ai_section(cx);
+    scx.update(|_, cx| a.update(cx, |a, cx| {
+        a.provider = String::new();
+        cx.notify();
+    }));
+    scx.run_until_parked();
+    click(&mut scx, "candidates-enabled-off");
+    click(&mut scx, "ai-save");
+    wait_io(&mut scx);
+    wait_io(cx);
+    assert_eq!(config_json(&f)["candidatesEnabled"], false);
+}

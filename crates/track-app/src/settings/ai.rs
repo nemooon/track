@@ -109,7 +109,9 @@ impl AiSettings {
 
     fn draft(&self, cx: &gpui::App) -> ConfigPatch {
         ConfigPatch {
-            ai_provider: Some(self.provider.clone()),
+            // Nothing chosen yet (Windows starts this way): leave the provider out, so the rest of
+            // the page still saves.
+            ai_provider: (!self.provider.is_empty()).then(|| self.provider.clone()),
             ai_codex_model: Some(self.codex_model.trim().to_string()),
             ai_codex_executable: Some(self.codex_executable.read(cx).value().trim().to_string()),
             ai_command_executable: Some(self.command_executable.read(cx).value().trim().to_string()),
@@ -122,7 +124,7 @@ impl AiSettings {
     fn dirty(&self, cx: &gpui::App) -> bool {
         let d = self.draft(cx);
         let s = &self.saved;
-        d.ai_provider.as_deref() != Some(s.ai_provider.as_str())
+        d.ai_provider.as_deref().is_some_and(|p| p != s.ai_provider)
             || d.ai_codex_model.as_deref() != Some(s.ai_codex_model.as_str())
             || d.ai_codex_executable.as_deref() != Some(s.ai_codex_executable.as_str())
             || d.ai_command_executable.as_deref() != Some(s.ai_command_executable.as_str())
