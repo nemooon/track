@@ -1,0 +1,172 @@
+//! Saved candidates and the folder → project memory.
+use crate::ai_registration::AiRegistrationInput;
+use crate::error::{CoreError, Result};
+use crate::model::{Candidate, FolderProject, NewEntry, TimeEntry};
+use crate::prepare::{Interval, subtract_coverage};
+use crate::{Db, ids, time};
+use chrono::{DateTime, Utc};
+use rusqlite::{OptionalExtension, params};
+
+/// One conversation window of a closed group, with its share of the time.
+pub struct NewCandidateWindow {
+    pub source: String,
+    pub session_id: String,
+    pub window_start: DateTime<Utc>,
+    pub window_end: DateTime<Utc>,
+    pub folder: Option<String>,
+    pub provisional_title: Option<String>,
+    pub slices: Vec<(DateTime<Utc>, DateTime<Utc>)>,
+}
+
+/// The folder a project is remembered under: without a trailing separator, and with a Claude
+/// worktree (`<repo>/.claude/worktrees/<name>`, a new one per conversation) folded back to `<repo>`.
+pub fn normalize_folder(cwd: &str) -> String {
+    let trimmed = cwd.trim_end_matches(['/', '\\']);
+    for marker in ["/.claude/worktrees/", "\\.claude\\worktrees\\"] {
+        if let Some(at) = trimmed.rfind(marker) {
+            let name = &trimmed[at + marker.len()..];
+            if !name.is_empty() && !name.contains(['/', '\\']) {
+                return trimmed[..at].to_string();
+            }
+        }
+    }
+    trimmed.to_string()
+}
+
+/// The folder's own name (its last component, whichever separator the path uses).
+pub fn folder_label(folder: &str) -> String {
+    folder.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or_default().to_string()
+}
+
+fn gone() -> CoreError {
+    CoreError::code_msg("candidate_gone", "この候補はもうありません。")
+}
+
+fn both(start: String, end: String) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
+    Some((time::from_db(&start)?, time::from_db(&end)?))
+}
+
+impl Db {
+    /// What was last registered from `folder`; `None` when nothing was.
+    pub fn folder_project(&self, folder: &str) -> Result<Option<FolderProject>> {
+        let row: Option<Option<String>> = self.conn().query_row(r#"SELECT projectId FROM "FolderProject" WHERE folder = ?1"#, [folder], |r| r.get(0)).optional()?;
+        Ok(row.map(|p| p.map_or(FolderProject::NoProject, FolderProject::Project)))
+    }
+
+    pub fn set_folder_project(&mut self, folder: &str, project_id: Option<&str>) -> Result<()> {
+        self.ensure_writable()?;
+        self.conn().execute(
+            r#"INSERT INTO "FolderProject"(folder, projectId, updatedAt) VALUES (?1, ?2, ?3)
+               ON CONFLICT(folder) DO UPDATE SET projectId = excluded.projectId, updatedAt = excluded.updatedAt"#,
+            params![folder, project_id, time::to_db(Utc::now())],
+        )?;
+        Ok(())
+    }
+
+    /// Keys of the windows already saved that start inside [from, to): (source, sessionId, windowStart).
+    pub fn saved_windows(&self, from: DateTime<Utc>, to: DateTime<Utc>) -> Result<Vec<(String, String, DateTime<Utc>)>> {
+        let mut st = self.conn().prepare(r#"SELECT source, sessionId, windowStart FROM "CandidateWindow" WHERE windowStart >= ?1 AND windowStart < ?2 ORDER BY windowStart"#)?;
+        let rows: Vec<(String, String, String)> = st.query_map([time::to_db(from), time::to_db(to)], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<std::result::Result<_, _>>()?;
+        Ok(rows.into_iter().filter_map(|(s, id, w)| Some((s, id, time::from_db(&w)?))).collect())
+    }
+
+    /// Every saved slice overlapping [from, to), whatever its state (its time is taken).
+    pub fn saved_slice_spans(&self, from: DateTime<Utc>, to: DateTime<Utc>) -> Result<Vec<(DateTime<Utc>, DateTime<Utc>)>> {
+        let mut st = self.conn().prepare(r#"SELECT start, "end" FROM "CandidateSlice" WHERE start < ?1 AND "end" > ?2 ORDER BY start"#)?;
+        let rows: Vec<(String, String)> = st.query_map([time::to_db(to), time::to_db(from)], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<std::result::Result<_, _>>()?;
+        Ok(rows.into_iter().filter_map(|(s, e)| both(s, e)).collect())
+    }
+
+    /// Saves the windows of a closed group with their slices. A window saved before is left as it is.
+    pub fn save_group(&mut self, windows: &[NewCandidateWindow]) -> Result<()> {
+        self.ensure_writable()?;
+        let tx = self.conn_mut().transaction()?;
+        for w in windows {
+            let id = ids::cuid();
+            let added = tx.execute(
+                r#"INSERT OR IGNORE INTO "CandidateWindow"(id, source, sessionId, windowStart, windowEnd, folder, provisionalTitle, createdAt)
+                   VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)"#,
+                params![id, w.source, w.session_id, time::to_db(w.window_start), time::to_db(w.window_end), w.folder, w.provisional_title, time::to_db(Utc::now())],
+            )?;
+            if added == 0 {
+                continue;
+            }
+            for (start, end) in &w.slices {
+                tx.execute(r#"INSERT INTO "CandidateSlice"(id, windowId, start, "end") VALUES (?1, ?2, ?3, ?4)"#, params![ids::cuid(), id, time::to_db(*start), time::to_db(*end)])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The slices still waiting in [from, to), earliest first, with the folder's project filled in.
+    /// Time an entry now covers is cut away; a slice an entry splits in two shows its first part.
+    pub fn saved_candidates(&self, from: DateTime<Utc>, to: DateTime<Utc>) -> Result<Vec<Candidate>> {
+        let mut st = self.conn().prepare(
+            r#"SELECT s.id, w.source, w.sessionId, s.start, s."end", w.folder, w.provisionalTitle
+               FROM "CandidateSlice" s JOIN "CandidateWindow" w ON w.id = s.windowId
+               WHERE s.state = 'candidate' AND s.start < ?1 AND s."end" > ?2 ORDER BY s.start, s.id"#,
+        )?;
+        type Row = (String, String, String, String, String, Option<String>, Option<String>);
+        let rows: Vec<Row> = st
+            .query_map([time::to_db(to), time::to_db(from)], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)))?
+            .collect::<std::result::Result<_, _>>()?;
+        let mut out = Vec::new();
+        for (id, source, session_id, start, end, folder, provisional_title) in rows {
+            let Some((start, end)) = both(start, end) else { continue };
+            let taken: Vec<Interval> = self.entries(start, end)?.iter().map(|e| Interval { start: e.start.timestamp_millis(), end: e.end.timestamp_millis() }).collect();
+            let free = subtract_coverage(&[Interval { start: start.timestamp_millis(), end: end.timestamp_millis() }], &taken);
+            let Some(first) = free.first() else { continue };
+            let (Some(start), Some(end)) = (DateTime::from_timestamp_millis(first.start), DateTime::from_timestamp_millis(first.end)) else { continue };
+            let project = match &folder {
+                Some(f) => self.folder_project(f)?,
+                None => None,
+            };
+            out.push(Candidate { id: Some(id), source, session_id, start, end, folder, provisional_title, project });
+        }
+        out.sort_by_key(|c| c.start);
+        Ok(out)
+    }
+
+    /// Turns a waiting candidate into an entry with `input` as edited, and remembers the project
+    /// for its folder. An entry already on that time refuses it and the candidate stays.
+    pub fn register_candidate(&mut self, id: &str, input: NewEntry) -> Result<TimeEntry> {
+        self.ensure_writable()?;
+        self.conn().execute_batch("BEGIN IMMEDIATE")?;
+        let result = self.register_candidate_locked(id, input);
+        let end = if result.is_ok() { "COMMIT" } else { "ROLLBACK" };
+        if let Err(e) = self.conn().execute_batch(end) {
+            let _ = self.conn().execute_batch("ROLLBACK");
+            return Err(e.into());
+        }
+        result
+    }
+
+    fn register_candidate_locked(&mut self, id: &str, input: NewEntry) -> Result<TimeEntry> {
+        let row: Option<(String, String, Option<String>)> = self
+            .conn()
+            .query_row(
+                r#"SELECT w.source, w.sessionId, w.folder FROM "CandidateSlice" s JOIN "CandidateWindow" w ON w.id = s.windowId
+                   WHERE s.id = ?1 AND s.state = 'candidate'"#,
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let Some((source, session_id, folder)) = row else { return Err(gone()) };
+        let project_id = input.project_id.clone();
+        let reg = AiRegistrationInput { request_id: uuid::Uuid::new_v4().to_string(), source, session_id, allow_overlap: false };
+        let (entry, _) = self.create_ai_entry(input, reg)?;
+        self.conn().execute(r#"UPDATE "CandidateSlice" SET state = 'registered', entryId = ?1 WHERE id = ?2"#, params![entry.id, id])?;
+        if let Some(folder) = folder {
+            self.set_folder_project(&folder, project_id.as_deref())?;
+        }
+        Ok(entry)
+    }
+
+    /// Drops a waiting candidate for good. Its time is not handed to another conversation.
+    pub fn discard_candidate(&mut self, id: &str) -> Result<()> {
+        self.ensure_writable()?;
+        let changed = self.conn().execute(r#"UPDATE "CandidateSlice" SET state = 'discarded' WHERE id = ?1 AND state = 'candidate'"#, [id])?;
+        if changed == 0 { Err(gone()) } else { Ok(()) }
+    }
+}

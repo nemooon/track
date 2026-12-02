@@ -214,6 +214,32 @@ pub struct NewEntry {
     pub break_minutes: i64,
 }
 
+/// Unregistered time found in an AI conversation log, shown in the calendar.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Candidate {
+    /// `None` while the group is still open (shown as 作業中, cannot be registered).
+    pub id: Option<String>,
+    /// "codex" or "claude"
+    pub source: String,
+    pub session_id: String,
+    pub start: DateTime<Utc>,
+    pub end: DateTime<Utc>,
+    /// The work folder, with a Claude worktree folded back to its repository.
+    pub folder: Option<String>,
+    /// The conversation's own title, until a better one is written.
+    pub provisional_title: Option<String>,
+    /// The project last registered from this folder. `None` = nothing registered from it yet.
+    pub project: Option<FolderProject>,
+}
+
+/// What was chosen the last time a candidate from a folder was registered.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub enum FolderProject {
+    NoProject,
+    Project(String),
+}
+
 /// PATCH body. Outer Option = "send this field"; inner Option = JSON null.
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]

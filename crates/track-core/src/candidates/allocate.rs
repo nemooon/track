@@ -22,6 +22,9 @@ pub struct Group {
     pub slices: Vec<Slice>,
 }
 
+/// (session, window, the window's time)
+type Member = (usize, usize, Interval);
+
 /// Groups the windows that overlap each other and hands every 15 minutes of a group to one
 /// conversation. Where two or more run at once, the conversations the user spoke in share that
 /// stretch evenly (15 minutes at a time, earlier conversations first), each up to the time it
@@ -30,10 +33,10 @@ pub struct Group {
 ///
 /// `sessions` come in the order the conversations began.
 pub fn allocate(sessions: &[AllocInput]) -> Vec<Group> {
-    let mut windows: Vec<(usize, usize, Interval)> =
+    let mut windows: Vec<Member> =
         sessions.iter().enumerate().flat_map(|(si, s)| s.windows.iter().enumerate().map(move |(wi, w)| (si, wi, *w))).filter(|(_, _, w)| w.end > w.start).collect();
     windows.sort_by_key(|&(si, wi, w)| (w.start, si, wi));
-    let mut groups: Vec<(i64, Vec<(usize, usize, Interval)>)> = Vec::new();
+    let mut groups: Vec<(i64, Vec<Member>)> = Vec::new();
     for item in windows {
         match groups.last_mut() {
             Some((end, members)) if item.2.start < *end => {
@@ -46,7 +49,7 @@ pub fn allocate(sessions: &[AllocInput]) -> Vec<Group> {
     groups.into_iter().map(|(end, members)| allocate_group(sessions, &members, end)).collect()
 }
 
-fn allocate_group(sessions: &[AllocInput], members: &[(usize, usize, Interval)], end: i64) -> Group {
+fn allocate_group(sessions: &[AllocInput], members: &[Member], end: i64) -> Group {
     let start = members[0].2.start;
     let slots: Vec<i64> = (0..(end - start) / QUARTER_MS).map(|i| start + i * QUARTER_MS).collect();
     // Who is running in each slot, earlier conversations first.
