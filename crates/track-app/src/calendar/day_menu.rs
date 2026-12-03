@@ -69,8 +69,9 @@ impl CalendarView {
         cx.notify();
     }
 
-    /// Looks again whether the AI can name candidates (the menu offers it only then).
-    fn check_naming_ready(&mut self, cx: &mut Context<Self>) {
+    /// Looks again whether the AI can name candidates (the menu offers it only then, and
+    /// 「まとめて登録」 takes the unnamed ones only then).
+    pub(crate) fn check_naming_ready(&mut self, cx: &mut Context<Self>) {
         let ready = self.state.read(cx).naming_ai_ready(cx);
         cx.spawn(async move |this, cx| {
             let ready = ready.await;

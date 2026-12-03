@@ -119,8 +119,11 @@ pub struct CalendarView {
     day_menu: Option<NaiveDate>,
     /// 「まとめて登録」's confirmation is open.
     register_all_open: bool,
-    /// Naming is on and its AI can run, as last checked when a day menu opened: the menu then
-    /// offers 「候補に名前を付ける」.
+    /// 「まとめて登録」 is naming and registering the unnamed ones: (done, all) of those.
+    pub(crate) registering: Option<(usize, usize)>,
+    /// Naming is on and its AI can run, as last checked when a day menu opened or the
+    /// candidates changed: the menu then offers 「候補に名前を付ける」, and 「まとめて登録」
+    /// takes the unnamed ones too.
     naming_ready: bool,
     /// The open picker makes the framed day's 終日 (from the day menu), not a plain entry.
     all_day: bool,
@@ -172,6 +175,7 @@ impl CalendarView {
             leaves: HashMap::new(),
             day_menu: None,
             register_all_open: false,
+            registering: None,
             naming_ready: false,
             all_day: false,
             load_error: None,

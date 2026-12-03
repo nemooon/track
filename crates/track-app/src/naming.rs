@@ -9,7 +9,7 @@ use chrono::{Duration, Local, NaiveDate};
 use gpui::{AppContext, Context};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use track_core::candidates::LogScanner;
+use track_core::candidates::{LogScanner, Name};
 use track_core::model::Candidate;
 use track_core::prepare::Source;
 use track_core::repo::candidates::NamingWindow;
@@ -49,7 +49,7 @@ fn files_of(scanner: &Mutex<LogScanner>, windows: Vec<NamingWindow>) -> Vec<(Nam
 }
 
 /// How one request ended, for what comes after it.
-enum Outcome {
+pub(crate) enum Outcome {
     /// A name was saved: reading again shows it (and names the next).
     Saved,
     /// A failure was counted: reading again shows it, but nothing more is named until the read
@@ -171,12 +171,36 @@ impl AppState {
         }))
     }
 
-    fn naming_done(&mut self, outcome: Outcome, cx: &mut Context<Self>) {
+    /// Takes the one running request for 「まとめて登録」: `None` when it is taken now, else a
+    /// receiver that gets a message once the running request has ended and handed it over
+    /// (before a queued day). Release it with `naming_done`.
+    pub(crate) fn claim_naming(&mut self, cx: &mut Context<Self>) -> Option<async_channel::Receiver<()>> {
+        if !self.naming {
+            self.naming = true;
+            cx.notify();
+            return None;
+        }
+        let (tx, rx) = async_channel::bounded(1);
+        self.naming_waiter = Some(tx);
+        Some(rx)
+    }
+
+    pub(crate) fn naming_done(&mut self, outcome: Outcome, cx: &mut Context<Self>) {
         self.naming = false;
         cx.notify();
         // Held through a queued day as well: whatever reads next shows the failure, names nothing.
         if matches!(outcome, Outcome::Failed) {
             self.naming_held = true;
+        }
+        // 「まとめて登録」 is waiting: it takes the request over (still one at a time).
+        if let Some(waiter) = self.naming_waiter.take()
+            && waiter.try_send(()).is_ok()
+        {
+            self.naming = true;
+            if matches!(outcome, Outcome::Saved | Outcome::Failed) {
+                self.refresh_candidates(cx);
+            }
+            return;
         }
         if let Some(day) = self.naming_day_queued.take() {
             self.name_day(day, cx);
@@ -192,13 +216,18 @@ impl AppState {
 
 /// One request: the candidate's windows, their files, then the AI; the result is saved.
 async fn name_one(api: &crate::data::DataClient, scanner: &Arc<Mutex<LogScanner>>, c: Candidate, cx: &mut gpui::AsyncApp) -> Outcome {
+    name_saved(api, scanner, c, cx).await.0
+}
+
+/// `name_one`, with the name the AI gave (when it did).
+pub(crate) async fn name_saved(api: &crate::data::DataClient, scanner: &Arc<Mutex<LogScanner>>, c: Candidate, cx: &mut gpui::AsyncApp) -> (Outcome, Option<Name>) {
     let ids: Vec<String> = c.id.iter().chain(&c.more_ids).cloned().collect();
-    let Ok(windows) = api.naming_inputs(ids).await else { return Outcome::Stop };
+    let Ok(windows) = api.naming_inputs(ids).await else { return (Outcome::Stop, None) };
     let scanner = scanner.clone();
     let files = cx.background_spawn(async move { files_of(&scanner, windows) }).await;
     match api.name_candidate(c, files, true).await {
-        Ok(_) => Outcome::Saved,
-        Err(e) if e.code == AI_UNAVAILABLE || e.code == NOT_SAVED => Outcome::Stop,
-        Err(_) => Outcome::Failed,
+        Ok(name) => (Outcome::Saved, Some(name)),
+        Err(e) if e.code == AI_UNAVAILABLE || e.code == NOT_SAVED => (Outcome::Stop, None),
+        Err(_) => (Outcome::Failed, None),
     }
 }
