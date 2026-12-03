@@ -4,6 +4,7 @@ use super::entry_block::BlockLook;
 use crate::core::time::{DAY_MINUTES, format_duration};
 use crate::ui::theme::*;
 use chrono::{Local, NaiveDate, Timelike};
+use gpui_component::{Icon, IconName};
 use gpui::{Div, FontWeight, InteractiveElement, ParentElement, Stateful, Styled, div, prelude::FluentBuilder, px};
 use track_core::model::{Candidate, Project};
 use track_core::repo::candidates::folder_label;
@@ -36,8 +37,9 @@ pub fn candidate_span(c: &Candidate, day: NaiveDate) -> Option<(i64, i64)> {
     Some((from, (from + (c.end - c.start).num_minutes()).min(DAY_MINUTES)))
 }
 
-/// `project`: the one last registered from the candidate's folder, where one is known.
-pub fn render_candidate(p: Palette, c: &Candidate, project: Option<&Project>, look: BlockLook) -> Stateful<Div> {
+/// `project`: the one last registered from the candidate's folder, where one is known, else the
+/// one the AI guessed (`guessed`, shown with 「？」).
+pub fn render_candidate(p: Palette, c: &Candidate, project: Option<&Project>, guessed: bool, look: BlockLook) -> Stateful<Div> {
     let key = candidate_key(c);
     let sel = {
         let key = key.clone();
@@ -48,7 +50,11 @@ pub fn render_candidate(p: Palette, c: &Candidate, project: Option<&Project>, lo
     };
     let open = c.id.is_none();
     let duration = format_duration((c.end - c.start).num_minutes(), look.style);
-    let title = c.provisional_title.clone().filter(|t| !t.trim().is_empty());
+    // The AI's title once it has one; until then the conversation's own, fainter.
+    let ai_title = c.name.as_ref().map(|n| n.title.clone()).filter(|t| !t.trim().is_empty());
+    let provisional = ai_title.is_none();
+    let title = ai_title.or_else(|| c.provisional_title.clone().filter(|t| !t.trim().is_empty()));
+    let flagged = c.name.as_ref().is_some_and(|n| n.flagged);
     let whole = key.clone();
     div()
         .id(gpui::SharedString::from(format!("candidate-{key}")))
@@ -81,8 +87,18 @@ pub fn render_candidate(p: Palette, c: &Candidate, project: Option<&Project>, lo
                         .when(!look.beside, |d| d.flex_col().gap_0())
                         // The conversation's title is what tells the work; the tool and folder
                         // only stand in when there is none.
+                        // A title or memo that looks like it holds a secret: checked before registering.
+                        .when(flagged, |d| {
+                            d.child(div().debug_selector(sel("flag")).flex_shrink_0().text_color(p.danger).child(Icon::new(IconName::TriangleAlert).size(px(12.))))
+                        })
                         .child(match title {
-                            Some(t) => div().debug_selector(sel("title")).child(t),
+                            Some(t) => div()
+                                .debug_selector(sel("title"))
+                                .when(provisional, |d| {
+                                    // (`-provisional` marks the conversation's title for the tests.)
+                                    d.relative().text_color(p.candidate_text_provisional).child(div().debug_selector(sel("provisional")).absolute().top_0().left_0().size(px(1.)))
+                                })
+                                .child(t),
                             None => div().debug_selector(sel("label")).child(candidate_label(c)),
                         }
                         .min_w_0()
@@ -103,7 +119,9 @@ pub fn render_candidate(p: Palette, c: &Candidate, project: Option<&Project>, lo
                             .gap_1()
                             .text_color(p.text_muted)
                             .child(div().flex_shrink_0().size(px(6.)).rounded_full().bg(hex(&pr.color)))
-                            .child(div().min_w_0().truncate().child(pr.name.clone())),
+                            .child(div().min_w_0().truncate().child(pr.name.clone()))
+                            // Only the AI's guess: not yet what the folder is known for.
+                            .when(guessed, |d| d.child(div().debug_selector(sel("guess")).flex_shrink_0().child("？"))),
                     )
                 }),
         )

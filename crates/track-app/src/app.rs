@@ -69,6 +69,15 @@ pub struct AppState {
     pub(crate) scanner: std::sync::Arc<std::sync::Mutex<track_core::candidates::LogScanner>>,
     pub(crate) scanning: bool,
     pub(crate) scan_again: bool,
+    /// A naming request is running (`name_next` / `name_day`); only one at a time.
+    pub naming: bool,
+    /// `name_day` asked while a request was running: named when it ends.
+    pub(crate) naming_day_queued: Option<chrono::NaiveDate>,
+    /// A naming request failed: the read that follows shows it but names nothing (the next
+    /// read tries again).
+    pub(crate) naming_held: bool,
+    /// 「まとめて登録」 waits for the running request to end (`claim_naming`).
+    pub(crate) naming_waiter: Option<async_channel::Sender<()>>,
 }
 
 /// How many patterns one sparkle goes through.
@@ -235,7 +244,7 @@ impl AppState {
 
     pub fn with_path(api: DataClient, persist_path: PathBuf) -> Self {
         let seed = fresh_seed();
-        Self { reloads: 0, api, data: None, error: None, loading: false, persist: PersistState::load(&persist_path), persist_path, ops_seen: None, history: NoticeHistory::default(), notices: 0, header_seed: seed, header_prev_seed: seed, header_fade: std::time::Duration::ZERO, header_shuffles: 0, sparkle: None, candidates: Vec::new(), candidate_range: None, scan_env: None, scanner: Default::default(), scanning: false, scan_again: false }
+        Self { reloads: 0, api, data: None, error: None, loading: false, persist: PersistState::load(&persist_path), persist_path, ops_seen: None, history: NoticeHistory::default(), notices: 0, header_seed: seed, header_prev_seed: seed, header_fade: std::time::Duration::ZERO, header_shuffles: 0, sparkle: None, candidates: Vec::new(), candidate_range: None, scan_env: None, scanner: Default::default(), scanning: false, scan_again: false, naming: false, naming_day_queued: None, naming_held: false, naming_waiter: None }
     }
 
     pub fn update_persist(&mut self, f: impl FnOnce(&mut PersistState)) {
@@ -636,7 +645,11 @@ impl TrackApp {
                 // Entries registered elsewhere take their time away from the candidates.
                 state.update(cx, |s, cx| s.refresh_candidates(cx));
             }
-            StateEvent::CandidatesChanged => this.calendar.update(cx, |_, cx| cx.notify()),
+            // Whether the AI can name them is looked at again too (「まとめて登録」 counts on it).
+            StateEvent::CandidatesChanged => this.calendar.update(cx, |c, cx| {
+                c.check_naming_ready(cx);
+                cx.notify();
+            }),
         })
         .detach();
         // Back in front: the conversations have moved on meanwhile.

@@ -5,7 +5,7 @@ mod refs;
 mod settings;
 
 pub use leave::scheduled_minutes;
-pub use settings::{default_report_copy_formats, parse_report_copy_formats, validate_report_copy_format};
+pub use settings::{DEFAULT_MEMO_GUIDE, DEFAULT_TITLE_GUIDE, default_report_copy_formats, parse_report_copy_formats, validate_report_copy_format};
 
 #[cfg(test)]
 pub(crate) mod repo_tests;

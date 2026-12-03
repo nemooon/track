@@ -14,6 +14,17 @@ pub const TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 const AGGREGATION_SCHEMA: &str = r#"{"type":"object","properties":{"groups":{"type":"array","items":{"type":"object","properties":{"label":{"type":"string"},"summary":{"type":"string"},"entryIds":{"type":"array","items":{"type":"string"}},"values":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"value":{"type":"string"}},"required":["id","value"],"additionalProperties":false}}},"required":["label","summary","entryIds","values"],"additionalProperties":false}}},"required":["groups"],"additionalProperties":false}"#;
 
+const CANDIDATE_NAME_SCHEMA: &str = r#"{"type":"object","properties":{"title":{"type":"string"},"memo":{"type":"array","items":{"type":"string"}},"projectId":{"type":["string","null"]}},"required":["title","memo","projectId"],"additionalProperties":false}"#;
+
+/// The output schema Codex must follow for `mode`, if any.
+pub fn output_schema(mode: AiMode) -> Option<&'static str> {
+    match mode {
+        AiMode::ReportAggregation => Some(AGGREGATION_SCHEMA),
+        AiMode::CandidateName => Some(CANDIDATE_NAME_SCHEMA),
+        _ => None,
+    }
+}
+
 pub struct Codex {
     executable: Option<PathBuf>,
     model: Option<String>,
@@ -40,7 +51,7 @@ pub fn exec_args(model: Option<&str>, mode: AiMode, workdir: &Path, schema: Opti
     if let Some(s) = schema {
         a.extend(["--output-schema".into(), s.to_string_lossy().into_owned()]);
     }
-    if mode == AiMode::ReportAggregation {
+    if matches!(mode, AiMode::ReportAggregation | AiMode::CandidateName) {
         a.extend(["--config".into(), "model_reasoning_effort=\"low\"".into()]);
     }
     for c in ["sandbox_workspace_write.network_access=false", "web_search=\"disabled\"", "approval_policy=\"never\""] {
@@ -106,12 +117,13 @@ impl Codex {
     fn run(&self, exe: &Path, mode: AiMode, input: &str, on_progress: &mut dyn FnMut(AiProgress), timeout: Duration) -> Result<String, RunError> {
         let io = |e: std::io::Error| RunError::Failed(e.to_string());
         let dir = TempDir::new("track-codex-").map_err(io)?;
-        let schema = if mode == AiMode::ReportAggregation {
-            let p = dir.0.join("output-schema.json");
-            std::fs::write(&p, AGGREGATION_SCHEMA).map_err(io)?;
-            Some(p)
-        } else {
-            None
+        let schema = match output_schema(mode) {
+            Some(text) => {
+                let p = dir.0.join("output-schema.json");
+                std::fs::write(&p, text).map_err(io)?;
+                Some(p)
+            }
+            None => None,
         };
         let workdir = dir.0.join("work");
         std::fs::create_dir(&workdir).map_err(io)?;
