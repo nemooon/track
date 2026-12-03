@@ -181,8 +181,8 @@ impl EditForm {
     }
 
     /// 「AI で名前を付ける」: names the candidate as it stands now (its latest read, else as
-    /// opened) and puts the title and memo in their fields; the project only where none is
-    /// chosen. A failure is said in the dialog and the fields stay as they were.
+    /// opened) and puts the title and memo in their fields (the memo only when the AI wrote one);
+    /// the project only where none is chosen. A failure is said in the dialog and the fields stay as they were.
     fn name_with_ai(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(state), Some(opened)) = (self.state.clone(), self.candidate_source.clone()) else { return };
         if self.busy || !self.ai_ready {
@@ -203,7 +203,10 @@ impl EditForm {
                 match result {
                     Ok(name) => {
                         this.title.update(cx, |s, cx| s.set_value(name.title.clone(), window, cx));
-                        this.note.update(cx, |s, cx| s.set_value(name.memo.clone().unwrap_or_default(), window, cx));
+                        // No memo from the AI: the memo field keeps what is there.
+                        if let Some(memo) = name.memo.clone().filter(|m| !m.trim().is_empty()) {
+                            this.note.update(cx, |s, cx| s.set_value(memo, window, cx));
+                        }
                         if this.project_id.is_none()
                             && let Some(id) = name.project_id.filter(|id| this.projects.iter().any(|p| &p.id == id))
                         {
@@ -259,6 +262,12 @@ impl EditForm {
 
     pub fn title_state(&self) -> Entity<InputState> {
         self.title.clone()
+    }
+
+    /// Tests: the memo field.
+    #[cfg(test)]
+    pub fn note_state(&self) -> Entity<TextareaState> {
+        self.note.clone()
     }
 
     fn selected_project(&self) -> Option<&Project> {

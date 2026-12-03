@@ -1621,6 +1621,22 @@ fn name_with_ai_fills_the_form(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn name_with_ai_without_a_memo_keeps_the_memo_written_by_hand(cx: &mut TestAppContext) {
+    let (app, cx, _f, _id) = setup_with_logged_candidate(cx, r#"{"title":"設計の見直し","memo":[],"projectId":null}"#);
+    let mut running = candidate(None, "s1", (13, 0), (13, 30));
+    running.provisional_title = None;
+    show_candidates(&app, cx, vec![running]);
+    click(cx, "candidate-open-s1-1300");
+    wait_io(cx);
+    let note = app.read_with(cx, |a, cx| a.calendar.read(cx).candidate_form.clone().unwrap().read(cx).note_state());
+    cx.update(|w, cx| note.update(cx, |t, cx| t.set_value("手で書いたメモ", w, cx)));
+    cx.run_until_parked();
+    click(cx, "candidate-name-with-ai");
+    wait_io(cx);
+    assert_eq!(form_text(&app, cx), ("設計の見直し".to_string(), "手で書いたメモ".to_string()));
+}
+
+#[gpui::test]
 fn name_with_ai_saves_for_a_saved_candidate(cx: &mut TestAppContext) {
     let (app, cx, f, id) = setup_with_logged_candidate(cx, ANSWER);
     press(cx, format!("candidate-{id}"));
