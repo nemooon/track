@@ -1376,3 +1376,45 @@ fn the_naming_switch_reaches_the_state_with_the_file(cx: &mut TestAppContext) {
     let first_off = seen.borrow().iter().find(|(on, _)| !on).map(|&(_, reloads)| reloads);
     assert_eq!(first_off, Some(before), "switched off before the re-read: {:?}", seen.borrow());
 }
+
+/// Saving the config and the guides together: the guide editors keep the new text all along
+/// (they do not flash back to the old one while the app re-reads).
+#[gpui::test]
+fn saved_guides_stay_in_their_editors(cx: &mut TestAppContext) {
+    let (_app, cx, f) = open_app_db(cx, |_| {});
+    let (mut scx, a) = ai_section(cx);
+    let (title, memo) = a.read_with(&scx, |a, _| (a.title_guide.clone(), a.memo_guide.clone()));
+    set_text(&mut scx, &title, "新しいタイトルの書き方");
+    set_text(&mut scx, &memo, "新しいメモの書き方");
+    click(&mut scx, "candidate-naming-off");
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let log = seen.clone();
+    let _watch = scx.update(|_, cx| cx.observe(&title, move |t, cx| log.borrow_mut().push(t.read(cx).value().to_string())));
+    click(&mut scx, "ai-save");
+    wait_io(&mut scx);
+    wait_io(cx);
+    scx.run_until_parked();
+    assert!(seen.borrow().iter().all(|v| v == "新しいタイトルの書き方"), "{:?}", seen.borrow());
+    assert_eq!(title.read_with(&scx, |t, _| t.value().to_string()), "新しいタイトルの書き方");
+    assert_eq!(memo.read_with(&scx, |t, _| t.value().to_string()), "新しいメモの書き方");
+    assert_eq!(db_settings(&f).candidate_title_guide, "新しいタイトルの書き方");
+    assert!(scx.debug_bounds("ai-saved").is_some(), "nothing left to save");
+}
+
+/// While candidates are off the guides cannot be edited: an empty one neither blocks the save
+/// nor reaches the DB.
+#[gpui::test]
+fn an_empty_guide_does_not_block_switching_candidates_off(cx: &mut TestAppContext) {
+    let (_app, cx, f) = open_app_db(cx, |_| {});
+    let (mut scx, a) = ai_section(cx);
+    let title = a.read_with(&scx, |a, _| a.title_guide.clone());
+    set_text(&mut scx, &title, "");
+    click(&mut scx, "candidates-enabled-off");
+    assert_eq!(a.read_with(&scx, |a, cx| a.validation(cx)), None);
+    click(&mut scx, "ai-save");
+    wait_io(&mut scx);
+    wait_io(cx);
+    assert_eq!(config_json(&f)["candidatesEnabled"], false);
+    assert_eq!(db_settings(&f).candidate_title_guide, track_core::repo::DEFAULT_TITLE_GUIDE, "the empty guide was not saved");
+    assert!(scx.debug_bounds("ai-saved").is_some(), "nothing left to save");
+}

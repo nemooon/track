@@ -183,8 +183,9 @@ impl AiSettings {
             || d.candidate_naming_provider.as_deref() != Some(s.candidate_naming_provider.as_str())
     }
 
+    /// While candidates are off the guides cannot be edited, and are neither checked nor saved.
     fn guides_dirty(&self, cx: &gpui::App) -> bool {
-        self.guides(cx) != saved_guides(&self.state, cx)
+        self.candidates_enabled && self.guides(cx) != saved_guides(&self.state, cx)
     }
 
     fn dirty(&self, cx: &gpui::App) -> bool {
@@ -199,9 +200,9 @@ impl AiSettings {
             Some("実行するコマンドを指定してください")
         } else if d.ai_command_args.as_ref().is_some_and(|a| a.len() > 32) {
             Some("引数は32個以内で指定してください")
-        } else if title.is_empty() {
+        } else if self.candidates_enabled && title.is_empty() {
             Some("タイトルの書き方を入力してください")
-        } else if memo.is_empty() {
+        } else if self.candidates_enabled && memo.is_empty() {
             Some("メモの書き方を入力してください")
         } else {
             None
@@ -330,7 +331,15 @@ impl AiSettings {
                 }
                 match guides {
                     Some(Ok(s)) => {
-                        this.guides_shown = (s.candidate_title_guide, s.candidate_memo_guide);
+                        this.guides_shown = (s.candidate_title_guide.clone(), s.candidate_memo_guide.clone());
+                        // The saved guides reach the state now too: the editors' follower (and
+                        // 「変更あり」) must not see the old ones while the app re-reads.
+                        this.state.update(cx, |st, cx| {
+                            if let Some(d) = st.data.as_mut() {
+                                d.settings = s;
+                            }
+                            cx.notify();
+                        });
                         saved_any = true;
                     }
                     Some(Err(e)) => errors.push(e.message),
