@@ -1,7 +1,8 @@
 //! Names the candidates in the background, one AI request at a time: after each read of the logs
 //! the newest unnamed candidate of the last few days gets a title and a memo, then the logs are
-//! read again (which names the next). A failure is only counted (twice and it is given up); an AI
-//! that cannot run does nothing. Nothing is announced either way.
+//! read again (which names the next). A failure is counted (twice and it is given up) and ends the
+//! chain until the next read, which tries once more; an AI that cannot run does nothing. Nothing
+//! is announced either way.
 use crate::app::AppState;
 use crate::data::{AI_UNAVAILABLE, NOT_SAVED};
 use chrono::{Duration, Local, NaiveDate};
@@ -49,8 +50,11 @@ fn files_of(scanner: &Mutex<LogScanner>, windows: Vec<NamingWindow>) -> Vec<(Nam
 
 /// How one request ended, for what comes after it.
 enum Outcome {
-    /// Saved (a name or a counted failure): reading again shows it.
+    /// A name was saved: reading again shows it (and names the next).
     Saved,
+    /// A failure was counted: reading again shows it, but nothing more is named until the read
+    /// after that (the design's 「次に読んだときにもう一度だけ試す」).
+    Failed,
     /// The AI cannot run, or nothing could be written: stop here until the next read.
     Stop,
 }
@@ -96,16 +100,22 @@ impl AppState {
         cx.notify();
         let (api, scanner) = (self.api.clone(), self.scanner.clone());
         cx.spawn(async move |this, cx| {
-            let mut outcome = Outcome::Stop;
+            let (mut outcome, mut failed) = (Outcome::Stop, false);
             for c in todo {
                 // Switched off meanwhile: nothing more is sent (what was saved is still shown).
                 if !this.read_with(cx, |this, _| this.naming_on()).unwrap_or(false) {
                     break;
                 }
+                // A failure does not stop the day (each candidate is asked once).
                 outcome = name_one(&api, &scanner, c, cx).await;
-                if matches!(outcome, Outcome::Stop) {
-                    break;
+                match outcome {
+                    Outcome::Stop => break,
+                    Outcome::Failed => failed = true,
+                    Outcome::Saved => {}
                 }
+            }
+            if failed && matches!(outcome, Outcome::Saved) {
+                outcome = Outcome::Failed;
             }
             let _ = this.update(cx, |this, cx| this.naming_done(outcome, cx));
         })
@@ -152,8 +162,9 @@ impl AppState {
             // A saved candidate's name (or counted failure) is read back with the candidates.
             let outcome = match &result {
                 Err(e) if e.code == AI_UNAVAILABLE || e.code == NOT_SAVED => Outcome::Stop,
-                _ if saved => Outcome::Saved,
-                _ => Outcome::Stop,
+                _ if !saved => Outcome::Stop,
+                Ok(_) => Outcome::Saved,
+                Err(_) => Outcome::Failed,
             };
             let _ = this.update(cx, |this, cx| this.naming_done(outcome, cx));
             result
@@ -163,13 +174,17 @@ impl AppState {
     fn naming_done(&mut self, outcome: Outcome, cx: &mut Context<Self>) {
         self.naming = false;
         cx.notify();
+        // Held through a queued day as well: whatever reads next shows the failure, names nothing.
+        if matches!(outcome, Outcome::Failed) {
+            self.naming_held = true;
+        }
         if let Some(day) = self.naming_day_queued.take() {
             self.name_day(day, cx);
             if self.naming {
                 return;
             }
         }
-        if matches!(outcome, Outcome::Saved) {
+        if matches!(outcome, Outcome::Saved | Outcome::Failed) {
             self.refresh_candidates(cx);
         }
     }
@@ -184,6 +199,6 @@ async fn name_one(api: &crate::data::DataClient, scanner: &Arc<Mutex<LogScanner>
     match api.name_candidate(c, files, true).await {
         Ok(_) => Outcome::Saved,
         Err(e) if e.code == AI_UNAVAILABLE || e.code == NOT_SAVED => Outcome::Stop,
-        Err(_) => Outcome::Saved,
+        Err(_) => Outcome::Failed,
     }
 }

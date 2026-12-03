@@ -91,6 +91,33 @@ fn ai_input(dir: &Path) -> Option<String> {
     std::fs::read_to_string(dir.join("ai-input.txt")).ok()
 }
 
+/// `fake_ai` that also counts its calls (`calls`).
+fn counting_ai(dir: &Path, text: &str) {
+    fake_ai(dir, text);
+    #[cfg(unix)]
+    std::fs::write(dir.join("fake-ai.sh"), "#!/bin/sh\nd=$(dirname \"$0\")\ncat > \"$d/ai-input.txt\"\necho x >> \"$d/ai-calls.txt\"\ncat \"$d/ai-answer.txt\"\n").unwrap();
+    #[cfg(windows)]
+    std::fs::write(dir.join("fake-ai.cmd"), "@echo off\r\nfindstr \"^\" > \"%~dp0ai-input.txt\"\r\necho x>> \"%~dp0ai-calls.txt\"\r\ntype \"%~dp0ai-answer.txt\"\r\n").unwrap();
+}
+
+/// How many times `counting_ai` was called.
+fn calls(dir: &Path) -> usize {
+    std::fs::read_to_string(dir.join("ai-calls.txt")).map(|s| s.lines().count()).unwrap_or(0)
+}
+
+/// Reads the logs again (as the 5-minute scan does) and waits.
+fn read_again(app: &App, cx: &mut VisualTestContext) {
+    cx.update(|_, cx| app.read(cx).state.clone().update(cx, |s, cx| s.refresh_candidates(cx)));
+    settle(app, cx);
+}
+
+/// The failures of each candidate, newest first.
+fn failures(app: &App, cx: &mut VisualTestContext) -> Vec<u32> {
+    let mut got = candidates(app, cx);
+    got.sort_by_key(|c| std::cmp::Reverse(c.start));
+    got.iter().map(|c| c.naming_failures).collect()
+}
+
 const ANSWER: &str = r#"{"title":"設計の見直し","memo":["A","B"],"projectId":null}"#;
 
 #[gpui::test]
@@ -126,23 +153,55 @@ fn nothing_is_named_while_naming_is_off(cx: &mut TestAppContext) {
     assert!(ai_input(&f.dir).is_none());
 }
 
+/// A failure ends the chain: the same candidate is tried once more on the next read (not right
+/// away), and after its second failure the next read moves on.
 #[gpui::test]
 fn a_failing_ai_is_tried_twice_and_no_more(cx: &mut TestAppContext) {
     let logs = tempfile::tempdir().unwrap();
     write_log(logs.path(), "s1", "/w/app", today() - Duration::days(1), 0, "設定画面を直して");
+    write_log(logs.path(), "s2", "/w/site", today() - Duration::days(2), 4, "見出しを整えて");
     let (app, cx, f) = open_app_db(cx, |_| {});
-    fake_ai(&f.dir, "だめ");
+    counting_ai(&f.dir, "だめ");
     let notices = app.read_with(cx, |a, cx| a.state.read(cx).history.items.len());
     start(&app, cx, logs.path(), true, None);
-    let got = candidates(&app, cx);
-    assert_eq!((got[0].name.is_none(), got[0].naming_failures), (true, 2));
-    // Reading again (the 5-minute scan) asks no more.
-    std::fs::remove_file(f.dir.join("ai-input.txt")).unwrap();
-    cx.update(|_, cx| app.read(cx).state.clone().update(cx, |s, cx| s.refresh_candidates(cx)));
-    settle(&app, cx);
-    assert!(ai_input(&f.dir).is_none());
-    assert_eq!(candidates(&app, cx)[0].naming_failures, 2);
+    assert_eq!(calls(&f.dir), 1, "not tried again right after failing");
+    assert_eq!(failures(&app, cx), vec![1, 0]);
+    // The next read tries the same one again (its second and last time)...
+    read_again(&app, cx);
+    assert_eq!((calls(&f.dir), failures(&app, cx)), (2, vec![2, 0]));
+    // ...and the ones after go on to the other one.
+    read_again(&app, cx);
+    assert_eq!((calls(&f.dir), failures(&app, cx)), (3, vec![2, 1]));
+    read_again(&app, cx);
+    assert_eq!((calls(&f.dir), failures(&app, cx)), (4, vec![2, 2]));
+    read_again(&app, cx);
+    assert_eq!(calls(&f.dir), 4, "no more");
     assert_eq!(app.read_with(cx, |a, cx| a.state.read(cx).history.items.len()), notices);
+}
+
+/// Naming a day still goes through all of it when one fails; afterwards nothing is tried again
+/// until the next read.
+#[gpui::test]
+fn a_day_named_with_failures_is_not_tried_again_at_once(cx: &mut TestAppContext) {
+    let logs = tempfile::tempdir().unwrap();
+    let day = today() - Duration::days(1);
+    write_log(logs.path(), "s1", "/w/app", day, 0, "設定画面を直して");
+    write_log(logs.path(), "s2", "/w/site", day, 4, "見出しを整えて");
+    let (app, cx, f) = open_app_db(cx, |_| {});
+    start(&app, cx, logs.path(), false, None);
+    counting_ai(&f.dir, "だめ");
+    cx.update(|_, cx| {
+        app.read(cx).state.clone().update(cx, |s, cx| {
+            s.data.as_mut().unwrap().config.candidate_naming = true;
+            s.name_day(day, cx);
+        })
+    });
+    settle(&app, cx);
+    wait_io(cx);
+    assert_eq!(calls(&f.dir), 2, "each once");
+    assert_eq!(failures(&app, cx), vec![1, 1]);
+    read_again(&app, cx);
+    assert_eq!(calls(&f.dir), 3);
 }
 
 #[gpui::test]
@@ -250,7 +309,12 @@ fn a_candidate_with_nothing_said_is_not_sent_and_fails_twice(cx: &mut TestAppCon
     start(&app, cx, logs.path(), true, None);
     let got = candidates(&app, cx);
     assert_eq!(got.len(), 1);
-    assert_eq!((got[0].name.is_none(), got[0].naming_failures), (true, 2));
+    // One failure per read.
+    assert_eq!((got[0].name.is_none(), got[0].naming_failures), (true, 1));
+    read_again(&app, cx);
+    assert_eq!(candidates(&app, cx)[0].naming_failures, 2);
+    read_again(&app, cx);
+    assert_eq!(candidates(&app, cx)[0].naming_failures, 2);
     assert!(ai_input(&f.dir).is_none());
 }
 

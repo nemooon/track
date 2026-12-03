@@ -73,6 +73,9 @@ pub struct AppState {
     pub naming: bool,
     /// `name_day` asked while a request was running: named when it ends.
     pub(crate) naming_day_queued: Option<chrono::NaiveDate>,
+    /// A naming request failed: the read that follows shows it but names nothing (the next
+    /// read tries again).
+    pub(crate) naming_held: bool,
 }
 
 /// How many patterns one sparkle goes through.
@@ -239,7 +242,7 @@ impl AppState {
 
     pub fn with_path(api: DataClient, persist_path: PathBuf) -> Self {
         let seed = fresh_seed();
-        Self { reloads: 0, api, data: None, error: None, loading: false, persist: PersistState::load(&persist_path), persist_path, ops_seen: None, history: NoticeHistory::default(), notices: 0, header_seed: seed, header_prev_seed: seed, header_fade: std::time::Duration::ZERO, header_shuffles: 0, sparkle: None, candidates: Vec::new(), candidate_range: None, scan_env: None, scanner: Default::default(), scanning: false, scan_again: false, naming: false, naming_day_queued: None }
+        Self { reloads: 0, api, data: None, error: None, loading: false, persist: PersistState::load(&persist_path), persist_path, ops_seen: None, history: NoticeHistory::default(), notices: 0, header_seed: seed, header_prev_seed: seed, header_fade: std::time::Duration::ZERO, header_shuffles: 0, sparkle: None, candidates: Vec::new(), candidate_range: None, scan_env: None, scanner: Default::default(), scanning: false, scan_again: false, naming: false, naming_day_queued: None, naming_held: false }
     }
 
     pub fn update_persist(&mut self, f: impl FnOnce(&mut PersistState)) {
