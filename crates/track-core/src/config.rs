@@ -180,6 +180,12 @@ fn normalize(data_dir: &Path, v: Map<String, Value>) -> Config {
     let base = Config::defaults(data_dir);
     let s = |k: &str| v.get(k).and_then(Value::as_str).map(|s| s.trim().to_string());
     let n = |k: &str| v.get(k).and_then(Value::as_f64);
+    // `None` for a naming provider that is neither empty nor known: naming is then off rather
+    // than falling back to the main provider (a typo would send the excerpts there).
+    let naming_provider = match v.get("candidateNamingProvider") {
+        None | Some(Value::Null) => Some(String::new()),
+        Some(_) => s("candidateNamingProvider").filter(|p| p.is_empty() || PROVIDERS.contains(&p.as_str())),
+    };
     Config {
         export_dir: v.get("exportDir").and_then(Value::as_str).filter(|d| !d.trim().is_empty()).map(PathBuf::from).unwrap_or(base.export_dir),
         backup_interval_hours: n("backupIntervalHours").filter(|h| *h >= 0.).map(|h| h as i64).unwrap_or(base.backup_interval_hours),
@@ -195,8 +201,8 @@ fn normalize(data_dir: &Path, v: Map<String, Value>) -> Config {
             .unwrap_or_default(),
         appearance: v.get("appearance").and_then(Value::as_str).and_then(Appearance::from_key).unwrap_or_default(),
         candidates_enabled: v.get("candidatesEnabled").and_then(Value::as_bool).unwrap_or(base.candidates_enabled),
-        candidate_naming: v.get("candidateNaming").and_then(Value::as_bool).unwrap_or(base.candidate_naming),
-        candidate_naming_provider: s("candidateNamingProvider").filter(|p| PROVIDERS.contains(&p.as_str())).unwrap_or_default(),
+        candidate_naming: naming_provider.is_some() && v.get("candidateNaming").and_then(Value::as_bool).unwrap_or(base.candidate_naming),
+        candidate_naming_provider: naming_provider.unwrap_or_default(),
     }
 }
 

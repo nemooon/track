@@ -226,3 +226,23 @@ fn an_unknown_naming_provider_is_refused() {
     assert_eq!(ok.candidate_naming_provider, "codex");
     assert_eq!(read(d.path())["candidateNamingProvider"], "codex");
 }
+
+#[test]
+fn an_unknown_naming_provider_in_the_file_turns_naming_off() {
+    let d = tempfile::tempdir().unwrap();
+    // A typo would otherwise fall back to 「上の設定と同じ」 and send the excerpts to the main AI.
+    write(d.path(), serde_json::json!({ "aiProvider": "codex", "candidateNaming": true, "candidateNamingProvider": "apple-inteligence" }));
+    let c = load_config(d.path());
+    assert!(!c.candidate_naming);
+    assert_eq!(c.candidate_naming_provider, "");
+    // Empty and known values are read as they are.
+    for (p, want) in [("", ""), ("  ", ""), ("codex", "codex")] {
+        write(d.path(), serde_json::json!({ "aiProvider": "codex", "candidateNaming": true, "candidateNamingProvider": p }));
+        let c = load_config(d.path());
+        assert!(c.candidate_naming, "{p:?}");
+        assert_eq!(c.candidate_naming_provider, want);
+    }
+    // Not a string at all: also unknown.
+    write(d.path(), serde_json::json!({ "candidateNaming": true, "candidateNamingProvider": 1 }));
+    assert!(!load_config(d.path()).candidate_naming);
+}
