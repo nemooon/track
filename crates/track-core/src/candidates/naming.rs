@@ -184,20 +184,26 @@ pub fn tidy_memo(lines: &[String]) -> Option<String> {
     (!out.is_empty()).then_some(out)
 }
 
-const SECRET_WORDS: &[&str] = &["password", "passwd", "パスワード", "secret", "token", "トークン", "api key", "apikey", "秘密鍵"];
+const SECRET_WORDS: &[&str] = &[
+    "password", "passwd", "パスワード", "secret", "token", "トークン", "api key", "apikey", "api_key", "api-key", "access_key", "access-key", "accesskey", "secret_key", "secret-key",
+    "secretkey", "秘密鍵",
+];
 
 /// Something that looks like a password, a key or a connection string with credentials.
 pub fn looks_secret(text: &str) -> bool {
     labelled_value(&text.to_lowercase()) || url_credentials(text) || long_random(text)
 }
 
-/// `password: xxxxxx`, `token=xxxxxx`, `パスワードは xxxxxx` (6+ ASCII non-space characters).
+/// `password: xxxxxx`, `token=xxxxxx`, `パスワードは xxxxxx` (6+ ASCII non-space characters). The
+/// word may run on into a longer name and be quoted: `aws_secret_access_key=…`, `"password": "…"`.
 fn labelled_value(lower: &str) -> bool {
+    let quote = |c: char| c == '"' || c == '\'';
     SECRET_WORDS.iter().any(|word| {
         lower.match_indices(word).any(|(i, _)| {
-            let rest = lower[i + word.len()..].trim_start();
+            let rest = lower[i + word.len()..].trim_start_matches(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-');
+            let rest = rest.trim_start_matches(quote).trim_start();
             let Some(sep) = rest.chars().next().filter(|c| [':', '=', 'は', 'が', '：', '＝'].contains(c)) else { return false };
-            rest[sep.len_utf8()..].trim_start().chars().take_while(|c| c.is_ascii_graphic()).count() >= 6
+            rest[sep.len_utf8()..].trim_start().trim_start_matches(quote).chars().take_while(|c| c.is_ascii_graphic()).count() >= 6
         })
     })
 }

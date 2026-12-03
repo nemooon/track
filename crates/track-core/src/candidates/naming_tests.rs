@@ -201,6 +201,16 @@ fn secrets_are_noticed() {
 }
 
 #[test]
+fn labelled_secrets_with_a_longer_name_are_noticed() {
+    for s in ["API_KEY=sk-abc123def456", "api_key: abcdef123456", "SECRET_KEY=abcdef123456", "aws_secret_access_key=wJalrXUtnFEMI", r#""password": "hunter2hunter2""#, "api-key: abcdef123456", "accesskey=abcdef123456"] {
+        assert!(looks_secret(s), "{s}");
+    }
+    for s in ["パスワードを変更した", "トークンの期限を確認", "パスワード変更の画面を実装", "token は短い: abc", "api_key の名前を変えた", "secret_key を環境変数から読む"] {
+        assert!(!looks_secret(s), "{s}");
+    }
+}
+
+#[test]
 fn a_secret_in_title_or_memo_flags_the_name() {
     let t = parse_name(r#"{"title":"token=abcDEF123456 を設定","memo":[]}"#, &[]).unwrap();
     assert!(t.flagged);

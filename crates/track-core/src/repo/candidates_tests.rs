@@ -386,6 +386,18 @@ fn failures_are_counted_and_cleared_by_a_name() {
 }
 
 #[test]
+fn a_flagged_name_is_saved_and_read_back_flagged() {
+    let (_d, mut db) = db();
+    let mut c = two_slices(&mut db);
+    let flagged = crate::candidates::Name { flagged: true, ..name("token=abcDEF123456 を設定", None) };
+    db.save_candidate_name(&name_key(&c[0]).unwrap(), &flagged).unwrap();
+    db.save_candidate_name(&name_key(&c[1]).unwrap(), &name("設計", None)).unwrap();
+    db.attach_names(&mut c).unwrap();
+    assert_eq!((c[0].name.as_ref().unwrap().flagged, c[1].name.as_ref().unwrap().flagged), (true, false));
+    assert!(!bulk_ready(&c[0]));
+}
+
+#[test]
 fn the_guess_is_kept_apart_from_the_folders_project() {
     let (_d, mut db) = db();
     let (p, ..) = seed(&mut db);
