@@ -1289,7 +1289,7 @@ fn the_note_says_where_the_excerpts_go(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn an_empty_title_guide_cannot_be_saved(cx: &mut TestAppContext) {
+fn an_empty_title_guide_cannot_be_saved_but_an_empty_memo_guide_can(cx: &mut TestAppContext) {
     let (_app, cx, f) = open_app_db(cx, |_| {});
     let (mut scx, a) = ai_section(cx);
     let (title, memo) = a.read_with(&scx, |a, _| (a.title_guide.clone(), a.memo_guide.clone()));
@@ -1299,9 +1299,14 @@ fn an_empty_title_guide_cannot_be_saved(cx: &mut TestAppContext) {
     click(&mut scx, "ai-save");
     wait_io(&mut scx);
     assert_eq!(db_settings(&f).candidate_title_guide, track_core::repo::DEFAULT_TITLE_GUIDE, "nothing saved");
+    // An empty memo guide is saved (no memo is made then).
     set_text(&mut scx, &title, "短く");
-    set_text(&mut scx, &memo, "");
-    assert_eq!(a.read_with(&scx, |a, cx| a.validation(cx)), Some("メモの書き方を入力してください"));
+    set_text(&mut scx, &memo, "   ");
+    assert_eq!(a.read_with(&scx, |a, cx| a.validation(cx)), None);
+    click(&mut scx, "ai-save");
+    wait_io(&mut scx);
+    let s = db_settings(&f);
+    assert_eq!((s.candidate_title_guide.as_str(), s.candidate_memo_guide.as_str()), ("短く", ""));
 }
 
 #[gpui::test]

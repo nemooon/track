@@ -195,15 +195,14 @@ impl AiSettings {
     /// Checks before saving.
     pub fn validation(&self, cx: &gpui::App) -> Option<&'static str> {
         let d = self.draft(cx);
-        let (title, memo) = self.guides(cx);
+        // An empty memo guide is allowed: no memo is made then.
+        let (title, _) = self.guides(cx);
         if self.provider == "custom-command" && d.ai_command_executable.as_deref().unwrap_or("").is_empty() {
             Some("実行するコマンドを指定してください")
         } else if d.ai_command_args.as_ref().is_some_and(|a| a.len() > 32) {
             Some("引数は32個以内で指定してください")
         } else if self.candidates_enabled && title.is_empty() {
             Some("タイトルの書き方を入力してください")
-        } else if self.candidates_enabled && memo.is_empty() {
-            Some("メモの書き方を入力してください")
         } else {
             None
         }
@@ -421,7 +420,7 @@ impl AiSettings {
             .child(form::field(p, "ai-field-candidate-naming", "候補にタイトルとメモを付ける", "候補ごとに、AI が会話の抜粋からタイトルとメモを考えます。", naming))
             .child(form::field(p, "ai-field-candidate-naming-provider", "名前付けに使う AI", "上の設定と別の AI を使うときに選びます。", provider_control))
             .child(form::field(p, "ai-field-candidate-title-guide", "タイトルの書き方", "AI にタイトルの付け方を伝えます。", guide("candidate-title-guide", &self.title_guide)))
-            .child(form::field(p, "ai-field-candidate-memo-guide", "メモの書き方", "AI にメモの書き方を伝えます。", guide("candidate-memo-guide", &self.memo_guide)))
+            .child(form::field(p, "ai-field-candidate-memo-guide", "メモの書き方", "AI にメモの書き方を伝えます。空にすると、メモは作りません。", guide("candidate-memo-guide", &self.memo_guide)))
     }
 
     fn render_codex(&self, cx: &mut Context<Self>) -> impl IntoElement {
