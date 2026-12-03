@@ -1270,11 +1270,11 @@ fn the_note_says_where_the_excerpts_go(cx: &mut TestAppContext) {
     std::fs::write(f.dir.join(track_core::config::FILE), serde_json::json!({"aiProvider": "codex"}).to_string()).unwrap();
     let (mut scx, a) = ai_section(cx);
     assert!(scx.debug_bounds("candidate-naming-note").is_some());
-    assert_eq!(a.read_with(&scx, |a, _| a.naming_note()), Some("会話の抜粋を、その AI に送ります。"), "same as above: codex");
+    assert_eq!(a.read_with(&scx, |a, _| a.naming_note()), Some("会話の抜粋と、プロジェクトが分からない候補ではクライアント名・プロジェクト名の一覧を、その AI に送ります。"), "same as above: codex");
     click(&mut scx, "candidate-naming-provider-apple-intelligence");
     assert_eq!(a.read_with(&scx, |a, _| a.naming_note()), Some("外には送りませんが、直す前提の出来です。"));
     click(&mut scx, "candidate-naming-provider-same");
-    assert_eq!(a.read_with(&scx, |a, _| a.naming_note()), Some("会話の抜粋を、その AI に送ります。"));
+    assert_eq!(a.read_with(&scx, |a, _| a.naming_note()), Some("会話の抜粋と、プロジェクトが分からない候補ではクライアント名・プロジェクト名の一覧を、その AI に送ります。"));
     // 「上の設定と同じ」 follows the draft above, before it is saved.
     click(&mut scx, "ai-provider-apple-intelligence");
     assert_eq!(a.read_with(&scx, |a, _| a.naming_note()), Some("外には送りませんが、直す前提の出来です。"));

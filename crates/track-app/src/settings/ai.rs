@@ -215,7 +215,7 @@ impl AiSettings {
         match ai.as_str() {
             "" => None,
             "apple-intelligence" => Some("外には送りませんが、直す前提の出来です。"),
-            _ => Some("会話の抜粋を、その AI に送ります。"),
+            _ => Some("会話の抜粋と、プロジェクトが分からない候補ではクライアント名・プロジェクト名の一覧を、その AI に送ります。"),
         }
     }
 
