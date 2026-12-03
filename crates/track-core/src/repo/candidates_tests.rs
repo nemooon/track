@@ -207,6 +207,19 @@ fn the_folder_project_is_filled_in() {
     assert_eq!(shown(&db)[0].project_id, Some(p));
 }
 
+#[test]
+fn a_folder_kept_for_an_archived_project_has_no_project() {
+    let (_d, mut db) = db();
+    let (p, ..) = seed(&mut db);
+    db.set_folder_project(FOLDER, &p).unwrap();
+    db.update_project(&p, crate::model::ProjectPatch { archived: Some(true), ..Default::default() }).unwrap();
+    one(&mut db);
+    let mut c = shown(&db).remove(0);
+    assert_eq!(c.project_id, None);
+    c.name = Some(crate::model::CandidateName { title: "設計".into(), memo: None, guessed_project_id: None, flagged: false });
+    assert!(!bulk_ready(&c), "not registered in bulk to an archived project");
+}
+
 // --- several slices shown as one candidate ---
 
 #[test]

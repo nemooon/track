@@ -105,6 +105,14 @@ impl Db {
         Ok(row.flatten())
     }
 
+    /// The project a candidate from `folder` gets: `folder_project`, unless that project is
+    /// archived (then none, as the projects shown for a candidate leave archived ones out).
+    pub fn candidate_project(&self, folder: &str) -> Result<Option<String>> {
+        let Some(id) = self.folder_project(folder)? else { return Ok(None) };
+        let live: Option<i64> = self.conn().query_row(r#"SELECT 1 FROM "Project" WHERE id = ?1 AND archived = 0"#, [&id], |r| r.get(0)).optional()?;
+        Ok(live.map(|_| id))
+    }
+
     pub fn set_folder_project(&mut self, folder: &str, project_id: &str) -> Result<()> {
         self.ensure_writable()?;
         self.conn().execute(
@@ -281,7 +289,8 @@ impl Db {
         Ok(())
     }
 
-    /// The slices still waiting in [from, to), earliest first, with the folder's project filled in.
+    /// The slices still waiting in [from, to), earliest first, with the folder's project filled in
+    /// (`candidate_project`).
     /// Time an entry now covers is cut away; a slice an entry splits in two shows its first part.
     pub fn saved_candidates(&self, from: DateTime<Utc>, to: DateTime<Utc>) -> Result<Vec<Candidate>> {
         let mut st = self.conn().prepare(
@@ -301,7 +310,7 @@ impl Db {
             let Some(first) = free.first() else { continue };
             let (Some(start), Some(end)) = (DateTime::from_timestamp_millis(first.start), DateTime::from_timestamp_millis(first.end)) else { continue };
             let project = match &folder {
-                Some(f) => self.folder_project(f)?,
+                Some(f) => self.candidate_project(f)?,
                 None => None,
             };
             out.push(Candidate { id: Some(id), more_ids: vec![], source, session_id, start, end, folder, provisional_title, project_id: project, name: None, naming_failures: 0 });
