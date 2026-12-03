@@ -290,3 +290,21 @@ fn switching_naming_off_stops_a_day_being_named(cx: &mut TestAppContext) {
     let named = candidates(&app, cx).iter().filter(|c| c.name.is_some()).count();
     assert_eq!(named, 1);
 }
+
+/// The file is what was saved last: a request is not sent once it says naming is off, even if
+/// the app's state has not caught up yet.
+#[gpui::test]
+fn nothing_is_sent_once_the_file_says_naming_is_off(cx: &mut TestAppContext) {
+    let logs = tempfile::tempdir().unwrap();
+    write_log(logs.path(), "s1", "/w/app", today() - Duration::days(1), 0, "設定画面を直して");
+    let (app, cx, f) = open_app_db(cx, |_| {});
+    fake_ai(&f.dir, ANSWER);
+    let path = f.dir.join(track_core::config::FILE);
+    let mut config: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    config["candidateNaming"] = false.into();
+    std::fs::write(&path, config.to_string()).unwrap();
+    start(&app, cx, logs.path(), true, None);
+    let got = candidates(&app, cx);
+    assert_eq!((got[0].name.is_none(), got[0].naming_failures), (true, 0), "not counted as a failure");
+    assert!(ai_input(&f.dir).is_none());
+}

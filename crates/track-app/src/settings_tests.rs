@@ -1213,3 +1213,166 @@ fn candidates_switch_saves_while_no_provider_is_chosen(cx: &mut TestAppContext) 
     wait_io(cx);
     assert_eq!(config_json(&f)["candidatesEnabled"], false);
 }
+
+fn set_text(scx: &mut VisualTestContext, area: &Entity<gpui_component::input::TextareaState>, text: &str) {
+    scx.update(|w, cx| area.update(cx, |t, cx| t.set_value(text.to_string(), w, cx)));
+    scx.run_until_parked();
+}
+
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn naming_settings_are_saved_to_the_db_and_the_config(cx: &mut TestAppContext) {
+    let (app, cx, f) = open_app_db(cx, |_| {});
+    let state = app.read_with(cx, |a, _| a.state.clone());
+    // The file's defaults: candidates and naming on.
+    state.update(cx, |s, _| {
+        let c = &mut s.data.as_mut().unwrap().config;
+        (c.candidates_enabled, c.candidate_naming) = (true, true);
+    });
+    let (mut scx, a) = ai_section(cx);
+    let (title, memo) = a.read_with(&scx, |a, _| (a.title_guide.clone(), a.memo_guide.clone()));
+    assert_eq!(title.read_with(&scx, |t, _| t.value().to_string()), track_core::repo::DEFAULT_TITLE_GUIDE);
+    assert_eq!(memo.read_with(&scx, |t, _| t.value().to_string()), track_core::repo::DEFAULT_MEMO_GUIDE);
+    assert!(scx.debug_bounds("candidate-title-guide").is_some());
+    assert!(scx.debug_bounds("candidate-memo-guide").is_some());
+    set_text(&mut scx, &title, "  短く書く  ");
+    set_text(&mut scx, &memo, "箇条書きで2行");
+    click(&mut scx, "candidate-naming-off");
+    click(&mut scx, "candidate-naming-provider-apple-intelligence");
+    click(&mut scx, "ai-save");
+    wait_io(&mut scx);
+    wait_io(cx);
+    let s = db_settings(&f);
+    assert_eq!((s.candidate_title_guide.as_str(), s.candidate_memo_guide.as_str()), ("短く書く", "箇条書きで2行"));
+    let v = config_json(&f);
+    assert_eq!(v["candidateNaming"], false);
+    assert_eq!(v["candidateNamingProvider"], "apple-intelligence");
+    // The running app reads the switch from its state and the AI from the file: both moved.
+    let config = state.read_with(cx, |s, _| s.data.as_ref().map(|d| d.config.clone())).unwrap();
+    assert!(!config.candidate_naming);
+    assert_eq!(config.candidate_naming_provider, "apple-intelligence");
+    assert!(!state.read_with(cx, |s, _| s.naming_on()), "naming stops at once");
+    assert_eq!(track_core::config::naming_config(&f.data.config()).ai_provider, "apple-intelligence");
+    assert!(scx.debug_bounds("ai-saved").is_some(), "nothing left to save");
+    // Back on: the state follows again.
+    click(&mut scx, "candidate-naming-on");
+    click(&mut scx, "ai-save");
+    wait_io(&mut scx);
+    wait_io(cx);
+    assert!(state.read_with(cx, |s, _| s.naming_on()));
+    assert_eq!(config_json(&f)["candidateNaming"], true);
+}
+
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn the_note_says_where_the_excerpts_go(cx: &mut TestAppContext) {
+    let (_app, cx, f) = open_app_db(cx, |_| {});
+    std::fs::write(f.dir.join(track_core::config::FILE), serde_json::json!({"aiProvider": "codex"}).to_string()).unwrap();
+    let (mut scx, a) = ai_section(cx);
+    assert!(scx.debug_bounds("candidate-naming-note").is_some());
+    assert_eq!(a.read_with(&scx, |a, _| a.naming_note()), Some("会話の抜粋を、その AI に送ります。"), "same as above: codex");
+    click(&mut scx, "candidate-naming-provider-apple-intelligence");
+    assert_eq!(a.read_with(&scx, |a, _| a.naming_note()), Some("外には送りませんが、直す前提の出来です。"));
+    click(&mut scx, "candidate-naming-provider-same");
+    assert_eq!(a.read_with(&scx, |a, _| a.naming_note()), Some("会話の抜粋を、その AI に送ります。"));
+    // 「上の設定と同じ」 follows the draft above, before it is saved.
+    click(&mut scx, "ai-provider-apple-intelligence");
+    assert_eq!(a.read_with(&scx, |a, _| a.naming_note()), Some("外には送りませんが、直す前提の出来です。"));
+    // Nothing chosen anywhere: no note.
+    scx.update(|_, cx| a.update(cx, |a, cx| {
+        a.provider = String::new();
+        cx.notify();
+    }));
+    scx.run_until_parked();
+    assert_eq!(a.read_with(&scx, |a, _| a.naming_note()), None);
+    assert!(scx.debug_bounds("candidate-naming-note").is_none());
+}
+
+#[gpui::test]
+fn an_empty_title_guide_cannot_be_saved(cx: &mut TestAppContext) {
+    let (_app, cx, f) = open_app_db(cx, |_| {});
+    let (mut scx, a) = ai_section(cx);
+    let (title, memo) = a.read_with(&scx, |a, _| (a.title_guide.clone(), a.memo_guide.clone()));
+    set_text(&mut scx, &title, "   ");
+    assert_eq!(a.read_with(&scx, |a, cx| a.validation(cx)), Some("タイトルの書き方を入力してください"));
+    assert!(scx.debug_bounds("ai-error").is_some());
+    click(&mut scx, "ai-save");
+    wait_io(&mut scx);
+    assert_eq!(db_settings(&f).candidate_title_guide, track_core::repo::DEFAULT_TITLE_GUIDE, "nothing saved");
+    set_text(&mut scx, &title, "短く");
+    set_text(&mut scx, &memo, "");
+    assert_eq!(a.read_with(&scx, |a, cx| a.validation(cx)), Some("メモの書き方を入力してください"));
+}
+
+#[gpui::test]
+fn discard_restores_the_guides(cx: &mut TestAppContext) {
+    let (_app, cx, _f) = open_app_db(cx, |_| {});
+    let (mut scx, a) = ai_section(cx);
+    let (title, memo) = a.read_with(&scx, |a, _| (a.title_guide.clone(), a.memo_guide.clone()));
+    set_text(&mut scx, &title, "別のタイトル");
+    set_text(&mut scx, &memo, "別のメモ");
+    click(&mut scx, "candidate-naming-off");
+    click(&mut scx, "candidate-naming-provider-codex");
+    assert!(scx.debug_bounds("ai-discard").is_some());
+    click(&mut scx, "ai-discard");
+    scx.run_until_parked();
+    assert_eq!(title.read_with(&scx, |t, _| t.value().to_string()), track_core::repo::DEFAULT_TITLE_GUIDE);
+    assert_eq!(memo.read_with(&scx, |t, _| t.value().to_string()), track_core::repo::DEFAULT_MEMO_GUIDE);
+    assert_eq!(a.read_with(&scx, |a, _| (a.candidate_naming, a.naming_provider.clone())), (true, String::new()));
+    assert!(scx.debug_bounds("ai-saved").is_some(), "nothing left to save");
+}
+
+#[gpui::test]
+fn naming_items_cannot_be_changed_while_candidates_are_off(cx: &mut TestAppContext) {
+    let (_app, cx, _f) = open_app_db(cx, |_| {});
+    let (mut scx, a) = ai_section(cx);
+    click(&mut scx, "candidates-enabled-off");
+    click(&mut scx, "candidate-naming-off");
+    click(&mut scx, "candidate-naming-provider-codex");
+    assert_eq!(a.read_with(&scx, |a, _| (a.candidate_naming, a.naming_provider.clone())), (true, String::new()));
+}
+
+/// Windows starts with no provider chosen: the naming items save all the same.
+#[gpui::test]
+fn naming_settings_save_while_no_provider_is_chosen(cx: &mut TestAppContext) {
+    let (_app, cx, f) = open_app_db(cx, |_| {});
+    let (mut scx, a) = ai_section(cx);
+    scx.update(|_, cx| a.update(cx, |a, cx| {
+        a.provider = String::new();
+        cx.notify();
+    }));
+    scx.run_until_parked();
+    let title = a.read_with(&scx, |a, _| a.title_guide.clone());
+    set_text(&mut scx, &title, "短く");
+    click(&mut scx, "candidate-naming-off");
+    click(&mut scx, "ai-save");
+    wait_io(&mut scx);
+    wait_io(cx);
+    assert_eq!(config_json(&f)["candidateNaming"], false);
+    assert_eq!(db_settings(&f).candidate_title_guide, "短く");
+}
+
+/// Naming's switch is read from the state, its AI from the file: saving puts the new switch into
+/// the state as soon as the file is written, before the app's re-read (`refresh_all`) ends.
+#[gpui::test]
+fn the_naming_switch_reaches_the_state_with_the_file(cx: &mut TestAppContext) {
+    let (app, cx, _f) = open_app_db(cx, |_| {});
+    let (mut scx, _a) = ai_section(cx);
+    let state = app.read_with(cx, |a, _| a.state.clone());
+    // The file's defaults: candidates and naming on.
+    state.update(cx, |s, _| {
+        let c = &mut s.data.as_mut().unwrap().config;
+        (c.candidates_enabled, c.candidate_naming) = (true, true);
+    });
+    assert!(state.read_with(cx, |s, _| s.naming_on()));
+    let before = state.read_with(cx, |s, _| s.reloads);
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let log = seen.clone();
+    let _watch = cx.update(|_, cx| cx.observe(&state, move |s, cx| log.borrow_mut().push((s.read(cx).naming_on(), s.read(cx).reloads))));
+    click(&mut scx, "candidate-naming-off");
+    click(&mut scx, "ai-save");
+    wait_io(&mut scx);
+    wait_io(cx);
+    let first_off = seen.borrow().iter().find(|(on, _)| !on).map(|&(_, reloads)| reloads);
+    assert_eq!(first_off, Some(before), "switched off before the re-read: {:?}", seen.borrow());
+}

@@ -476,6 +476,9 @@ impl DataClient {
             Ok((settings, projects))
         });
         let config = track_core::config::naming_config(&self.config());
+        // The file is what the settings saved last (the app's state follows it a moment later):
+        // once it says naming is off, nothing is sent (and nothing counted).
+        let switched_off = !(config.candidates_enabled && config.candidate_naming);
         let this = self.clone();
         // Tests: the whole request counts as one unanswered call (the AI thread is outside the DB's count).
         #[cfg(test)]
@@ -483,6 +486,9 @@ impl DataClient {
         async move {
             #[cfg(test)]
             let _pending = pending;
+            if switched_off {
+                return Err(DataError { code: AI_UNAVAILABLE.into(), message: "候補の名前付けは切られています。".into() });
+            }
             // Nothing read means nothing saved either: the caller stops rather than asking again.
             let (settings, projects) = inputs.await.map_err(|e| DataError { code: NOT_SAVED.into(), message: e.message })?;
             let (tx, rx) = async_channel::bounded(1);

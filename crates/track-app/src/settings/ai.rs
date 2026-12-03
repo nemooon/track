@@ -14,6 +14,12 @@ use std::time::Duration;
 use track_core::ai::models::{CodexModelCatalog, codex_models, default_codex_home};
 use track_core::ai::{AiStatus, provider_from_config};
 use track_core::config::{Config, ConfigPatch};
+use track_core::model::SettingsPatch;
+
+/// The guides saved in the DB (empty until the app's data has loaded).
+fn saved_guides(state: &Entity<AppState>, cx: &gpui::App) -> (String, String) {
+    state.read(cx).data.as_ref().map(|d| (d.settings.candidate_title_guide.clone(), d.settings.candidate_memo_guide.clone())).unwrap_or_default()
+}
 
 /// The choices, by key and label; Apple Intelligence only on macOS (`track_core::config::PROVIDERS`).
 const PROVIDERS: [(&str, &str); 3] = [("apple-intelligence", "Apple Intelligence"), ("codex", "Codex"), ("custom-command", "カスタムコマンド")];
@@ -56,6 +62,15 @@ pub struct AiSettings {
     pub command_args: Entity<TextareaState>,
     /// 「AI との会話から候補を出す」
     pub candidates_enabled: bool,
+    /// 「候補にタイトルとメモを付ける」
+    pub candidate_naming: bool,
+    /// 「名前付けに使う AI」 (`""` = 上の設定と同じ).
+    pub naming_provider: String,
+    /// 「タイトルの書き方」「メモの書き方」, saved to the DB's `Settings`.
+    pub title_guide: Entity<TextareaState>,
+    pub memo_guide: Entity<TextareaState>,
+    /// The saved guides last put into the editors; an editor still showing them follows the DB.
+    guides_shown: (String, String),
     saved: Config,
     pub status: Option<AiStatus>,
     pub models: Option<CodexModelCatalog>,
@@ -82,6 +97,28 @@ impl AiSettings {
         let command_executable = input(&saved.ai_command_executable, "/path/to/command", window, cx);
         let command_args = cx.new(|cx| TextareaState::new(window, cx).rows(4).default_value(saved.ai_command_args.join("\n")));
         cx.observe(&command_args, |_, _, cx| cx.notify()).detach();
+        let guides = saved_guides(&state, cx);
+        let guide = |v: &str, window: &mut Window, cx: &mut Context<Self>| {
+            let e = cx.new(|cx| TextareaState::new(window, cx).rows(3).default_value(v.to_string()));
+            cx.observe(&e, |_, _, cx| cx.notify()).detach();
+            e
+        };
+        let title_guide = guide(&guides.0, window, cx);
+        let memo_guide = guide(&guides.1, window, cx);
+        // Untouched editors follow the saved guides (they may load after the window opens).
+        cx.observe_in(&state, window, |this: &mut Self, _, window, cx| {
+            let saved = saved_guides(&this.state, cx);
+            let (title, memo) = (this.title_guide.read(cx).value().to_string(), this.memo_guide.read(cx).value().to_string());
+            if title == this.guides_shown.0 && saved.0 != this.guides_shown.0 {
+                this.title_guide.update(cx, |t, cx| t.set_value(saved.0.clone(), window, cx));
+                this.guides_shown.0 = saved.0;
+            }
+            if memo == this.guides_shown.1 && saved.1 != this.guides_shown.1 {
+                this.memo_guide.update(cx, |t, cx| t.set_value(saved.1.clone(), window, cx));
+                this.guides_shown.1 = saved.1;
+            }
+        })
+        .detach();
         let mut s = AiSettings {
             state,
             provider: saved.ai_provider.clone(),
@@ -92,6 +129,11 @@ impl AiSettings {
             command_executable,
             command_args,
             candidates_enabled: saved.candidates_enabled,
+            candidate_naming: saved.candidate_naming,
+            naming_provider: saved.candidate_naming_provider.clone(),
+            title_guide,
+            memo_guide,
+            guides_shown: guides,
             saved,
             status: None,
             models: None,
@@ -117,11 +159,18 @@ impl AiSettings {
             ai_command_executable: Some(self.command_executable.read(cx).value().trim().to_string()),
             ai_command_args: Some(args_from_text(&self.command_args.read(cx).value())),
             candidates_enabled: Some(self.candidates_enabled),
+            candidate_naming: Some(self.candidate_naming),
+            candidate_naming_provider: Some(self.naming_provider.clone()),
             ..Default::default()
         }
     }
 
-    fn dirty(&self, cx: &gpui::App) -> bool {
+    /// The guides as they would be saved (trimmed, like the DB does).
+    fn guides(&self, cx: &gpui::App) -> (String, String) {
+        (self.title_guide.read(cx).value().trim().to_string(), self.memo_guide.read(cx).value().trim().to_string())
+    }
+
+    fn config_dirty(&self, cx: &gpui::App) -> bool {
         let d = self.draft(cx);
         let s = &self.saved;
         d.ai_provider.as_deref().is_some_and(|p| p != s.ai_provider)
@@ -130,17 +179,43 @@ impl AiSettings {
             || d.ai_command_executable.as_deref() != Some(s.ai_command_executable.as_str())
             || d.ai_command_args.as_ref() != Some(&s.ai_command_args)
             || d.candidates_enabled != Some(s.candidates_enabled)
+            || d.candidate_naming != Some(s.candidate_naming)
+            || d.candidate_naming_provider.as_deref() != Some(s.candidate_naming_provider.as_str())
+    }
+
+    fn guides_dirty(&self, cx: &gpui::App) -> bool {
+        self.guides(cx) != saved_guides(&self.state, cx)
+    }
+
+    fn dirty(&self, cx: &gpui::App) -> bool {
+        self.config_dirty(cx) || self.guides_dirty(cx)
     }
 
     /// Checks before saving.
-    fn validation(&self, cx: &gpui::App) -> Option<&'static str> {
+    pub fn validation(&self, cx: &gpui::App) -> Option<&'static str> {
         let d = self.draft(cx);
+        let (title, memo) = self.guides(cx);
         if self.provider == "custom-command" && d.ai_command_executable.as_deref().unwrap_or("").is_empty() {
             Some("実行するコマンドを指定してください")
         } else if d.ai_command_args.as_ref().is_some_and(|a| a.len() > 32) {
             Some("引数は32個以内で指定してください")
+        } else if title.is_empty() {
+            Some("タイトルの書き方を入力してください")
+        } else if memo.is_empty() {
+            Some("メモの書き方を入力してください")
         } else {
             None
+        }
+    }
+
+    /// The line under the naming AI: where the excerpts go, for the AI naming would use with the
+    /// draft as it stands (「上の設定と同じ」 = the provider chosen above). None while neither is chosen.
+    pub fn naming_note(&self) -> Option<&'static str> {
+        let ai = if self.naming_provider.is_empty() { &self.provider } else { &self.naming_provider };
+        match ai.as_str() {
+            "" => None,
+            "apple-intelligence" => Some("外には送りませんが、直す前提の出来です。"),
+            _ => Some("会話の抜粋を、その AI に送ります。"),
         }
     }
 
@@ -198,6 +273,12 @@ impl AiSettings {
         self.command_executable.update(cx, |i, cx| i.set_value(s.ai_command_executable.clone(), window, cx));
         self.command_args.update(cx, |i, cx| i.set_value(s.ai_command_args.join("\n"), window, cx));
         self.candidates_enabled = s.candidates_enabled;
+        self.candidate_naming = s.candidate_naming;
+        self.naming_provider = s.candidate_naming_provider.clone();
+        let guides = saved_guides(&self.state, cx);
+        self.title_guide.update(cx, |t, cx| t.set_value(guides.0.clone(), window, cx));
+        self.memo_guide.update(cx, |t, cx| t.set_value(guides.1.clone(), window, cx));
+        self.guides_shown = guides;
         self.save_error = None;
         cx.notify();
     }
@@ -207,23 +288,57 @@ impl AiSettings {
             return;
         }
         self.saving = true;
-        let fut = self.state.read(cx).api.save_config(self.draft(cx));
+        // One 「変更を保存」 saves both: the config file and the guides in the DB.
+        let api = self.state.read(cx).api.clone();
+        let config = self.config_dirty(cx).then(|| api.save_config(self.draft(cx)));
+        let (title, memo) = self.guides(cx);
+        let guides = self.guides_dirty(cx).then(|| api.update_settings(SettingsPatch { candidate_title_guide: Some(title), candidate_memo_guide: Some(memo), ..Default::default() }));
         cx.spawn(async move |this, cx| {
-            let result = fut.await;
+            let config = match config {
+                Some(f) => Some(f.await),
+                None => None,
+            };
+            let guides = match guides {
+                Some(f) => Some(f.await),
+                None => None,
+            };
             let _ = this.update(cx, |this, cx| {
                 this.saving = false;
-                match result {
-                    Ok(c) => {
+                let mut errors = vec![];
+                let mut saved_any = false;
+                match config {
+                    Some(Ok(c)) => {
                         let codex_changed = c.ai_codex_executable != this.saved.ai_codex_executable;
+                        // The running app reads naming's switch from its state and naming's AI from
+                        // the file: put the new config into the state now, not when the re-read ends.
+                        let app_config = c.app_config();
+                        this.state.update(cx, |s, cx| {
+                            if let Some(d) = s.data.as_mut() {
+                                d.config = app_config;
+                            }
+                            cx.notify();
+                        });
                         this.saved = c;
-                        this.save_error = None;
                         this.refresh_status(cx);
                         if this.provider == "codex" && (codex_changed || this.models.is_none()) {
                             this.start_models(cx);
                         }
-                        this.state.update(cx, |s, cx| s.refresh_all(cx));
+                        saved_any = true;
                     }
-                    Err(e) => this.save_error = Some(e.message),
+                    Some(Err(e)) => errors.push(e.message),
+                    None => {}
+                }
+                match guides {
+                    Some(Ok(s)) => {
+                        this.guides_shown = (s.candidate_title_guide, s.candidate_memo_guide);
+                        saved_any = true;
+                    }
+                    Some(Err(e)) => errors.push(e.message),
+                    None => {}
+                }
+                this.save_error = (!errors.is_empty()).then(|| errors.join(" "));
+                if saved_any {
+                    this.state.update(cx, |s, cx| s.refresh_all(cx));
                 }
                 cx.notify();
             });
@@ -259,6 +374,45 @@ impl AiSettings {
             let model = self.codex_model.clone();
             select.update(cx, |s, cx| s.set_selected_value(&model, window, cx));
         }
+    }
+
+    /// The naming items under the candidates switch: faded and fixed while candidates are off.
+    fn render_naming(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = palette(cx);
+        let locked = !self.candidates_enabled;
+        let naming = div().flex().child(crate::ui::controls::group(&p).children([(true, "candidate-naming-on", "付ける"), (false, "candidate-naming-off", "付けない")].map(|(on, id, label)| {
+            crate::ui::controls::button(&p, id, self.candidate_naming == on, false).debug_selector(move || id.into()).child(label).when(!locked, |b| {
+                b.on_click(cx.listener(move |this, _, _, cx| {
+                    this.candidate_naming = on;
+                    cx.notify();
+                }))
+            })
+        })));
+        let choices = std::iter::once(&("", "上の設定と同じ")).chain(offered_providers());
+        let providers = div().flex().child(crate::ui::controls::group(&p).children(choices.map(|(key, label)| {
+            let id = if key.is_empty() { "candidate-naming-provider-same".to_string() } else { format!("candidate-naming-provider-{key}") };
+            let sel = id.clone();
+            let key = key.to_string();
+            crate::ui::controls::button(&p, SharedString::from(id), self.naming_provider == key, false).debug_selector(move || sel.clone()).child(*label).when(!locked, |b| {
+                b.on_click(cx.listener(move |this, _, _, cx| {
+                    this.naming_provider = key.clone();
+                    cx.notify();
+                }))
+            })
+        })));
+        let provider_control = div().flex().flex_col().gap_2().child(providers).when_some(self.naming_note(), |d, note| {
+            d.child(div().debug_selector(|| "candidate-naming-note".into()).text_xs().text_color(p.text_muted).child(note))
+        });
+        let guide = |id: &'static str, area: &Entity<TextareaState>| div().debug_selector(move || id.into()).h(px(80.)).child(Textarea::new(area).h_full().disabled(locked));
+        div()
+            .flex()
+            .flex_col()
+            .gap_5()
+            .when(locked, |d| d.opacity(0.4))
+            .child(form::field(p, "ai-field-candidate-naming", "候補にタイトルとメモを付ける", "候補ごとに、AI が会話の抜粋からタイトルとメモを考えます。", naming))
+            .child(form::field(p, "ai-field-candidate-naming-provider", "名前付けに使う AI", "上の設定と別の AI を使うときに選びます。", provider_control))
+            .child(form::field(p, "ai-field-candidate-title-guide", "タイトルの書き方", "AI にタイトルの付け方を伝えます。", guide("candidate-title-guide", &self.title_guide)))
+            .child(form::field(p, "ai-field-candidate-memo-guide", "メモの書き方", "AI にメモの書き方を伝えます。", guide("candidate-memo-guide", &self.memo_guide)))
     }
 
     fn render_codex(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -367,13 +521,15 @@ impl Render for AiSettings {
             }))
         })));
         root = root.child(
-            form::section(p, "ai-section-candidates", "会話からの候補", "Claude Code と Codex の会話ログを読み、まだ登録していない稼働をカレンダーに候補として出します。", false).child(form::field(
-                p,
-                "ai-field-candidates",
-                "AI との会話から候補を出す",
-                "読むのはこの端末の中の会話ログだけです。外には何も送りません。",
-                candidates,
-            )),
+            form::section(p, "ai-section-candidates", "会話からの候補", "Claude Code と Codex の会話ログを読み、まだ登録していない稼働をカレンダーに候補として出します。", false)
+                .child(form::field(
+                    p,
+                    "ai-field-candidates",
+                    "AI との会話から候補を出す",
+                    "読むのはこの端末の中の会話ログだけです。外には何も送りません。",
+                    candidates,
+                ))
+                .child(self.render_naming(cx)),
         );
         let status = (!dirty).then(|| self.status.clone()).flatten();
         root.when(validation.is_some() || status.is_some(), |d| {
