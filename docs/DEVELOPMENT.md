@@ -154,8 +154,14 @@ AI との会話ログから見つけた未登録の時間を、カレンダー�
 - `track-core/src/candidates/sync.rs` — `sync_day`。閉じた集まり（重なりでつながった区間がすべて30分あいたもの）の配分を保存し、その日の候補を返す。保存した配分は計算し直さない
 - `track-core/src/repo/candidates.rs` — 表 `CandidateWindow`・`CandidateSlice`・`FolderProject`（マイグレーション `0018`）と、登録・捨てる。同じ作業フォルダの隣り合う枠を1つの候補にまとめる（`merge_neighbours`。保存は会話ごとのまま）。フォルダのプロジェクトは、選んで登録したときと、起動のたびに一度の過去の登録からの学習（`learn_folder_projects`）で覚える
 - `track-app/src/candidates.rs` — 5分ごと、ウインドウが前に出たとき、出ている期間が変わったときに読み直し、`AppState::candidates` を入れ替える
+- `track-core/src/candidates/excerpt.rs` — 名前付けに渡す抜粋。候補の区間の実際の時間から、発言を均等に最大10通（1通450文字まで）選ぶ
+- `track-core/src/candidates/naming.rs` — `name_candidate`。AI にタイトル・メモ（Codex・カスタムコマンドはプロジェクトの推測も）を書かせ、後始末（`tidy_title`・`tidy_memo`）と秘密の値の検査（`looks_secret`。当たれば `flagged`）をする。Apple Intelligence はタイトルとメモを別々に頼み、推測はしない。利用者の書き方の文は DB の `Settings`（`candidateTitleGuide`・`candidateMemoGuide`）、変えられない決まりはコードにある
+- 表 `CandidateName`（マイグレーション `0019`）— 表示上の候補ごとの名前。鍵は、その候補をなす `CandidateSlice` の id を並べたもの（`name_key`）。失敗の回数もここに持つ
+- `track-app/src/naming.rs` — 裏で1件ずつ名前を付ける（AI を呼ぶのは一度に1つ）。自動は今日とその前の3日の閉じた候補だけ。入・切と使う AI は `gpui-config.json`（`candidateNaming`・`candidateNamingProvider`。空は上の AI の設定と同じ）
+- `track-app/src/calendar/register_all.rs` — 「まとめて登録」。対象は `bulk_ready`（保存済み・プロジェクトあり・名前あり・印なし）
 - 自動実行の会話（Codex の `thread_source: automation`・`source: exec`、Claude Code の `entrypoint: sdk-cli`）は候補にしない。`track-cli prepare` にも同じ決まりが効く
-- テストは実際の `~/.claude`・`~/.codex` を読まない（`AppState::scan_env` が `None` のあいだは何も読まない）
+- テストは実際の `~/.claude`・`~/.codex` を読まず、実際の AI も呼ばない（`AppState::scan_env` が `None` のあいだは何も読まない。AI は `testing::fake_ai`）
+- 開発用コピーの AI が Codex のまま起動すると、名前付けが会話の抜粋を Codex に送る。試すときは、先に `~/.track-gpui/gpui-config.json` の `candidateNamingProvider` を `apple-intelligence` にするか、`candidateNaming` を `false` にする
 
 ## 休暇と終日
 
