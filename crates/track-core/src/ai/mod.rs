@@ -94,9 +94,33 @@ projectIdはプロジェクトの候補にあるIDから最も当てはまるも
     }
 }
 
-/// The prompt sent to the provider.
+/// The prompt sent to the provider. A closing `</input>` inside the input (in any case, with
+/// spaces) is made harmless first, so the input cannot end its own tag.
 pub fn build_prompt(mode: AiMode, input: &str) -> String {
-    format!("{}\n\nツール、ファイル、ネットワークは使わず、以下の入力だけから回答してください。\n\n<input>\n{input}\n</input>", mode.instructions())
+    format!("{}\n\nツール、ファイル、ネットワークは使わず、以下の入力だけから回答してください。\n\n<input>\n{}\n</input>", mode.instructions(), defuse_closing_tag(input))
+}
+
+/// `</input>` (also `< / INPUT >` and the like) written as `＜/input＞`.
+fn defuse_closing_tag(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(i) = rest.find('<') {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + 1..];
+        let tail = after.trim_start().strip_prefix('/').map(str::trim_start).and_then(|t| t.get(..5).filter(|w| w.eq_ignore_ascii_case("input")).map(|_| t[5..].trim_start())).and_then(|t| t.strip_prefix('>'));
+        match tail {
+            Some(t) => {
+                out.push_str("＜/input＞");
+                rest = t;
+            }
+            None => {
+                out.push('<');
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 #[derive(Debug, Clone, PartialEq)]
