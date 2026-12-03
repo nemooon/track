@@ -270,6 +270,12 @@ impl DataClient {
         self.call("register_candidate", move |db| db.register_candidate(&ids, body))
     }
 
+    /// `register_candidate`; with `teach` false the folder does not learn the project (see
+    /// `Db::register_candidate_as`).
+    pub fn register_candidate_as(&self, ids: Vec<String>, body: NewEntry, teach: bool) -> impl Future<Output = DataResult<TimeEntry>> + Send + 'static {
+        self.call("register_candidate", move |db| db.register_candidate_as(&ids, body, teach))
+    }
+
     /// Registers the named candidates with a known project in one go (see
     /// `Db::register_ready_candidates`): the entries made, and (title, reason) for each that failed.
     pub fn register_ready_candidates(&self, candidates: Vec<Candidate>) -> impl Future<Output = DataResult<track_core::repo::candidates::BulkRegistration>> + Send + 'static {

@@ -80,10 +80,21 @@ pub fn name_key(c: &Candidate) -> Option<String> {
     Some(ids.join(","))
 }
 
-/// Ready to be registered in bulk: saved, named, not flagged, and its folder has a known project
-/// (a project only the AI guessed does not count).
-pub fn bulk_ready(c: &Candidate) -> bool {
-    c.id.is_some() && c.project_id.is_some() && c.name.as_ref().is_some_and(|n| !n.flagged)
+/// The project a candidate is registered to in bulk, and whether it is the AI's guess: its
+/// folder's project, else the project the AI guessed when `live` (in the list, not archived) says
+/// it is still there.
+pub fn bulk_project(c: &Candidate, live: impl Fn(&str) -> bool) -> Option<(String, bool)> {
+    if let Some(p) = &c.project_id {
+        return Some((p.clone(), false));
+    }
+    let guess = c.name.as_ref()?.guessed_project_id.as_ref()?;
+    live(guess).then(|| (guess.clone(), true))
+}
+
+/// Ready to be registered in bulk: saved, named, not flagged, and with a project (`bulk_project`:
+/// the folder's, or the AI's guess of a live project).
+pub fn bulk_ready(c: &Candidate, live: impl Fn(&str) -> bool) -> bool {
+    c.id.is_some() && c.name.as_ref().is_some_and(|n| !n.flagged) && bulk_project(c, live).is_some()
 }
 
 /// What `Db::register_ready_candidates` did: the entries made, and (title, reason) for each
@@ -323,9 +334,15 @@ impl Db {
     /// `input` as edited, and remembers its project for their folder. An entry already on that
     /// time refuses it; so does a slice that is no longer waiting. Either way nothing changes.
     pub fn register_candidate(&mut self, ids: &[String], input: NewEntry) -> Result<TimeEntry> {
+        self.register_candidate_as(ids, input, true)
+    }
+
+    /// `register_candidate`; with `teach` false the folder does not learn the project (a guess
+    /// of the AI registered in bulk, which nobody looked at).
+    pub fn register_candidate_as(&mut self, ids: &[String], input: NewEntry, teach: bool) -> Result<TimeEntry> {
         self.ensure_writable()?;
         self.conn().execute_batch("BEGIN IMMEDIATE")?;
-        let result = self.register_candidate_locked(ids, input);
+        let result = self.register_candidate_locked(ids, input, teach);
         let end = if result.is_ok() { "COMMIT" } else { "ROLLBACK" };
         if let Err(e) = self.conn().execute_batch(end) {
             let _ = self.conn().execute_batch("ROLLBACK");
@@ -334,7 +351,7 @@ impl Db {
         result
     }
 
-    fn register_candidate_locked(&mut self, ids: &[String], input: NewEntry) -> Result<TimeEntry> {
+    fn register_candidate_locked(&mut self, ids: &[String], input: NewEntry, teach: bool) -> Result<TimeEntry> {
         let mut first: Option<(String, String, Option<String>)> = None;
         for id in ids {
             let row: Option<(String, String, Option<String>)> = self
@@ -357,23 +374,26 @@ impl Db {
             self.conn().execute(r#"UPDATE "CandidateSlice" SET state = 'registered', entryId = ?1 WHERE id = ?2"#, params![entry.id, id])?;
         }
         // Registered without a project teaches nothing: the folder keeps what it knew.
-        if let (Some(folder), Some(project)) = (folder, project_id) {
+        if let (true, Some(folder), Some(project)) = (teach, folder, project_id) {
             self.set_folder_project(&folder, &project)?;
         }
         Ok(entry)
     }
 
     /// Registers every `bulk_ready` candidate as it stands: the AI's title and memo, the folder's
-    /// project, the candidate's time. Each one is its own registration, so one that fails (an
-    /// entry already on its time, a slice gone) leaves the others; those come back as (its
-    /// title, the reason). Candidates that are not ready are passed over.
+    /// project (else the AI's guess, which the folder does not learn), the candidate's time. Each
+    /// one is its own registration, so one that fails (an entry already on its time, a slice
+    /// gone) leaves the others; those come back as (its title, the reason). Candidates that are
+    /// not ready are passed over.
     pub fn register_ready_candidates(&mut self, candidates: &[Candidate]) -> Result<BulkRegistration> {
+        let live: std::collections::HashSet<String> = self.projects(false)?.into_iter().map(|p| p.id).collect();
+        let is_live = |id: &str| live.contains(id);
         let (mut made, mut failed) = (Vec::new(), Vec::new());
-        for c in candidates.iter().filter(|c| bulk_ready(c)) {
-            let Some(name) = &c.name else { continue };
+        for c in candidates.iter().filter(|c| bulk_ready(c, is_live)) {
+            let (Some(name), Some((project, guessed))) = (&c.name, bulk_project(c, is_live)) else { continue };
             let ids: Vec<String> = c.id.iter().chain(&c.more_ids).cloned().collect();
-            let input = NewEntry { project_id: c.project_id.clone(), start: c.start, end: c.end, title: Some(name.title.clone()), note: name.memo.clone(), ..Default::default() };
-            match self.register_candidate(&ids, input) {
+            let input = NewEntry { project_id: Some(project), start: c.start, end: c.end, title: Some(name.title.clone()), note: name.memo.clone(), ..Default::default() };
+            match self.register_candidate_as(&ids, input, !guessed) {
                 Ok(entry) => made.push(entry),
                 Err(e) => failed.push((name.title.clone(), e.to_string())),
             }

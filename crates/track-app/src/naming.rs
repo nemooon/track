@@ -60,6 +60,12 @@ pub(crate) enum Outcome {
 }
 
 impl AppState {
+    /// `id` is one of the projects offered (not archived): a guess of the AI for it is shown and
+    /// registered in bulk.
+    pub(crate) fn has_project(&self, id: &str) -> bool {
+        self.data.as_ref().is_some_and(|d| d.projects.iter().any(|p| p.id == id))
+    }
+
     /// Naming is on (and so are the candidates).
     pub(crate) fn naming_on(&self) -> bool {
         self.data.as_ref().is_some_and(|d| d.config.candidates_enabled && d.config.candidate_naming)

@@ -1809,11 +1809,13 @@ fn the_button_shows_only_with_something_to_register(cx: &mut TestAppContext) {
     let mut unnamed = candidate(Some("c1"), "s1", (13, 0), (14, 0));
     unnamed.project_id = Some("p1".into());
     let mut guessed = candidate(Some("c2"), "s2", (14, 0), (15, 0));
-    guessed.name = named("推測だけ", None, Some("p1"), false);
+    guessed.name = named("推測だけ", None, Some("gone"), false);
+    let mut no_project = candidate(Some("c6"), "s6", (18, 0), (18, 30));
+    no_project.name = named("プロジェクトなし", None, None, false);
     let mut flagged = candidate(Some("c3"), "s3", (15, 0), (16, 0));
     flagged.project_id = Some("p1".into());
     flagged.name = named("鍵 sk-xxxx", None, None, true);
-    show_candidates(&app, cx, vec![unnamed.clone(), guessed.clone(), flagged.clone()]);
+    show_candidates(&app, cx, vec![unnamed.clone(), guessed.clone(), no_project.clone(), flagged.clone()]);
     assert!(cx.debug_bounds("candidates-register-all").is_none(), "nothing ready as it stands");
     assert_eq!(register_all_texts(&app, cx), None);
     let ready = |id: &str, session: &str, from: (u32, u32), to: (u32, u32)| {
@@ -1822,9 +1824,11 @@ fn the_button_shows_only_with_something_to_register(cx: &mut TestAppContext) {
         c.name = named("設計", None, None, false);
         c
     };
-    show_candidates(&app, cx, vec![unnamed, guessed, flagged, ready("c4", "s4", (16, 0), (17, 0)), ready("c5", "s5", (17, 0), (17, 30))]);
+    let mut guessed_live = candidate(Some("c7"), "s7", (19, 0), (19, 30));
+    guessed_live.name = named("推測", None, Some("p2"), false);
+    show_candidates(&app, cx, vec![unnamed, guessed, no_project, flagged, ready("c4", "s4", (16, 0), (17, 0)), ready("c5", "s5", (17, 0), (17, 30)), guessed_live]);
     assert!(cx.debug_bounds("candidates-register-all").is_some());
-    assert_eq!(register_all_texts(&app, cx).unwrap().0, "まとめて登録（2）");
+    assert_eq!(register_all_texts(&app, cx).unwrap().0, "まとめて登録（3）", "the guess of a project in the list counts");
 }
 
 #[gpui::test]
@@ -2040,28 +2044,76 @@ fn a_flagged_name_is_not_registered(cx: &mut TestAppContext) {
     assert_eq!(errors_told(&app, cx), vec!["2件は登録できませんでした：秘密の値かもしれない文字列があります".to_string()]);
 }
 
-#[gpui::test]
-fn candidates_without_a_project_are_not_named_here(cx: &mut TestAppContext) {
-    let (app, cx, f, ids) = setup_to_name(cx, AI_NAME, true);
-    // The folder's project is forgotten: only the AI could guess one.
+/// `setup_to_name`, with the folder's project forgotten: no candidate has a project of its own.
+fn setup_without_folder<'a>(cx: &'a mut TestAppContext, answer: &str, naming: bool) -> (gpui::Entity<crate::app::TrackApp>, &'a mut gpui::VisualTestContext, Fixture, Vec<String>) {
+    let (app, cx, f, ids) = setup_to_name(cx, answer, naming);
     f.db().conn().execute(r#"DELETE FROM "FolderProject""#, []).unwrap();
     app.update(cx, |a, cx| a.state.update(cx, |s, cx| s.refresh_candidates(cx)));
     wait_io(cx);
-    assert_eq!(register_all_texts(&app, cx), None, "nothing ready: no project anywhere");
-    // With the named one's project known again (a stale read), only it is registered.
-    let mut all = app.read_with(cx, |a, cx| a.state.read(cx).candidates.clone());
-    for c in all.iter_mut().filter(|c| c.id.as_deref() == Some(ids[0].as_str())) {
-        c.project_id = Some("p1".into());
-    }
-    show_candidates(&app, cx, all);
+    assert!(app.read_with(cx, |a, cx| a.state.read(cx).candidates.iter().all(|c| c.project_id.is_none())));
+    (app, cx, f, ids)
+}
+
+#[gpui::test]
+fn a_named_candidate_with_a_guessed_project_is_registered_to_it(cx: &mut TestAppContext) {
+    let (app, cx, f, ids) = setup_without_folder(cx, AI_NAME, false);
+    f.db().save_candidate_name(&ids[0], &track_core::candidates::Name { title: "設計".into(), memo: None, project_id: Some("p2".into()), flagged: false }).unwrap();
+    app.update(cx, |a, cx| a.state.update(cx, |s, cx| s.refresh_candidates(cx)));
+    wait_io(cx);
     let (label, _, note) = register_all_texts(&app, cx).unwrap();
     assert_eq!((label.as_str(), note), ("まとめて登録（1）", None));
     click(cx, "candidates-register-all");
-    assert!(cx.debug_bounds("candidates-register-all-naming-note").is_none());
     click(cx, "candidates-register-all-confirm");
     settle_registering(&app, cx);
-    assert_eq!(ai_calls(&f), 0);
-    assert_eq!(slice_state(&f, &ids[0]), "registered");
+    let made: Vec<_> = entries_on_the_12th(&f).into_iter().filter(|e| e.id != "a").map(|e| (e.title, e.project_id)).collect();
+    assert_eq!(made, vec![(Some("設計".to_string()), Some("p2".to_string()))]);
+    assert_eq!(f.db().folder_project("/w/app").unwrap(), None, "a guess is not learnt for the folder");
+}
+
+#[gpui::test]
+fn a_guess_of_a_project_not_in_the_list_is_not_counted(cx: &mut TestAppContext) {
+    let (app, cx, f, ids) = setup_without_folder(cx, AI_NAME, false);
+    f.db().save_candidate_name(&ids[0], &track_core::candidates::Name { title: "設計".into(), memo: None, project_id: Some("p2".into()), flagged: false }).unwrap();
+    // Beta is archived (and gone from the list the app holds).
+    f.db().update_project("p2", track_core::model::ProjectPatch { archived: Some(true), ..Default::default() }).unwrap();
+    app.update(cx, |a, cx| {
+        a.state.update(cx, |s, cx| {
+            s.data.as_mut().unwrap().projects.retain(|p| p.id != "p2");
+            s.refresh_candidates(cx);
+        })
+    });
+    wait_io(cx);
+    assert_eq!(register_all_texts(&app, cx), None);
+}
+
+#[gpui::test]
+fn the_unnamed_without_a_project_are_named_and_registered_to_the_guess(cx: &mut TestAppContext) {
+    let (app, cx, f, ids) = setup_without_folder(cx, r#"{"title":"設計の見直し","memo":["A"],"projectId":"p2"}"#, true);
+    // The named one (no project, no guess) is not counted; the two unnamed ones are.
+    let (label, _, note) = register_all_texts(&app, cx).unwrap();
+    assert_eq!((label.as_str(), note.as_deref()), ("まとめて登録（2）", Some("うち2件は、AI が名前を付けてから登録します。")));
+    click(cx, "candidates-register-all");
+    click(cx, "candidates-register-all-confirm");
+    settle_registering(&app, cx);
+    assert_eq!(ai_calls(&f), 2);
+    let made: Vec<_> = entries_on_the_12th(&f).into_iter().filter(|e| e.id != "a").map(|e| (e.title, e.project_id)).collect();
+    assert_eq!(made, vec![(Some("設計の見直し".to_string()), Some("p2".to_string())); 2]);
+    assert_eq!(slice_state(&f, &ids[0]), "candidate");
+    assert_eq!(f.db().folder_project("/w/app").unwrap(), None, "a guess is not learnt for the folder");
+    assert!(errors_told(&app, cx).is_empty());
+}
+
+#[gpui::test]
+fn the_unnamed_left_without_a_project_are_told(cx: &mut TestAppContext) {
+    let (app, cx, f, ids) = setup_without_folder(cx, AI_NAME, true);
+    click(cx, "candidates-register-all");
+    click(cx, "candidates-register-all-confirm");
+    settle_registering(&app, cx);
+    assert_eq!(ai_calls(&f), 2);
+    assert_eq!((slice_state(&f, &ids[1]), slice_state(&f, &ids[2])), ("candidate".into(), "candidate".into()));
+    let left = app.read_with(cx, |a, cx| a.state.read(cx).candidates.clone());
+    assert!(left.iter().filter(|c| c.id.as_deref() != Some(ids[0].as_str())).all(|c| c.name.is_some()), "the names stay");
+    assert_eq!(errors_told(&app, cx), vec!["2件は登録できませんでした：プロジェクトが分かりませんでした".to_string()]);
 }
 
 #[gpui::test]

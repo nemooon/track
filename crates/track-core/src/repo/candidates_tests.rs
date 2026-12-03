@@ -217,7 +217,7 @@ fn a_folder_kept_for_an_archived_project_has_no_project() {
     let mut c = shown(&db).remove(0);
     assert_eq!(c.project_id, None);
     c.name = Some(crate::model::CandidateName { title: "設計".into(), memo: None, guessed_project_id: None, flagged: false });
-    assert!(!bulk_ready(&c), "not registered in bulk to an archived project");
+    assert!(!bulk_ready(&c, |_| true), "not registered in bulk to an archived project");
 }
 
 // --- several slices shown as one candidate ---
@@ -394,7 +394,7 @@ fn a_flagged_name_is_saved_and_read_back_flagged() {
     db.save_candidate_name(&name_key(&c[1]).unwrap(), &name("設計", None)).unwrap();
     db.attach_names(&mut c).unwrap();
     assert_eq!((c[0].name.as_ref().unwrap().flagged, c[1].name.as_ref().unwrap().flagged), (true, false));
-    assert!(!bulk_ready(&c[0]));
+    assert!(!bulk_ready(&c[0], |_| true));
 }
 
 #[test]
@@ -422,7 +422,7 @@ fn a_deleted_project_clears_the_guess() {
 }
 
 #[test]
-fn bulk_ready_needs_a_name_a_known_project_and_no_flag() {
+fn bulk_ready_needs_a_name_a_project_and_no_flag() {
     let (_d, mut db) = db();
     let (p, ..) = seed(&mut db);
     let c = two_slices(&mut db).remove(0);
@@ -432,13 +432,18 @@ fn bulk_ready_needs_a_name_a_known_project_and_no_flag() {
         c.project_id = folder_project.map(String::from);
         c
     };
-    assert!(!bulk_ready(&c), "no name");
-    assert!(!bulk_ready(&named(false, Some(&p), None)), "only guessed by the AI");
-    assert!(!bulk_ready(&named(true, None, Some(&p))), "flagged");
-    assert!(bulk_ready(&named(false, None, Some(&p))));
+    let live = |id: &str| id == p;
+    assert!(!bulk_ready(&c, live), "no name");
+    assert!(bulk_ready(&named(false, Some(&p), None), live), "guessed by the AI (a project in the list)");
+    assert!(!bulk_ready(&named(false, Some(&p), None), |_| false), "the guess is not in the list (archived)");
+    assert!(!bulk_ready(&named(false, None, None), live), "no project and no guess");
+    assert!(!bulk_ready(&named(true, None, Some(&p)), live), "flagged");
+    assert!(bulk_ready(&named(false, None, Some(&p)), live));
+    assert_eq!(bulk_project(&named(false, Some("x"), Some(&p)), live), Some((p.clone(), false)), "the folder's project first");
+    assert_eq!(bulk_project(&named(false, Some(&p), None), live), Some((p.clone(), true)));
     let mut open = named(false, None, Some(&p));
     open.id = None;
-    assert!(!bulk_ready(&open), "still open");
+    assert!(!bulk_ready(&open, live), "still open");
 }
 
 // --- registering in bulk ---
@@ -498,4 +503,37 @@ fn one_overlap_does_not_stop_the_others() {
     assert_eq!(failed[0].0, "設計");
     assert!(!failed[0].1.is_empty());
     assert!(shown(&db).iter().any(|x| x.session_id == "s1"), "the one that failed is still a candidate");
+}
+
+#[test]
+fn a_guessed_project_is_registered_in_bulk_without_teaching_the_folder() {
+    let (_d, mut db) = db();
+    let (p, ..) = seed(&mut db);
+    let c = four_for_bulk(&mut db, &p);
+    // The folder forgets its project; the fourth gets a name with the AI's guess.
+    db.conn().execute(r#"DELETE FROM "FolderProject""#, []).unwrap();
+    let guessed = crate::candidates::Name { title: "調査".into(), memo: None, project_id: Some(p.clone()), flagged: false };
+    db.save_candidate_name(&name_key(&c[3]).unwrap(), &guessed).unwrap();
+    let mut c = shown(&db);
+    db.attach_names(&mut c).unwrap();
+    let (made, failed) = db.register_ready_candidates(&c).unwrap();
+    assert!(failed.is_empty(), "{failed:?}");
+    let got: Vec<_> = made.iter().map(|e| (e.title.as_deref(), e.project_id.as_deref())).collect();
+    assert_eq!(got, vec![(Some("調査"), Some(p.as_str()))], "only the guessed one: the others have no project now");
+    assert_eq!(db.folder_project(FOLDER).unwrap(), None, "a guess is not learnt for the folder");
+}
+
+#[test]
+fn a_guess_of_an_archived_project_is_not_registered_in_bulk() {
+    let (_d, mut db) = db();
+    let (p, ..) = seed(&mut db);
+    let c = four_for_bulk(&mut db, &p);
+    db.conn().execute(r#"DELETE FROM "FolderProject""#, []).unwrap();
+    let guessed = crate::candidates::Name { title: "調査".into(), memo: None, project_id: Some(p.clone()), flagged: false };
+    db.save_candidate_name(&name_key(&c[3]).unwrap(), &guessed).unwrap();
+    db.update_project(&p, crate::model::ProjectPatch { archived: Some(true), ..Default::default() }).unwrap();
+    let mut c = shown(&db);
+    db.attach_names(&mut c).unwrap();
+    let (made, failed) = db.register_ready_candidates(&c).unwrap();
+    assert_eq!((made.len(), failed.len()), (0, 0));
 }

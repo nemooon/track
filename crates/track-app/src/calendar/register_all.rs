@@ -19,17 +19,19 @@ use track_core::repo::candidates::{bulk_ready, name_key};
 /// Why a candidate taken to be named was not registered.
 const NOT_NAMED: &str = "名前を付けられませんでした";
 const FLAGGED: &str = "秘密の値かもしれない文字列があります";
+const NO_PROJECT: &str = "プロジェクトが分かりませんでした";
 
 impl CalendarView {
     /// The candidates on the shown days that can be registered without being opened.
     fn ready_to_register(&self, window: &Window, cx: &gpui::App) -> Vec<Candidate> {
         let days = self.days(window, cx);
-        self.state.read(cx).candidates.iter().filter(|c| bulk_ready(c) && days.contains(&c.start.with_timezone(&Local).date_naive())).cloned().collect()
+        let state = self.state.read(cx);
+        state.candidates.iter().filter(|c| bulk_ready(c, |id| state.has_project(id)) && days.contains(&c.start.with_timezone(&Local).date_naive())).cloned().collect()
     }
 
     /// The candidates on the shown days that are registered once the AI has named them: saved,
-    /// their folder's project known, no name yet and not given up. None while naming is off or
-    /// its AI cannot run.
+    /// no name yet and not given up, with or without a project (the AI may guess one). None while
+    /// naming is off or its AI cannot run.
     fn to_name_first(&self, window: &Window, cx: &gpui::App) -> Vec<Candidate> {
         let state = self.state.read(cx);
         if !(self.naming_ready && state.naming_on()) {
@@ -39,7 +41,7 @@ impl CalendarView {
         state
             .candidates
             .iter()
-            .filter(|c| c.id.is_some() && c.project_id.is_some() && c.name.is_none() && c.naming_failures < MAX_FAILURES)
+            .filter(|c| c.id.is_some() && c.name.is_none() && c.naming_failures < MAX_FAILURES)
             .filter(|c| days.contains(&c.start.with_timezone(&Local).date_naive()))
             .cloned()
             .collect()
@@ -174,10 +176,10 @@ impl CalendarView {
                     let now = state.read_with(cx, |s, _| (s.naming_on(), s.candidates.iter().find(|x| name_key(x) == key).cloned()));
                     // Switched off meanwhile: nothing more is sent or registered.
                     let (true, current) = now else { break };
-                    // Gone, grouped otherwise or without its project now: skipped.
-                    if let Some(current) = current.filter(|x| x.project_id.is_some()) {
+                    // Gone or grouped otherwise: skipped.
+                    if let Some(current) = current {
                         let name = match &current.name {
-                            Some(n) => Some((n.title.clone(), n.memo.clone(), n.flagged)),
+                            Some(n) => Some((n.title.clone(), n.memo.clone(), n.flagged, n.guessed_project_id.clone())),
                             None if current.naming_failures >= MAX_FAILURES => {
                                 failed.push(NOT_NAMED.into());
                                 None
@@ -194,16 +196,30 @@ impl CalendarView {
                                 }
                                 (Outcome::Saved, Some(n)) => {
                                     named = true;
-                                    Some((n.title, n.memo, n.flagged))
+                                    Some((n.title, n.memo, n.flagged, n.project_id))
                                 }
                             },
                         };
+                        // The folder's project, else the AI's guess of a project in the list.
+                        let project = |guess: Option<String>| match &current.project_id {
+                            Some(p) => Some((p.clone(), false)),
+                            None => guess.filter(|g| state.read_with(cx, |s, _| s.has_project(g))).map(|g| (g, true)),
+                        };
                         match name {
-                            Some((_, _, true)) => failed.push(FLAGGED.into()),
-                            Some((title, memo, false)) => {
+                            Some((_, _, true, _)) => failed.push(FLAGGED.into()),
+                            Some((title, memo, false, guess)) => {
+                                let Some((project_id, guessed)) = project(guess) else {
+                                    failed.push(NO_PROJECT.into());
+                                    let _ = this.update(cx, |this, cx| {
+                                        this.registering = Some((i + 1, all));
+                                        cx.notify();
+                                    });
+                                    continue;
+                                };
                                 let ids: Vec<String> = current.id.iter().chain(&current.more_ids).cloned().collect();
-                                let input = NewEntry { project_id: current.project_id.clone(), start: current.start, end: current.end, title: Some(title), note: memo, ..Default::default() };
-                                if let Err(e) = api.register_candidate(ids, input).await {
+                                let input = NewEntry { project_id: Some(project_id), start: current.start, end: current.end, title: Some(title), note: memo, ..Default::default() };
+                                // A guess nobody looked at is not learnt for the folder.
+                                if let Err(e) = api.register_candidate_as(ids, input, !guessed).await {
                                     failed.push(e.message);
                                 }
                                 let _ = this.update(cx, |this, cx| {
