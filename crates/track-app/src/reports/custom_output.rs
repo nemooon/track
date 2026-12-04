@@ -330,9 +330,9 @@ impl Render for CustomOutput {
                         .border_1()
                         .border_color(p.border)
                         .text_sm()
-                        .child(div().flex().bg(p.surface).text_color(p.text_muted).font_weight(FontWeight::MEDIUM).children(f.columns.iter().map(|c| div().flex_1().px_3().py_2().child(report_copy_column_header(c)))))
-                        .children(self.result.iter().map(|r| {
-                            div().flex().border_t_1().border_color(p.border_subtle).text_color(p.text).children(f.columns.iter().map(|c| div().flex_1().px_3().py_2().child(aggregation_column_value(r, c, self.result_total))))
+                        .child(div().flex().bg(p.surface).text_color(p.text_muted).font_weight(FontWeight::MEDIUM).children(f.columns.iter().enumerate().map(|(i, c)| div().debug_selector(move || format!("output-head-{i}")).flex_1().min_w_0().px_3().py_2().child(report_copy_column_header(c)))))
+                        .children(self.result.iter().enumerate().map(|(ri, r)| {
+                            div().flex().border_t_1().border_color(p.border_subtle).text_color(p.text).children(f.columns.iter().enumerate().map(|(i, c)| div().debug_selector(move || format!("output-cell-{ri}-{i}")).flex_1().min_w_0().px_3().py_2().child(aggregation_column_value(r, c, self.result_total))))
                         })),
                 )
                 .child(
