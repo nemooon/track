@@ -13,6 +13,11 @@ use gpui_component::time_field::{TimeField, TimeFieldState};
 use gpui_component::{Icon, IconName};
 use std::rc::Rc;
 
+/// The project list opens inside the dialog, whose surface paints at `POPUP_PRIORITY`.
+/// GPUI paints deferred draws strictly by priority (nesting does not help), so the list
+/// must rank above that or it is painted behind the dialog.
+const PROJECT_SELECT_PRIORITY: usize = gpui_base::POPUP_PRIORITY + 1;
+
 #[derive(Debug, Clone)]
 pub enum EditEvent {
     Save(String, EntryPatch),
@@ -250,7 +255,7 @@ impl Render for EditForm {
                                             .child(project_list(&self.projects, &q, on_pick, cx)),
                                     ),
                                 )
-                                .with_priority(20)),
+                                .with_priority(PROJECT_SELECT_PRIORITY)),
                             )
                         }),
                 ),
