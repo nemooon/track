@@ -1,5 +1,6 @@
-use crate::self_update::{Blocked, blocked, check_bundle, download_and_prepare, prepare, sha256_hex, staged_app, staging_dir};
+use crate::self_update::{Blocked, blocked, check_bundle, clean_up, download_and_prepare, prepare, retired_app, sha256_hex, staged_app, staging_dir, swap, swap_with};
 use crate::update::Release;
+use std::cell::Cell;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -131,7 +132,8 @@ fn prepare_refuses_a_file_that_is_not_a_zip() {
     fs::write(&zip, "<html>Not Found</html>").unwrap();
     let hash = sha256_hex(&zip).unwrap();
 
-    assert!(prepare(&app, "9.0.0", &hash, &zip).is_err());
+    let err = prepare(&app, "9.0.0", &hash, &zip).unwrap_err();
+    assert!(err.contains("展開"), "{err}");
     assert!(!staging_dir(&app).exists());
     assert!(!zip.exists());
 }
@@ -167,4 +169,126 @@ fn no_digest_means_no_download() {
 
     assert_eq!(err, "リリースにハッシュがないため、アップデートできません。");
     assert!(!staging_dir(&app).exists());
+}
+
+/// An installed 8.0.0 app and a prepared 9.0.0 beside it.
+fn app_with_prepared(dir: &Path, name: &str) -> PathBuf {
+    let app = fake_app(&dir.join("apps"), name, "8.0.0", "com.nemooon.track");
+    let (zip, hash) = release_zip(dir, "9.0.0", "com.nemooon.track");
+    prepare(&app, "9.0.0", &hash, &zip).unwrap();
+    app
+}
+
+/// A rename that does the real thing except on the calls listed (1-based), which fail.
+fn failing_on(calls: &'static [usize]) -> impl Fn(&Path, &Path) -> std::io::Result<()> {
+    let n = Cell::new(0);
+    move |from, to| {
+        n.set(n.get() + 1);
+        if calls.contains(&n.get()) { Err(std::io::Error::other("simulated")) } else { fs::rename(from, to) }
+    }
+}
+
+#[test]
+fn swap_puts_the_new_app_in_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app_with_prepared(dir.path(), "Track.app");
+
+    swap(&app).unwrap();
+
+    check_bundle(&app, "9.0.0").unwrap();
+    check_bundle(&retired_app(&app), "8.0.0").unwrap();
+    assert!(!staged_app(&app).exists());
+    clean_up(&app);
+    assert!(!staging_dir(&app).exists());
+    check_bundle(&app, "9.0.0").unwrap();
+}
+
+#[test]
+fn swap_keeps_a_renamed_app_under_its_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app_with_prepared(dir.path(), "Track 2.app");
+
+    swap(&app).unwrap();
+
+    check_bundle(&app, "9.0.0").unwrap();
+    assert!(!app.with_file_name("Track.app").exists());
+}
+
+#[test]
+fn swap_puts_the_old_app_back_when_it_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app_with_prepared(dir.path(), "Track.app");
+
+    let err = swap_with(&app, &failing_on(&[2])).unwrap_err();
+
+    assert!(err.contains("simulated"), "{err}");
+    check_bundle(&app, "8.0.0").unwrap();
+    check_bundle(&staged_app(&app), "9.0.0").unwrap();
+    assert!(!retired_app(&app).exists());
+}
+
+#[test]
+fn swap_reports_when_the_app_cannot_be_moved() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app_with_prepared(dir.path(), "Track.app");
+
+    let err = swap_with(&app, &failing_on(&[1])).unwrap_err();
+
+    assert!(err.contains("入れ替えられませんでした") && err.contains("simulated"), "{err}");
+    check_bundle(&app, "8.0.0").unwrap();
+    assert!(staged_app(&app).exists());
+    assert!(!retired_app(&app).exists());
+}
+
+#[test]
+fn swap_says_where_the_old_app_is_when_it_cannot_be_put_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app_with_prepared(dir.path(), "Track.app");
+
+    let err = swap_with(&app, &failing_on(&[2, 3])).unwrap_err();
+
+    assert!(err.contains(&retired_app(&app).display().to_string()), "{err}");
+    check_bundle(&retired_app(&app), "8.0.0").unwrap();
+}
+
+#[test]
+fn swap_clears_an_old_copy_left_by_an_interrupted_update() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app_with_prepared(dir.path(), "Track.app");
+    fake_app(&staging_dir(&app), "Track-old.app", "7.0.0", "com.nemooon.track");
+
+    swap(&app).unwrap();
+
+    check_bundle(&app, "9.0.0").unwrap();
+    check_bundle(&retired_app(&app), "8.0.0").unwrap();
+}
+
+#[test]
+fn swap_without_a_prepared_app_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = fake_app(&dir.path().join("apps"), "Track.app", "8.0.0", "com.nemooon.track");
+
+    assert!(swap(&app).is_err());
+
+    check_bundle(&app, "8.0.0").unwrap();
+    assert!(!staging_dir(&app).exists());
+}
+
+#[test]
+fn clean_up_removes_leftovers_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = fake_app(&dir.path().join("apps"), "Track.app", "8.0.0", "com.nemooon.track");
+    clean_up(&app);
+    check_bundle(&app, "8.0.0").unwrap();
+
+    fake_app(&staging_dir(&app), "Track-old.app", "7.0.0", "com.nemooon.track");
+    fake_app(&staging_dir(&app), "Track.app", "9.0.0", "com.nemooon.track");
+    let other = app.with_file_name("other.txt");
+    fs::write(&other, "x").unwrap();
+
+    clean_up(&app);
+
+    assert!(!staging_dir(&app).exists());
+    assert!(other.exists());
+    check_bundle(&app, "8.0.0").unwrap();
 }

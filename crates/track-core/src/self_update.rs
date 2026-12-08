@@ -131,3 +131,48 @@ pub fn download_and_prepare(release: &Release, app: &Path) -> Result<(), String>
     let zip = download_zip(&release.version)?;
     prepare(app, &release.version, digest, &zip)
 }
+
+/// Where the old app waits during the swap: inside the staging folder, so it never clutters
+/// the folder holding Track.app.
+pub fn retired_app(app: &Path) -> PathBuf {
+    staging_dir(app).join("Track-old.app")
+}
+
+/// Replaces `app` with the prepared app: only renames inside one folder, never a copy. If it
+/// fails, Track.app is where it was (or the error says where the old one is).
+pub fn swap(app: &Path) -> Result<(), String> {
+    swap_with(app, &|from, to| std::fs::rename(from, to))
+}
+
+/// `swap` with the rename injected so tests can make a step fail. Every early return leaves
+/// something openable at `app`, except when even the put-back fails (the error then names the
+/// old app's place).
+pub(crate) fn swap_with(app: &Path, rename: &dyn Fn(&Path, &Path) -> std::io::Result<()>) -> Result<(), String> {
+    let staged = staged_app(app);
+    if !staged.is_dir() {
+        return Err("入れ替える新しい Track.app が用意されていません。".to_string());
+    }
+    let retired = retired_app(app);
+    // An old copy left by an interrupted update sits in our own staging folder and would make
+    // the first rename fail (a folder cannot replace a non-empty one).
+    let _ = std::fs::remove_dir_all(&retired);
+    if let Err(e) = rename(app, &retired) {
+        return Err(format!("Track.app を入れ替えられませんでした。今のアプリはそのままです。\n\n{e}"));
+    }
+    if let Err(e) = rename(&staged, app) {
+        return match rename(&retired, app) {
+            Ok(()) => Err(format!("Track.app を入れ替えられませんでした。今のアプリはそのままです。\n\n{e}")),
+            Err(back) => Err(format!(
+                "Track.app を入れ替えられませんでした。古いアプリは {} にあります。手作業で元の場所へ戻してください。\n\n{e}\n{back}",
+                retired.display()
+            )),
+        };
+    }
+    Ok(())
+}
+
+/// Removes the staging folder (the old app, leftovers of an unpacked update). Failure is
+/// ignored: leftovers are harmless and the next update clears them.
+pub fn clean_up(app: &Path) {
+    let _ = std::fs::remove_dir_all(staging_dir(app));
+}
