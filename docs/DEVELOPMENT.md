@@ -76,7 +76,7 @@ GitHub にリリースを出さずに、パッケージ版で通しで確かめ�
 ```bash
 DIR="$PWD/target/update-rig"; mkdir -p "$DIR"
 ditto -c -k --sequesterRsrc --keepParent target/package/Track.app "$DIR/Track-0.8.3.zip"
-shasum -a 256 "$DIR/Track-0.8.3.zip"     # latest.json の digest に使う
+shasum -a 256 "$DIR/Track-0.8.3.zip"     # 前半の 16 進を latest.json の digest に使う
 # 版を戻して package.sh を回したあと
 mkdir -p /Applications/TrackSpike && ditto target/package/Track.app /Applications/TrackSpike/Track.app
 cp target/package/Track_0.8.2.dmg "$DIR/"
@@ -93,18 +93,22 @@ open -n --env TRACK_DATA_DIR="$HOME/.track-gpui" \
  "assets":[{"name":"Track-0.8.3.zip","digest":"sha256:<shasum -a 256 の値>"}]}
 ```
 
+`digest` は `sha256:` に続けて `shasum -a 256` が出す 16 進の部分だけを書く（ファイル名は入れない）。
+
 - 「アップデート」→「準備ができました」→「再起動」で入れ替わる。ただし「再起動」は Track を `open "<Track.app>"`（`-n` なし）で開き直すので、起動したときの `--env` が付くとは限らない。本物の Track（同じ ID）が動いていれば、それが前に出るだけでコピーは開かないことがある。動いていなければ、コピーが `TRACK_DATA_DIR` なしで本物の `~/.track` を開き、`~/.track/runtime.json` の `cliPath` をコピーの `track-cli` に書き換えるおそれがある
 - なので試すあいだは本物の `/Applications/Track.app` を開いておく。「再起動」のあとコピーのウインドウが開いたら、すぐ終了する。入れ替わったかはターミナルで確かめる
 
 ```bash
 plutil -extract CFBundleShortVersionString raw -o - /Applications/TrackSpike/Track.app/Contents/Info.plist   # 新しい版
-ls /Applications/TrackSpike/.Track-update   # Track-old.app がある
+ls /Applications/TrackSpike/.Track-update   # Track-old.app がある（コピーが開かなかったときだけ）
 ```
 
-- そのあと上と同じ `open -n --env …` でコピーを開き直し、「…」→「Track について」が新しい版で、`/Applications/TrackSpike/` に `.Track-update` が残っていない（起動で消える）ことを確かめる
+- コピーのウインドウが開かなかったとき：`plutil` が新しい版を出し、`.Track-update/Track-old.app` がある。上と同じ `open -n --env …` で開き直すと `.Track-update` が消える
+- コピーのウインドウが開いた（すぐ終了した）とき：入れ替わった証拠は `plutil` の版だけ。起動したときに片付けが済んでいるので、`.Track-update` はもう無い
+- どちらでも、そのあと `open -n --env …` で開き直し、「…」→「Track について」が新しい版なのを確かめる
 - コピーが本物のデータで開いてしまったら、終了してから本物の Track を一度開き直す（`~/.track/runtime.json` の `cliPath` が書き戻される）
 - `digest` を 1 文字変えると「アップデートできませんでした」とハッシュが合わない旨が出て、アプリは元の版のまま
-- DMG を開き、中の Track を上と同じ `open -n --env …` で直接起動すると（パスは `/Volumes/Track 0.8.2/Track.app`）、「アプリケーションフォルダに移してから…」の案内が出る。Finder から開くと `TRACK_DATA_DIR` が付かず本物の `~/.track` を開くので、ダブルクリックしない
+- DMG を開き、中の Track を上と同じ `open -n --env …` で直接起動すると（最後のパスを `"/Volumes/Track 0.8.2/Track.app"` にする）、「アプリケーションフォルダに移してから…」の案内が出る。Finder から開くと `TRACK_DATA_DIR` が付かず本物の `~/.track` を開くので、ダブルクリックしない
 - 終わったら `/Applications/TrackSpike` とそのフォルダを消す
 
 ### Windows
