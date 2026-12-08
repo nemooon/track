@@ -1,6 +1,6 @@
 //! 「アップデートを確認…」: a window of its own that checks GitHub for a newer release, shows its
-//! release notes, and updates through Homebrew (macOS) or the release's installer (Windows), then
-//! offers a restart.
+//! release notes, and updates by replacing Track.app with the release's zip (macOS) or through the
+//! release's installer (Windows), then offers a restart.
 use crate::ui::theme::*;
 use gpui::{
     AnyWindowHandle, App, AppContext, Context, Global, InteractiveElement, IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
@@ -9,17 +9,20 @@ use gpui::{
 use gpui_component::Root;
 use gpui_component::text::TextView;
 use std::sync::Arc;
+use track_core::self_update::Blocked;
 use track_core::update::{Release, is_newer};
 
-/// Where the newest release comes from and how Track is updated (GitHub, and Homebrew on macOS or
-/// the release's installer on Windows; tests swap in stand-ins). Fetch and install run off the
+/// Where the newest release comes from and how Track is updated (GitHub, and the release's zip on
+/// macOS or its installer on Windows; tests swap in stand-ins). Fetch and install run off the
 /// main thread.
 /// Reads the newest release.
 pub type Fetch = Arc<dyn Fn() -> Result<Release, String> + Send + Sync>;
-/// Updates Track to a release (macOS), or gets its installer ready (Windows).
+/// Downloads and prepares a release (macOS: the new Track.app beside the old one, not yet in
+/// place), or gets its installer ready (Windows).
 pub type Install = Arc<dyn Fn(&Release) -> Result<(), String> + Send + Sync>;
-/// 「再起動」 after the update: what to do before Track goes, and whether it restarts itself
-/// (macOS) or quits for the installer, which opens it again (Windows).
+/// 「再起動」 after the update: what to do before Track goes (macOS: put the prepared Track.app
+/// in place), and whether it restarts itself (macOS) or quits for the installer, which opens it
+/// again (Windows).
 pub type Finish = Arc<dyn Fn(&Release) -> Result<AfterUpdate, String> + Send + Sync>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,9 +36,12 @@ pub struct UpdateSource {
     pub fetch: Fetch,
     pub install: Install,
     pub finish: Finish,
-    /// Whether Track can update itself: installed by Homebrew (macOS) or by the installer
-    /// (Windows). If not (the zip or DMG), it shows how to download the new version instead.
+    /// Whether Track can update itself: it can replace its own Track.app (macOS) or was put in
+    /// place by the installer (Windows). If not, it shows how to download the new version instead.
     pub self_update: bool,
+    /// Why Track cannot replace its own Track.app (macOS), to pick the first line of the manual
+    /// steps. `None` on Windows and in the sample.
+    pub blocked: Option<Blocked>,
 }
 
 impl Global for UpdateSource {}
@@ -48,7 +54,11 @@ struct Texts {
 }
 
 const TEXTS: Texts = if cfg!(target_os = "macos") {
-    Texts { updating: "Homebrew からダウンロードしている間も、Track はそのまま使えます。", done_heading: "にアップデートしました", done: "再起動すると新しいバージョンになります。" }
+    Texts {
+        updating: "ダウンロードしている間も、Track はそのまま使えます。",
+        done_heading: "の準備ができました",
+        done: "「再起動」で新しいバージョンに入れ替えて開き直します。記録と設定はそのまま引き継がれます。",
+    }
 } else {
     Texts {
         updating: "インストーラーをダウンロードしている間も、Track はそのまま使えます。",
@@ -58,8 +68,8 @@ const TEXTS: Texts = if cfg!(target_os = "macos") {
 };
 
 impl UpdateSource {
-    /// GitHub's latest release, then `brew upgrade --cask` (macOS) or the release's installer
-    /// (Windows). A development build never replaces the installed app (the dev guard).
+    /// GitHub's latest release, then its zip put in place of Track.app (macOS) or the release's
+    /// installer (Windows). A development build never replaces the installed app (the dev guard).
     fn real() -> Self {
         let dev = || if track_core::guard::GUARDED { Err("開発版ではアップデートしません。".to_string()) } else { Ok(()) };
         if !cfg!(target_os = "macos") {
@@ -75,27 +85,32 @@ impl UpdateSource {
                     Ok(AfterUpdate::Quit)
                 }),
                 self_update: std::env::current_exe().is_ok_and(|exe| track_core::update::installed_by_installer(&exe)),
+                blocked: None,
             };
         }
+        let blocked = track_core::self_update::blocked(track_core::update::current_app_bundle().as_deref());
         UpdateSource {
             fetch: Arc::new(track_core::update::fetch_latest),
+            // Downloads and verifies the new Track.app beside the old one; nothing is replaced yet.
             install: Arc::new(move |release: &Release| {
                 dev()?;
-                let brew = track_core::update::homebrew_executable().ok_or("Homebrewが見つかりません。ターミナルからアップデートしてください。")?;
                 let app = track_core::update::current_app_bundle().ok_or("Track.appのインストール先を確認できません。")?;
-                track_core::update::run_homebrew_update(&brew, std::path::Path::new(track_core::update::XATTR), &app, &release.version)
+                track_core::self_update::download_and_prepare(release, &app)
             }),
-            finish: Arc::new(|_| Ok(AfterUpdate::Restart)),
-            self_update: track_core::update::homebrew_executable().is_some()
-                && track_core::update::current_app_bundle().is_some_and(|app| {
-                    let rooms = track_core::update::CASKROOMS.map(std::path::Path::new);
-                    track_core::update::installed_by_homebrew(&rooms, &app)
-                }),
+            // Only now is Track.app replaced (two renames).
+            finish: Arc::new(move |_| {
+                dev()?;
+                let app = track_core::update::current_app_bundle().ok_or("Track.appのインストール先を確認できません。")?;
+                track_core::self_update::swap(&app)?;
+                Ok(AfterUpdate::Restart)
+            }),
+            self_update: blocked.is_none(),
+            blocked,
         }
     }
 }
 
-/// Swaps in a stand-in for GitHub and Homebrew (tests).
+/// Swaps in a stand-in for GitHub (tests).
 #[cfg(test)]
 pub fn set_source(source: UpdateSource, cx: &mut App) {
     cx.set_global(source);
@@ -113,7 +128,7 @@ pub fn preview_source(version: &str, self_update: bool) -> UpdateSource {
                 version: version.clone(),
                 notes: "## 新しくなったこと\n\n- これは確認用の見本のリリースノートです\n- **太字**や`コード`、[リンク](https://github.com/nemooon/track)も表示できます\n\n## 直したこと\n\n- 実際のリリースでは、GitHub に書いた内容がここに出ます".into(),
                 url: "https://github.com/nemooon/track/releases".into(),
-                assets: vec![],
+                ..Default::default()
             })
         }),
         install: Arc::new(|_| {
@@ -122,6 +137,7 @@ pub fn preview_source(version: &str, self_update: bool) -> UpdateSource {
         }),
         finish: Arc::new(|_| Ok(AfterUpdate::Restart)),
         self_update,
+        blocked: None,
     }
 }
 
@@ -152,6 +168,8 @@ pub struct UpdateWindow {
     stage: Stage,
     /// Track can update itself (read once when the window opens; see `UpdateSource::self_update`).
     self_update: bool,
+    /// Why it cannot (read with `self_update`; see `UpdateSource::blocked`).
+    blocked: Option<Blocked>,
 }
 
 struct OpenUpdate {
@@ -184,7 +202,8 @@ pub fn open_update(cx: &mut App) {
         },
         |window, cx| {
             let view = cx.new(|cx| {
-                let mut v = UpdateWindow { stage: Stage::Checking, self_update: source(cx).self_update };
+                let source = source(cx);
+                let mut v = UpdateWindow { stage: Stage::Checking, self_update: source.self_update, blocked: source.blocked };
                 v.check(cx);
                 v
             });
@@ -276,9 +295,10 @@ fn disabled_button(id: &'static str, label: &'static str, primary: bool, p: Pale
         .child(label)
 }
 
-/// For a Track from the zip or DMG: how to update by hand, and the command that clears the
-/// quarantine flag on the new copy (with a button to copy it).
-fn download_help(p: Palette) -> gpui::Div {
+/// For a Track that cannot replace itself: how to update by hand (the first line says why, on
+/// macOS), and the command that clears the quarantine flag on the new copy (with a button to
+/// copy it).
+fn download_help(blocked: Option<Blocked>, p: Palette) -> gpui::Div {
     let line = |t: &'static str| div().text_size(px(12.)).text_color(p.text_muted).child(t);
     // Windows: the installer replaces the app in place; the data folder stays as it is.
     if !cfg!(target_os = "macos") {
@@ -295,7 +315,11 @@ fn download_help(p: Palette) -> gpui::Div {
         .flex()
         .flex_col()
         .gap_1()
-        .child(line("Homebrew で入れていないため、ここからはアップデートできません。リリースのページから DMG をダウンロードし、Track.app を入れ替えてください。"))
+        .child(match blocked {
+            Some(Blocked::RunFromElsewhere) => line("Track をアプリケーションフォルダに移してから開き直すと、ここからアップデートできます。今すぐ入れ替えるには、リリースのページから DMG をダウンロードしてください。").debug_selector(|| "update-help-move".into()),
+            Some(Blocked::NotWritable) => line("Track.app のあるフォルダに書き込めないため、ここからはアップデートできません。リリースのページから DMG をダウンロードし、Track.app を入れ替えてください。"),
+            Some(Blocked::NotAnApp) | None => line("ここからはアップデートできません。リリースのページから DMG をダウンロードし、Track.app を入れ替えてください。"),
+        })
         .child(line("入れ替えたら、開く前にターミナルで次を実行して隔離属性を外してください。"))
         .child(
             div()
@@ -341,7 +365,7 @@ impl Render for UpdateWindow {
                 body.child(heading(format!("新しいバージョン {} があります", r.version)))
                     .child(muted(format!("今のバージョン: {CURRENT_VERSION}")))
                     .child(notes(r))
-                    .child(download_help(p))
+                    .child(download_help(self.blocked, p))
                     .child(
                         div().flex().justify_end().gap_2().child(button("update-later", "あとで", false, p).on_click(|_, window, _| window.remove_window())).child(
                             button("update-download", "ダウンロードページを開く", true, p).on_click(move |_, _, cx| cx.open_url(&url)),

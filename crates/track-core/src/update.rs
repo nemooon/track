@@ -1,12 +1,10 @@
-//! 「アップデートを確認…」: the newest release on GitHub, and updating through Homebrew as the
-//! Tauri version did (`brew upgrade --cask nemooon/tap/track`, then clearing the quarantine flag).
-//! The network is reached with the system's curl; nothing of the user's data is sent.
+//! 「アップデートを確認…」: the newest release on GitHub and its files (the Mac zip, the Windows
+//! installer), downloaded with the system's curl; nothing of the user's data is sent. Putting the
+//! Mac zip in place of Track.app is `self_update`.
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 pub const LATEST_RELEASE_URL: &str = "https://api.github.com/repos/nemooon/track/releases/latest";
-pub const HOMEBREW_TRACK_CASK: &str = "nemooon/tap/track";
-pub const XATTR: &str = "/usr/bin/xattr";
 /// What someone who installed from the zip or DMG runs after replacing Track.app.
 pub const QUARANTINE_COMMAND: &str = "xattr -dr com.apple.quarantine /Applications/Track.app";
 /// The system's curl (Windows has shipped one since Windows 10 1803).
@@ -109,77 +107,11 @@ pub fn fetch_latest() -> Result<Release, String> {
     parse_release(&String::from_utf8_lossy(&output.stdout)).ok_or_else(|| "リリースの情報を読めませんでした。".to_string())
 }
 
-pub fn homebrew_executable() -> Option<PathBuf> {
-    ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"].into_iter().map(PathBuf::from).find(|p| p.is_file())
-}
-
-/// Where Homebrew keeps what it installed (Apple silicon, then Intel).
-pub const CASKROOMS: [&str; 2] = ["/opt/homebrew/Caskroom", "/usr/local/Caskroom"];
-
-/// Whether Homebrew installed `app`: some `<caskroom>/track/<version>/Track.app` leads to it.
-/// Only files are read, so the update window can ask before anything runs.
-pub fn installed_by_homebrew(caskrooms: &[&Path], app: &Path) -> bool {
-    let Ok(app) = app.canonicalize() else { return false };
-    caskrooms.iter().filter_map(|room| std::fs::read_dir(room.join("track")).ok()).flatten().flatten().any(|version| version.path().join("Track.app").canonicalize().is_ok_and(|p| p == app))
-}
-
 pub(crate) fn command_error(output: &Output) -> String {
     let stderr = String::from_utf8_lossy(&output.stderr);
     let stdout = String::from_utf8_lossy(&output.stdout);
     let detail = if stderr.trim().is_empty() { stdout.trim() } else { stderr.trim() };
     if detail.is_empty() { format!("終了コード: {}", output.status) } else { detail.to_string() }
-}
-
-/// The version in `brew list --cask --versions track` output (`track 0.8.0`).
-pub fn parse_brew_cask_version(output: &[u8]) -> Option<String> {
-    String::from_utf8_lossy(output).split_whitespace().nth(1).map(str::to_string)
-}
-
-fn installed_track_version(brew: &Path) -> Result<Option<String>, String> {
-    let output = Command::new(brew)
-        .args(["list", "--cask", "--versions", "track"])
-        .output()
-        .map_err(|e| format!("Homebrewを実行できません: {e}"))?;
-    Ok(output.status.success().then(|| parse_brew_cask_version(&output.stdout)).flatten())
-}
-
-fn remove_quarantine(xattr: &Path, app: &Path) -> Result<(), String> {
-    let output = Command::new(xattr)
-        .args(["-dr", "com.apple.quarantine"])
-        .arg(app)
-        .output()
-        .map_err(|e| format!("アップデートは完了しましたが、隔離属性を削除できませんでした: {e}"))?;
-    if output.status.success() {
-        Ok(())
-    } else {
-        Err(format!(
-            "アップデートは完了しましたが、隔離属性を削除できませんでした。\n\n{}\n\nターミナルから次のコマンドを実行してください:\n\nxattr -dr com.apple.quarantine \"{}\"",
-            command_error(&output),
-            app.display()
-        ))
-    }
-}
-
-/// Upgrades the Track cask to `expected`, checks Homebrew now has it, and clears the quarantine
-/// flag on `app` (the cask is not signed by a Developer ID).
-pub fn run_homebrew_update(brew: &Path, xattr: &Path, app: &Path, expected: &str) -> Result<(), String> {
-    if installed_track_version(brew)?.is_none() {
-        return Err("TrackはHomebrewでインストールされていません。ターミナルからアップデートしてください。".into());
-    }
-    let output = Command::new(brew)
-        .args(["upgrade", "--cask", "--no-quit", "--no-ask", HOMEBREW_TRACK_CASK])
-        .env("HOMEBREW_NO_ENV_HINTS", "1")
-        .output()
-        .map_err(|e| format!("Homebrewを実行できません: {e}"))?;
-    if !output.status.success() {
-        return Err(format!("アップデートに失敗しました。\n\n{}", command_error(&output)));
-    }
-    match installed_track_version(brew)? {
-        Some(v) if v == expected => {}
-        Some(v) => return Err(format!("Homebrewにはまだバージョン{expected}が反映されていません（現在: {v}）。少し待ってからもう一度お試しください。")),
-        None => return Err("アップデート後のバージョンを確認できませんでした。ターミナルから状態を確認してください。".into()),
-    }
-    remove_quarantine(xattr, app)
 }
 
 /// The `.app` this program runs from, if it runs from one.

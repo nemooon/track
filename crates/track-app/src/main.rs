@@ -47,6 +47,12 @@ fn main() {
     let application = gpui_platform::application().with_assets(crate::ui::icons::AppAssets(gpui_kit_assets::Assets::new("")));
     // Clicking the Dock icon with the main window closed opens it again.
     application.on_reopen(|cx| app::show_main_window(None, cx));
+    // A finished update leaves the old app and its staging folder beside Track.app; clear them
+    // before any window opens (nothing happens outside a real Track.app).
+    #[cfg(target_os = "macos")]
+    if let Some(app) = track_core::update::current_app_bundle() {
+        track_core::self_update::clean_up(&app);
+    }
     application.run(|cx: &mut App| {
         gpui_component::init(cx);
         let setting = track_core::config::load_config(&track_core::guard::data_dir_from_env()).appearance;

@@ -552,27 +552,40 @@ fn the_copyright_matches_the_app_bundle() {
     assert!(plist.contains(&format!("<key>NSHumanReadableCopyright</key>\n  <string>{}</string>", crate::ui::about::COPYRIGHT)), "Info.plist carries it");
 }
 
-/// Opens 「アップデートを確認…」 with a stand-in for GitHub and Homebrew; returns the window's context.
+/// Opens 「アップデートを確認…」 with a stand-in for GitHub; returns the window's context.
 fn open_update(cx: &mut gpui::VisualTestContext, latest: Result<&'static str, &'static str>, install: Result<(), &'static str>) -> (gpui::VisualTestContext, std::rc::Rc<std::cell::Cell<u32>>) {
     open_update_from(cx, latest, install, true)
 }
 
-/// The same, for a Track that updates itself (`self_update`: Homebrew, the installer) or not (the zip or DMG).
+/// The same, for a Track that updates itself (`self_update`: replacing Track.app, the installer) or not.
 fn open_update_from(cx: &mut gpui::VisualTestContext, latest: Result<&'static str, &'static str>, install: Result<(), &'static str>, self_update: bool) -> (gpui::VisualTestContext, std::rc::Rc<std::cell::Cell<u32>>) {
-    use crate::ui::update::{UpdateSource, set_source};
+    open_update_blocked(cx, latest, install, self_update, None)
+}
+
+/// The same, with the reason Track cannot replace itself (the Mac's manual steps pick their first line by it).
+fn open_update_blocked(
+    cx: &mut gpui::VisualTestContext,
+    latest: Result<&'static str, &'static str>,
+    install: Result<(), &'static str>,
+    self_update: bool,
+    blocked: Option<track_core::self_update::Blocked>,
+) -> (gpui::VisualTestContext, std::rc::Rc<std::cell::Cell<u32>>) {
+    use crate::ui::update::UpdateSource;
     use track_core::update::Release;
+    let source = UpdateSource {
+        fetch: std::sync::Arc::new(move || latest.map(|v| Release { version: v.into(), notes: "## 変更\n- 速くなった".into(), url: "https://example.invalid".into(), ..Default::default() }).map_err(str::to_string)),
+        install: std::sync::Arc::new(move |_| install.map_err(str::to_string)),
+        finish: std::sync::Arc::new(|_| Ok(crate::ui::update::AfterUpdate::Restart)),
+        self_update,
+        blocked,
+    };
+    open_update_with(cx, source)
+}
+
+/// The same, with a source made by the test.
+fn open_update_with(cx: &mut gpui::VisualTestContext, source: crate::ui::update::UpdateSource) -> (gpui::VisualTestContext, std::rc::Rc<std::cell::Cell<u32>>) {
     let installs = std::rc::Rc::new(std::cell::Cell::new(0));
-    cx.update(|_, cx| {
-        set_source(
-            UpdateSource {
-                fetch: std::sync::Arc::new(move || latest.map(|v| Release { version: v.into(), notes: "## 変更\n- 速くなった".into(), url: "https://example.invalid".into(), assets: vec![] }).map_err(str::to_string)),
-                install: std::sync::Arc::new(move |_| install.map_err(str::to_string)),
-                finish: std::sync::Arc::new(|_| Ok(crate::ui::update::AfterUpdate::Restart)),
-                self_update,
-            },
-            cx,
-        )
-    });
+    cx.update(|_, cx| crate::ui::update::set_source(source, cx));
     click_sel(cx, "app-menu");
     click_sel(cx, "app-menu-update");
     let (handle, _) = cx.update(|_, cx| crate::ui::update::update_window(cx)).expect("update window");
@@ -601,12 +614,12 @@ fn update_window_shows_the_notes_and_updates(cx: &mut TestAppContext) {
     assert!(ucx.debug_bounds("update-restart").is_some(), "offers a restart");
 }
 
-/// From the zip or DMG, Track can't update itself: it says how, opens the release page, and
+/// When Track can't replace itself (read-only folder, run from the DMG), it says how to update by hand, opens the release page, and
 /// tells how to clear the quarantine flag on the new copy.
 #[gpui::test]
-fn update_window_guides_a_download_when_not_from_homebrew(cx: &mut TestAppContext) {
+fn update_window_guides_a_download_when_it_cannot_replace_itself(cx: &mut TestAppContext) {
     let (_app, cx) = open_app(cx);
-    let (mut ucx, _) = open_update_from(cx, Ok("9.0.0"), Ok(()), false);
+    let (mut ucx, _) = open_update_blocked(cx, Ok("9.0.0"), Ok(()), false, Some(track_core::self_update::Blocked::NotWritable));
     assert!(ucx.debug_bounds("update-notes").is_some(), "the release notes");
     assert!(ucx.debug_bounds("update-install").is_none(), "no アップデート");
     assert!(ucx.debug_bounds("update-download-help").is_some(), "how to update by hand");
@@ -622,10 +635,22 @@ fn update_window_guides_a_download_when_not_from_homebrew(cx: &mut TestAppContex
     assert_eq!(ucx.opened_url().as_deref(), Some("https://example.invalid"), "the release page");
 }
 
+/// Run from the mounted DMG, Track cannot replace itself: it asks to move Track to Applications first.
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn update_window_says_to_move_track_when_run_from_the_dmg(cx: &mut TestAppContext) {
+    let (_app, cx) = open_app(cx);
+    let (mut ucx, _) = open_update_blocked(cx, Ok("9.0.0"), Ok(()), false, Some(track_core::self_update::Blocked::RunFromElsewhere));
+    assert!(ucx.debug_bounds("update-download-help").is_some(), "how to update by hand");
+    assert!(ucx.debug_bounds("update-help-move").is_some(), "move Track to Applications first");
+    assert!(ucx.debug_bounds("update-install").is_none(), "no アップデート");
+    assert!(ucx.debug_bounds("update-download").is_some(), "ダウンロードページを開く");
+}
+
 #[gpui::test]
 fn update_window_explains_a_failure(cx: &mut TestAppContext) {
     let (_app, cx) = open_app(cx);
-    let (mut ucx, _) = open_update(cx, Ok("9.0.0"), Err("TrackはHomebrewでインストールされていません。"));
+    let (mut ucx, _) = open_update(cx, Ok("9.0.0"), Err("ダウンロードしたファイルが壊れています。"));
     let b = ucx.debug_bounds("update-install").unwrap();
     ucx.simulate_click(b.center(), gpui::Modifiers::none());
     ucx.run_until_parked();
@@ -856,29 +881,30 @@ fn windows_app_menu_has_the_menu_bar_items(cx: &mut TestAppContext) {
     }
 }
 
-/// 「再起動」 that can't go ahead (Windows: the installer won't start) says why and offers the
+/// 「再起動」 that can't go ahead (the swap or the installer fails) says why and offers the
 /// update again, instead of closing Track.
 #[gpui::test]
 fn a_failed_restart_is_explained(cx: &mut TestAppContext) {
-    use crate::ui::update::{UpdateSource, set_source};
+    failed_finish(cx, "インストーラーを起動できませんでした");
+}
+
+#[gpui::test]
+fn a_failed_swap_keeps_the_window_open_with_the_reason(cx: &mut TestAppContext) {
+    failed_finish(cx, "入れ替えられませんでした。");
+}
+
+fn failed_finish(cx: &mut TestAppContext, reason: &'static str) {
+    use crate::ui::update::UpdateSource;
     use track_core::update::Release;
     let (_app, cx) = open_app(cx);
-    cx.update(|_, cx| {
-        set_source(
-            UpdateSource {
-                fetch: std::sync::Arc::new(|| Ok(Release { version: "9.0.0".into(), notes: String::new(), url: "https://example.invalid".into(), assets: vec![] })),
-                install: std::sync::Arc::new(|_| Ok(())),
-                finish: std::sync::Arc::new(|_| Err("インストーラーを起動できませんでした".into())),
-                self_update: true,
-            },
-            cx,
-        )
-    });
-    click_sel(cx, "app-menu");
-    click_sel(cx, "app-menu-update");
-    let (handle, _) = cx.update(|_, cx| crate::ui::update::update_window(cx)).expect("update window");
-    let mut ucx = gpui::VisualTestContext::from_window(handle, cx);
-    ucx.run_until_parked();
+    let source = UpdateSource {
+        fetch: std::sync::Arc::new(|| Ok(Release { version: "9.0.0".into(), url: "https://example.invalid".into(), ..Default::default() })),
+        install: std::sync::Arc::new(|_| Ok(())),
+        finish: std::sync::Arc::new(move |_| Err(reason.into())),
+        self_update: true,
+        blocked: None,
+    };
+    let (mut ucx, _) = open_update_with(cx, source);
     let b = ucx.debug_bounds("update-install").expect("アップデート");
     ucx.simulate_click(b.center(), gpui::Modifiers::none());
     ucx.run_until_parked();
