@@ -123,7 +123,7 @@ pub fn installed_by_homebrew(caskrooms: &[&Path], app: &Path) -> bool {
     caskrooms.iter().filter_map(|room| std::fs::read_dir(room.join("track")).ok()).flatten().flatten().any(|version| version.path().join("Track.app").canonicalize().is_ok_and(|p| p == app))
 }
 
-fn command_error(output: &Output) -> String {
+pub(crate) fn command_error(output: &Output) -> String {
     let stderr = String::from_utf8_lossy(&output.stderr);
     let stdout = String::from_utf8_lossy(&output.stdout);
     let detail = if stderr.trim().is_empty() { stdout.trim() } else { stderr.trim() };
