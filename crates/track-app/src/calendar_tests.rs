@@ -1071,6 +1071,46 @@ fn footer_dots_wrap_after_twenty(cx: &mut TestAppContext) {
 
 /// A narrow window keeps each day's total inside its own column: with no room for a row of
 /// dots beside the total, the dots are left out on every day and only the totals show (#6).
+/// The calendar's own 「1.5h ／ 1h 30m」 buttons change its blocks and footer, and the reports follow.
+#[gpui::test]
+fn calendar_toolbar_toggles_the_duration_style(cx: &mut TestAppContext) {
+    use crate::persist::DurationStyle;
+    let (app, cx, f) = setup(cx);
+    insert_entry(&f.db(), "h", at(13, 10, 0), at(13, 11, 30), Some("p1"), "一時間半");
+    app.update(cx, |a, cx| a.calendar.update(cx, |c, cx| c.reload(cx)));
+    wait_io(cx);
+    let width = |cx: &mut gpui::VisualTestContext, s: &'static str| cx.debug_bounds(s).unwrap_or_else(|| panic!("{s}")).size.width;
+    let (block, total) = (width(cx, "entry-h-duration"), width(cx, "day-total-2026-11-13"));
+    click(cx, "duration-hm");
+    assert_eq!(app.read_with(cx, |a, cx| a.state.read(cx).persist.duration_style), DurationStyle::HoursMinutes);
+    assert!(width(cx, "entry-h-duration") > block, "「1h 30m」 is wider than 「1.5h」 in the block");
+    assert!(width(cx, "day-total-2026-11-13") > total, "and in the footer");
+    // The reports show the same choice.
+    app.update(cx, |a, cx| {
+        a.page = crate::app::Page::Reports;
+        cx.notify();
+    });
+    wait_io(cx);
+    assert_eq!(app.read_with(cx, |a, cx| a.reports.read(cx).duration(90, cx)), "1h 30m");
+    click(cx, "duration-decimal");
+    app.update(cx, |a, cx| {
+        a.page = crate::app::Page::Calendar;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert_eq!(width(cx, "entry-h-duration"), block, "back to 「1.5h」 in the calendar");
+}
+
+/// Below 640px the calendar has room for little: the style buttons are left to the reports.
+#[gpui::test]
+fn duration_style_buttons_hide_when_narrow(cx: &mut TestAppContext) {
+    let (_app, cx, _f) = setup(cx);
+    assert!(cx.debug_bounds("duration-hm").is_some(), "shown at the default width");
+    cx.simulate_resize(gpui::size(px(600.), px(700.)));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("duration-hm").is_none(), "hidden below 640px");
+}
+
 #[gpui::test]
 fn footer_drops_the_dots_when_the_columns_are_narrow(cx: &mut TestAppContext) {
     let (app, cx, _f) = open_app_db(cx, |db| {
