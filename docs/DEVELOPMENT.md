@@ -53,15 +53,50 @@ CLI はアプリを起動していなくても使えるので、終了時にも�
 
 ```bash
 scripts/package.sh    # target/package/Track.app と Track_<版>.dmg を作る（その場の署名。この Mac 用）
-scripts/release.sh notes.md   # Track-<版>.zip を作って GitHub Release v<版> を公開（cask は bump-cask.yml が更新）
+scripts/release.sh notes.md   # Track-<版>.zip を作って GitHub Release v<版> を公開（zip と DMG。DMG は Track.dmg の名前でも載せる。cask は bump-cask.yml が更新）
 ```
 
-- 版は `Cargo.toml` の `[workspace.package] version`（今は `0.8.0`）。名前と ID は Tauri 版と同じ `Track` / `com.nemooon.track` で、置き換えて使う
+- 版は `Cargo.toml` の `[workspace.package] version`（今は `0.8.2`）。名前と ID は Tauri 版と同じ `Track` / `com.nemooon.track` で、置き換えて使う
 - `track-core` の `real-data` を付けてビルドするので、開発用ガードが外れて本物の `~/.track` を開く。普段のビルドとテストは付けないので、コピー DB しか触れない
 - `Contents/MacOS/` にアプリと `track-cli`、`Contents/Resources/` に Apple Intelligence ヘルパー（macOS 26 SDK が要る）とアイコン（`packaging/`）
 - `Contents/Resources/THIRD_PARTY_LICENSES.html` に、同梱するクレートのライセンス文を入れる。`cargo-about` が `packaging/about.toml`（受け入れるライセンス）と `packaging/about.hbs`（ひな形。Lucide アイコンの分は手で載せている）から作る。先に `cargo install --locked cargo-about --features cli` が要る。受け入れていないライセンスの依存が増えると止まるので、中身を見てから `about.toml` に足す
 - 初回起動で本物の DB に移行 0016（AI の操作履歴）・0017（休暇・直行直帰）が当たる。Tauri 版は知らない移行を無視するので、戻しても開ける
 - 「スキルのインストール…」は本来の `track` の名前で入れる
+- Mac のアップデート（`track-core/src/self_update.rs`）：「アップデート」でリリースの `Track-<版>.zip` を一時フォルダにダウンロードし、リリースの JSON の `assets[].digest`（GitHub が出す SHA-256）と照らす。ハッシュが無いリリースはダウンロードしない。合えば `ditto` で `Track.app` の隣の `.Track-update/` に展開し、署名（`codesign --verify --deep --strict`）・版・ID（`com.nemooon.track`）を確かめる（`download_and_prepare`）。「再起動」で今の `Track.app` を `.Track-update/Track-old.app` に、用意した新しいものを `Track.app` に名前を変えて（`swap`。コピーはしない）開き直す。次の起動で `.Track-update` を消す（`clean_up`。`main.rs` から）。途中で失敗したら今のアプリはそのまま
+- 自分で入れ替えられないとき（`self_update::blocked`）は、リリースのページと隔離属性を外すコマンドを案内する。パスワードは聞かない。`.app` から動いていない（開発版）、DMG の中（`/Volumes/`）や Gatekeeper の隔離コピー（`AppTranslocation`）から開いた（「アプリケーションフォルダに移してから…」）、`Track.app` のあるフォルダに書き込めない、の 3 つ
+
+### アプリからの更新を手元で試す（Mac）
+
+GitHub にリリースを出さずに、パッケージ版で通しで確かめられる。本物の `/Applications/Track.app` と `~/.track` は使わず、`/Applications/TrackSpike/` に置いたコピーを `~/.track-gpui` で開く。
+
+1. `Cargo.toml` と `Cargo.lock` を控えてから、`Cargo.toml` の版を一時的に上げて（例 0.8.3）`scripts/package.sh` を回す。できた `Track.app` を zip にして別のフォルダに移す
+2. 版を元に戻し（`Cargo.lock` も。`git status` で確かめる）、今の版で `package.sh` を回して `/Applications/TrackSpike/` に置く。DMG（今の版）も同じフォルダに写す
+3. 同じフォルダに `latest.json` を置き、問い合わせ先とダウンロード元をそのフォルダに向けて起動する。本物の Track が開いていても別に開くよう `open -n` を使う
+
+```bash
+DIR="$PWD/target/update-rig"; mkdir -p "$DIR"
+ditto -c -k --sequesterRsrc --keepParent target/package/Track.app "$DIR/Track-0.8.3.zip"
+shasum -a 256 "$DIR/Track-0.8.3.zip"     # latest.json の digest に使う
+# 版を戻して package.sh を回したあと
+mkdir -p /Applications/TrackSpike && ditto target/package/Track.app /Applications/TrackSpike/Track.app
+cp target/package/Track_0.8.2.dmg "$DIR/"
+open -n --env TRACK_DATA_DIR="$HOME/.track-gpui" \
+  --env TRACK_UPDATE_LATEST_URL="file://$DIR/latest.json" \
+  --env TRACK_UPDATE_DOWNLOAD_BASE="file://$DIR" \
+  /Applications/TrackSpike/Track.app
+```
+
+`latest.json`：
+
+```json
+{"tag_name":"v0.8.3","html_url":"https://github.com/nemooon/track/releases","body":"手元で試すためのリリース",
+ "assets":[{"name":"Track-0.8.3.zip","digest":"sha256:<shasum -a 256 の値>"}]}
+```
+
+- 「アップデート」→「準備ができました」→「再起動」で新しい版が開き、`/Applications/TrackSpike/` に `.Track-update` が残らない
+- `digest` を 1 文字変えると「アップデートできませんでした」とハッシュが合わない旨が出て、アプリは元の版のまま
+- DMG を開き、中の Track を上と同じ `open -n --env …` で直接起動すると（パスは `/Volumes/Track 0.8.2/Track.app`）、「アプリケーションフォルダに移してから…」の案内が出る。Finder から開くと `TRACK_DATA_DIR` が付かず本物の `~/.track` を開くので、ダブルクリックしない
+- 終わったら `/Applications/TrackSpike` とそのフォルダを消す
 
 ### Windows
 
