@@ -1,10 +1,20 @@
-use crate::self_update::{Blocked, blocked, check_bundle, clean_up, download_and_prepare, prepare, retired_app, sha256_hex, staged_app, staging_dir, swap, swap_with};
+use crate::self_update::{Blocked, blocked, busy, check_bundle, clean_up, download_and_prepare, prepare, retired_app, sha256_hex, staged_app, staging_dir, swap, swap_with};
+use crate::update::{Asset, zip_name};
 use crate::update::Release;
 use std::cell::Cell;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Mutex, MutexGuard};
+
+/// Tests that call `swap` or hold the update guard run one at a time: the guard is process-wide,
+/// so a test holding it would make a `swap` in another test refuse.
+static SERIAL: Mutex<()> = Mutex::new(());
+
+fn serial() -> MutexGuard<'static, ()> {
+    SERIAL.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 /// A signed stand-in for Track.app: `true` as the executable, the given version and id.
 fn fake_app(dir: &Path, name: &str, version: &str, id: &str) -> PathBuf {
@@ -190,6 +200,7 @@ fn failing_on(calls: &'static [usize]) -> impl Fn(&Path, &Path) -> std::io::Resu
 
 #[test]
 fn swap_puts_the_new_app_in_place() {
+    let _serial = serial();
     let dir = tempfile::tempdir().unwrap();
     let app = app_with_prepared(dir.path(), "Track.app");
 
@@ -205,6 +216,7 @@ fn swap_puts_the_new_app_in_place() {
 
 #[test]
 fn swap_keeps_a_renamed_app_under_its_name() {
+    let _serial = serial();
     let dir = tempfile::tempdir().unwrap();
     let app = app_with_prepared(dir.path(), "Track 2.app");
 
@@ -253,6 +265,7 @@ fn swap_says_where_the_old_app_is_when_it_cannot_be_put_back() {
 
 #[test]
 fn swap_clears_an_old_copy_left_by_an_interrupted_update() {
+    let _serial = serial();
     let dir = tempfile::tempdir().unwrap();
     let app = app_with_prepared(dir.path(), "Track.app");
     fake_app(&staging_dir(&app), "Track-old.app", "7.0.0", "com.nemooon.track");
@@ -265,6 +278,7 @@ fn swap_clears_an_old_copy_left_by_an_interrupted_update() {
 
 #[test]
 fn swap_without_a_prepared_app_changes_nothing() {
+    let _serial = serial();
     let dir = tempfile::tempdir().unwrap();
     let app = fake_app(&dir.path().join("apps"), "Track.app", "8.0.0", "com.nemooon.track");
 
@@ -291,4 +305,33 @@ fn clean_up_removes_leftovers_only() {
     assert!(!staging_dir(&app).exists());
     assert!(other.exists());
     check_bundle(&app, "8.0.0").unwrap();
+}
+
+/// While an update is being prepared, the swap refuses at once (it runs on the main thread and
+/// must not wait) and changes nothing, and a second preparation refuses before downloading.
+#[test]
+fn nothing_overlaps_an_update_being_prepared() {
+    let _serial = serial();
+    let dir = tempfile::tempdir().unwrap();
+    let app = app_with_prepared(dir.path(), "Track.app");
+    let held = busy().expect("the guard is free");
+
+    let err = swap(&app).unwrap_err();
+    assert_eq!(err, "アップデートの準備が終わってからもう一度お試しください。");
+    check_bundle(&app, "8.0.0").unwrap();
+    check_bundle(&staged_app(&app), "9.0.0").unwrap();
+    assert!(!retired_app(&app).exists());
+
+    let version = "9.0.71";
+    let release = Release { version: version.into(), assets: vec![Asset { name: zip_name(version), digest: Some("0".repeat(64)) }], ..Default::default() };
+    let zip = std::env::temp_dir().join(zip_name(version));
+    let other = fake_app(&dir.path().join("other"), "Track.app", "8.0.0", "com.nemooon.track");
+    let err = download_and_prepare(&release, &other).unwrap_err();
+    assert_eq!(err, "アップデートの準備中です。");
+    assert!(!zip.exists() && !zip.with_extension("zip.part").exists(), "nothing downloaded");
+    assert!(!staging_dir(&other).exists(), "nothing unpacked");
+
+    drop(held);
+    swap(&app).unwrap();
+    check_bundle(&app, "9.0.0").unwrap();
 }

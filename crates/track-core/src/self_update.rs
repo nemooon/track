@@ -6,6 +6,7 @@ use crate::update::{Release, command_error, download_zip, zip_digest};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Mutex, MutexGuard, TryLockError};
 
 const DITTO: &str = "/usr/bin/ditto";
 const CODESIGN: &str = "/usr/bin/codesign";
@@ -124,10 +125,27 @@ fn unpack(app: &Path, version: &str, digest: &str, zip: &Path) -> Result<(), Str
     check_bundle(&staged_app(app), version)
 }
 
+/// Held while an update is prepared or swapped in, so the two never overlap whatever the window
+/// does: a second preparation would share the download and the staging folder, and a swap during
+/// one could put a half-unpacked app in place.
+static BUSY: Mutex<()> = Mutex::new(());
+
+/// The guard, or `None` while another preparation or swap holds it. Never waits. A panic while
+/// holding it leaves nothing to protect, so a poisoned lock is taken as free.
+pub(crate) fn busy() -> Option<MutexGuard<'static, ()>> {
+    match BUSY.try_lock() {
+        Ok(guard) => Some(guard),
+        Err(TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+        Err(TryLockError::WouldBlock) => None,
+    }
+}
+
 /// Downloads the release's zip and prepares it beside `app`. Without a hash from GitHub there
-/// is nothing to check the download against, so nothing is downloaded.
+/// is nothing to check the download against, so nothing is downloaded. While another preparation
+/// runs, it refuses at once rather than share its download and staging folder.
 pub fn download_and_prepare(release: &Release, app: &Path) -> Result<(), String> {
     let digest = zip_digest(release).ok_or_else(|| "リリースにハッシュがないため、アップデートできません。".to_string())?;
+    let _busy = busy().ok_or_else(|| "アップデートの準備中です。".to_string())?;
     let zip = download_zip(&release.version)?;
     prepare(app, &release.version, digest, &zip)
 }
@@ -139,8 +157,11 @@ pub fn retired_app(app: &Path) -> PathBuf {
 }
 
 /// Replaces `app` with the prepared app: only renames inside one folder, never a copy. If it
-/// fails, Track.app is where it was (or the error says where the old one is).
+/// fails, Track.app is where it was (or the error says where the old one is). While an update is
+/// being prepared it refuses at once (it runs on the main thread, so it never waits) and changes
+/// nothing: the staging folder may hold a half-unpacked app.
 pub fn swap(app: &Path) -> Result<(), String> {
+    let _busy = busy().ok_or_else(|| "アップデートの準備が終わってからもう一度お試しください。".to_string())?;
     swap_with(app, &|from, to| std::fs::rename(from, to))
 }
 

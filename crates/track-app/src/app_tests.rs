@@ -609,9 +609,67 @@ fn update_window_shows_the_notes_and_updates(cx: &mut TestAppContext) {
     assert!(ucx.debug_bounds("update-notes").is_some(), "the release notes");
     let b = ucx.debug_bounds("update-install").expect("アップデート");
     ucx.simulate_click(b.center(), gpui::Modifiers::none());
-    ucx.run_until_parked();
+    settle(&mut ucx);
     assert!(ucx.debug_bounds("update-done").is_some(), "done");
     assert!(ucx.debug_bounds("update-restart").is_some(), "offers a restart");
+}
+
+/// 「アップデートを確認…」 again while updating only brings the window forward: no second update can start.
+#[gpui::test]
+fn update_window_keeps_updating_when_opened_again(cx: &mut TestAppContext) {
+    use crate::ui::update::UpdateSource;
+    use track_core::update::Release;
+    let (_app, cx) = open_app(cx);
+    // The update waits until the test lets it finish.
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    let wait = std::sync::Mutex::new(wait);
+    let installs = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let counted = installs.clone();
+    let source = UpdateSource {
+        fetch: std::sync::Arc::new(|| Ok(Release { version: "9.0.0".into(), url: "https://example.invalid".into(), ..Default::default() })),
+        install: std::sync::Arc::new(move |_| {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let _ = wait.lock().unwrap().recv();
+            Ok(())
+        }),
+        finish: std::sync::Arc::new(|_| Ok(crate::ui::update::AfterUpdate::Restart)),
+        self_update: true,
+        blocked: None,
+    };
+    let (mut ucx, _) = open_update_with(cx, source);
+    let b = ucx.debug_bounds("update-install").expect("アップデート");
+    ucx.simulate_click(b.center(), gpui::Modifiers::none());
+    settle(&mut ucx);
+    assert!(ucx.debug_bounds("update-installing").is_some(), "updating");
+
+    click_sel(cx, "app-menu");
+    click_sel(cx, "app-menu-update");
+    settle(&mut ucx);
+    assert!(ucx.debug_bounds("update-installing").is_some(), "still updating");
+    assert!(ucx.debug_bounds("update-install").is_none(), "no second アップデート");
+
+    go.send(()).unwrap();
+    settle(&mut ucx);
+    assert!(ucx.debug_bounds("update-done").is_some(), "the one update finishes");
+    assert_eq!(installs.load(std::sync::atomic::Ordering::SeqCst), 1, "only one update ran");
+}
+
+/// Once the update is ready, 「アップデートを確認…」 again keeps 「再起動」 (it does not check and offer it again).
+#[gpui::test]
+fn update_window_keeps_the_ready_update_when_opened_again(cx: &mut TestAppContext) {
+    let (_app, cx) = open_app(cx);
+    let (mut ucx, _) = open_update(cx, Ok("9.0.0"), Ok(()));
+    let b = ucx.debug_bounds("update-install").expect("アップデート");
+    ucx.simulate_click(b.center(), gpui::Modifiers::none());
+    settle(&mut ucx);
+    assert!(ucx.debug_bounds("update-done").is_some(), "done");
+
+    click_sel(cx, "app-menu");
+    click_sel(cx, "app-menu-update");
+    settle(&mut ucx);
+    assert!(ucx.debug_bounds("update-done").is_some(), "still ready");
+    assert!(ucx.debug_bounds("update-restart").is_some(), "still offers a restart");
+    assert!(ucx.debug_bounds("update-install").is_none(), "no アップデート again");
 }
 
 /// When Track can't replace itself (read-only folder, run from the DMG), it says how to update by hand, opens the release page, and
@@ -653,9 +711,13 @@ fn update_window_explains_a_failure(cx: &mut TestAppContext) {
     let (mut ucx, _) = open_update(cx, Ok("9.0.0"), Err("ダウンロードしたファイルが壊れています。"));
     let b = ucx.debug_bounds("update-install").unwrap();
     ucx.simulate_click(b.center(), gpui::Modifiers::none());
-    ucx.run_until_parked();
+    settle(&mut ucx);
     assert!(ucx.debug_bounds("update-error").is_some(), "the reason");
     assert!(ucx.debug_bounds("update-install").is_some(), "and a retry");
+    // A cause that retrying cannot fix (no hash, Track.app cannot be moved) still has a way forward.
+    let b = ucx.debug_bounds("update-download").expect("ダウンロードページを開く");
+    ucx.simulate_click(b.center(), gpui::Modifiers::none());
+    assert_eq!(ucx.opened_url().as_deref(), Some("https://example.invalid"), "the release page");
 }
 
 #[gpui::test]
@@ -907,7 +969,7 @@ fn failed_finish(cx: &mut TestAppContext, reason: &'static str) {
     let (mut ucx, _) = open_update_with(cx, source);
     let b = ucx.debug_bounds("update-install").expect("アップデート");
     ucx.simulate_click(b.center(), gpui::Modifiers::none());
-    ucx.run_until_parked();
+    settle(&mut ucx);
     let b = ucx.debug_bounds("update-restart").expect("再起動");
     ucx.simulate_click(b.center(), gpui::Modifiers::none());
     ucx.run_until_parked();

@@ -185,11 +185,16 @@ pub fn update_window(cx: &App) -> Option<(AnyWindowHandle, gpui::Entity<UpdateWi
     cx.windows().contains(&open.window).then_some((open.window, view))
 }
 
-/// Opens the update window (checking again), or brings the open one forward.
+/// Opens the update window, or brings the open one forward and checks again, except while an
+/// update is running or ready to restart (checking would offer 「アップデート」 again).
 pub fn open_update(cx: &mut App) {
     if let Some((window, view)) = update_window(cx) {
         let _ = window.update(cx, |_, window, _| window.activate_window());
-        view.update(cx, |v, cx| v.check(cx));
+        view.update(cx, |v, cx| {
+            if !matches!(v.stage, Stage::Updating(_) | Stage::Updated(_)) {
+                v.check(cx);
+            }
+        });
         return;
     }
     let bounds = gpui::Bounds::centered(None, size(px(480.), px(420.)), cx);
@@ -224,6 +229,10 @@ impl UpdateWindow {
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
+                // A late answer must not replace what happened since (an update started).
+                if !matches!(this.stage, Stage::Checking) {
+                    return;
+                }
                 this.stage = match result {
                     Ok(r) if is_newer(&r.version, CURRENT_VERSION) => Stage::Available(r),
                     Ok(_) => Stage::Current,
@@ -249,14 +258,25 @@ impl UpdateWindow {
         }
     }
 
+    /// 「アップデート」: one at a time (`self_update` also refuses a second preparation).
     fn install(&mut self, release: Release, cx: &mut Context<Self>) {
+        if matches!(self.stage, Stage::Updating(_)) {
+            return;
+        }
         self.stage = Stage::Updating(release.clone());
         let install = source(cx).install;
         let r = release.clone();
-        let task = cx.background_executor().spawn(async move { install(&r) });
+        // A thread of its own: a download can take minutes and must not hold a shared worker.
+        let (tx, rx) = async_channel::bounded(1);
+        std::thread::spawn(move || {
+            let _ = tx.send_blocking(install(&r));
+        });
         cx.spawn(async move |this, cx| {
-            let result = task.await;
+            let result = rx.recv().await.unwrap_or_else(|_| Err("アップデートが途中で止まりました。".to_string()));
             let _ = this.update(cx, |this, cx| {
+                if !matches!(this.stage, Stage::Updating(_)) {
+                    return;
+                }
                 this.stage = match result {
                     Ok(()) => Stage::Updated(release),
                     Err(e) => Stage::Failed(e, Some(release)),
@@ -410,7 +430,13 @@ impl Render for UpdateWindow {
                     .when_some(release.as_ref(), |d, r| d.child(notes(r)))
                     .when(release.is_none(), |d| d.child(div().flex_1()))
                     .child(div().flex().justify_end().gap_2().child(close).map(|d| match release {
-                        Some(r) => d.child(button("update-install", "もう一度アップデート", true, p).on_click(cx.listener(move |this, _, _, cx| this.install(r.clone(), cx)))),
+                        // Retrying cannot fix every cause (no hash, Track.app cannot be moved), so
+                        // the manual way stays open.
+                        Some(r) => {
+                            let url = r.url.clone();
+                            d.child(button("update-download", "ダウンロードページを開く", true, p).on_click(move |_, _, cx| cx.open_url(&url)))
+                                .child(button("update-install", "もう一度アップデート", true, p).on_click(cx.listener(move |this, _, _, cx| this.install(r.clone(), cx))))
+                        }
                         None => d.child(button("update-retry", "もう一度確認", true, p).on_click(cx.listener(|this, _, _, cx| this.check(cx)))),
                     }))
             }
