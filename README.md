@@ -52,7 +52,9 @@ xattr -dr com.apple.quarantine /Applications/Track.app
 
 ### Windows（アルファ版）
 
-Windows 10／11（64 ビット）で動きます。[Releases](https://github.com/nemooon/track/releases) から次のどちらかをダウンロードしてください。
+> **配布準備中です。** Windows 用のインストーラーと zip は、まだ [Releases](https://github.com/nemooon/track/releases) にありません（今あるのは Mac 用だけです）。以下は公開後の手順です。
+
+Windows 10／11（64 ビット）で動きます。公開後は Releases から次のどちらかをダウンロードします。
 
 - **インストーラー**（`Track-<版>-setup.exe`）：管理者の権限なしで `%LOCALAPPDATA%\Programs\Track` に入ります。スタートメニューに Track ができ、`track-cli` を PATH に足せます
 - **zip**（`Track-<版>-windows-x64.zip`）：好きな場所に展開して `Track.exe` を開きます
