@@ -6722,6 +6722,7 @@ dependencies = [
  "chrono",
  "dirs 6.0.0",
  "embed-resource",
+ "gpui-base",
  "gpui-component",
  "gpui-kit-assets",
  "gpui-pre",
