@@ -102,6 +102,7 @@ launchctl unsetenv TRACK_DATA_DIR; launchctl unsetenv TRACK_UPDATE_LATEST_URL; l
 launchctl getenv TRACK_DATA_DIR   # 何も出なければ外れている
 ```
 
+- 値を付けているあいだは、本物の Track で「アップデート」を押さない（このフォルダの版に入れ替わってしまう）。そのあいだに開いたターミナルなどのアプリも `TRACK_DATA_DIR` を受け取るので、そこからの `track-cli` や AI のスキルはコピー DB を見る
 - 値を付ける前から開いている本物の Track は、本物の `~/.track` のまま。ただし同じ ID の本物が動いていると、「再起動」で本物が前に出るだけでコピーが開かないことがある。試すあいだは本物を終了しておくと確かめやすい（開かなかったときは `open -n /Applications/TrackSpike/Track.app` で開き直す）
 - 「アップデート」→「準備ができました」→「再起動」で入れ替わり、コピーがコピー DB で開き直す。開いたら「…」→「Track について」が新しい版なのを確かめる。ターミナルでも確かめる（起動したときに片付けるので `.Track-update` はもう無い）
 
