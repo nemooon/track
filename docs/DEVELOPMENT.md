@@ -71,7 +71,7 @@ GitHub にリリースを出さずに、パッケージ版で通しで確かめ�
 
 1. `Cargo.toml` と `Cargo.lock` を控えてから、`Cargo.toml` の版を一時的に上げて（例 0.8.3）`scripts/package.sh` を回す。できた `Track.app` を zip にして別のフォルダに移す
 2. 版を元に戻し（`Cargo.lock` も。`git status` で確かめる）、今の版で `package.sh` を回して `/Applications/TrackSpike/` に置く。DMG（今の版）も同じフォルダに写す
-3. 同じフォルダに `latest.json` を置き、問い合わせ先とダウンロード元をそのフォルダに向けて起動する。本物の Track が開いていても別に開くよう `open -n` を使う
+3. 同じフォルダに `latest.json` を置き、データの場所・問い合わせ先・ダウンロード元を `launchctl setenv` でログイン中のユーザー全体に付けてから起動する。「再起動」は Track を `open "<Track.app>"` で開き直し、起動したときの `open --env` は付かないことがある。`launchctl setenv` の値は `open`・Finder・Dock・「再起動」で開くアプリすべてが受け取るので、開き直したコピーもコピー DB とこのフォルダを使う。本物の Track が開いていても別に開くよう `open -n` を使う
 
 ```bash
 DIR="$PWD/target/update-rig"; mkdir -p "$DIR"
@@ -80,10 +80,10 @@ shasum -a 256 "$DIR/Track-0.8.3.zip"     # 前半の 16 進を latest.json の d
 # 版を戻して package.sh を回したあと
 mkdir -p /Applications/TrackSpike && ditto target/package/Track.app /Applications/TrackSpike/Track.app
 cp target/package/Track_0.8.2.dmg "$DIR/"
-open -n --env TRACK_DATA_DIR="$HOME/.track-gpui" \
-  --env TRACK_UPDATE_LATEST_URL="file://$DIR/latest.json" \
-  --env TRACK_UPDATE_DOWNLOAD_BASE="file://$DIR" \
-  /Applications/TrackSpike/Track.app
+launchctl setenv TRACK_DATA_DIR "$HOME/.track-gpui"
+launchctl setenv TRACK_UPDATE_LATEST_URL "file://$DIR/latest.json"
+launchctl setenv TRACK_UPDATE_DOWNLOAD_BASE "file://$DIR"
+open -n /Applications/TrackSpike/Track.app
 ```
 
 `latest.json`：
@@ -95,21 +95,24 @@ open -n --env TRACK_DATA_DIR="$HOME/.track-gpui" \
 
 `digest` は `sha256:` に続けて `shasum -a 256` が出す 16 進の部分だけを書く（ファイル名は入れない）。
 
-- 「アップデート」→「準備ができました」→「再起動」で入れ替わる。ただし「再起動」は Track を `open "<Track.app>"`（`-n` なし）で開き直すので、起動したときの `--env` が付くとは限らない。本物の Track（同じ ID）が動いていれば、それが前に出るだけでコピーは開かないことがある。動いていなければ、コピーが `TRACK_DATA_DIR` なしで本物の `~/.track` を開き、`~/.track/runtime.json` の `cliPath` をコピーの `track-cli` に書き換えるおそれがある
-- なので試すあいだは本物の `/Applications/Track.app` を開いておく。「再起動」のあとコピーのウインドウが開いたら、すぐ終了する。入れ替わったかはターミナルで確かめる
+- 値を付けているあいだは、Finder や Dock から開いた Track（本物も）もコピー DB（`~/.track-gpui`）とこのフォルダを使う。本物のデータには触れないが、取り違えないよう試し終わったらすぐ外す。途中でやめたときも必ず外す：
+
+```bash
+launchctl unsetenv TRACK_DATA_DIR; launchctl unsetenv TRACK_UPDATE_LATEST_URL; launchctl unsetenv TRACK_UPDATE_DOWNLOAD_BASE
+launchctl getenv TRACK_DATA_DIR   # 何も出なければ外れている
+```
+
+- 値を付ける前から開いている本物の Track は、本物の `~/.track` のまま。ただし同じ ID の本物が動いていると、「再起動」で本物が前に出るだけでコピーが開かないことがある。試すあいだは本物を終了しておくと確かめやすい（開かなかったときは `open -n /Applications/TrackSpike/Track.app` で開き直す）
+- 「アップデート」→「準備ができました」→「再起動」で入れ替わり、コピーがコピー DB で開き直す。開いたら「…」→「Track について」が新しい版なのを確かめる。ターミナルでも確かめる（起動したときに片付けるので `.Track-update` はもう無い）
 
 ```bash
 plutil -extract CFBundleShortVersionString raw -o - /Applications/TrackSpike/Track.app/Contents/Info.plist   # 新しい版
-ls /Applications/TrackSpike/.Track-update   # Track-old.app がある（コピーが開かなかったときだけ）
+ls -a /Applications/TrackSpike   # .Track-update が無い
 ```
 
-- コピーのウインドウが開かなかったとき：`plutil` が新しい版を出し、`.Track-update/Track-old.app` がある。上と同じ `open -n --env …` で開き直すと `.Track-update` が消える
-- コピーのウインドウが開いた（すぐ終了した）とき：入れ替わった証拠は `plutil` の版だけ。起動したときに片付けが済んでいるので、`.Track-update` はもう無い
-- どちらでも、そのあと `open -n --env …` で開き直し、「…」→「Track について」が新しい版なのを確かめる
-- コピーが本物のデータで開いてしまったら、終了してから本物の Track を一度開き直す（`~/.track/runtime.json` の `cliPath` が書き戻される）
 - `digest` を 1 文字変えると「アップデートできませんでした」とハッシュが合わない旨が出て、アプリは元の版のまま
-- DMG を開き、中の Track を上と同じ `open -n --env …` で直接起動すると（最後のパスを `"/Volumes/Track 0.8.2/Track.app"` にする）、「アプリケーションフォルダに移してから…」の案内が出る。Finder から開くと `TRACK_DATA_DIR` が付かず本物の `~/.track` を開くので、ダブルクリックしない
-- 終わったら `/Applications/TrackSpike` とそのフォルダを消す
+- DMG を開き、中の Track を `open -n "/Volumes/Track 0.8.2/Track.app"` で起動すると、「アプリケーションフォルダに移してから…」の案内が出る
+- 終わったら上の `launchctl unsetenv` で値を外し、`/Applications/TrackSpike` とそのフォルダを消す
 
 ### Windows
 
