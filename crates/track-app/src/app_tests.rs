@@ -565,7 +565,7 @@ fn open_update_from(cx: &mut gpui::VisualTestContext, latest: Result<&'static st
     cx.update(|_, cx| {
         set_source(
             UpdateSource {
-                fetch: std::sync::Arc::new(move || latest.map(|v| Release { version: v.into(), notes: "## 変更\n- 速くなった".into(), url: "https://example.invalid".into() }).map_err(str::to_string)),
+                fetch: std::sync::Arc::new(move || latest.map(|v| Release { version: v.into(), notes: "## 変更\n- 速くなった".into(), url: "https://example.invalid".into(), assets: vec![] }).map_err(str::to_string)),
                 install: std::sync::Arc::new(move |_| install.map_err(str::to_string)),
                 finish: std::sync::Arc::new(|_| Ok(crate::ui::update::AfterUpdate::Restart)),
                 self_update,
@@ -866,7 +866,7 @@ fn a_failed_restart_is_explained(cx: &mut TestAppContext) {
     cx.update(|_, cx| {
         set_source(
             UpdateSource {
-                fetch: std::sync::Arc::new(|| Ok(Release { version: "9.0.0".into(), notes: String::new(), url: "https://example.invalid".into() })),
+                fetch: std::sync::Arc::new(|| Ok(Release { version: "9.0.0".into(), notes: String::new(), url: "https://example.invalid".into(), assets: vec![] })),
                 install: std::sync::Arc::new(|_| Ok(())),
                 finish: std::sync::Arc::new(|_| Err("インストーラーを起動できませんでした".into())),
                 self_update: true,

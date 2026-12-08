@@ -1,4 +1,4 @@
-use crate::update::{Release, installed_by_homebrew, is_newer, parse_brew_cask_version, parse_release};
+use crate::update::{Release, installed_by_homebrew, is_newer, parse_brew_cask_version, parse_release, zip_digest, zip_name};
 #[cfg(unix)]
 use crate::update::run_homebrew_update;
 use std::fs;
@@ -24,7 +24,7 @@ fn reads_the_latest_release() {
     let json = r###"{"tag_name":"v0.9.0","body":"## 変更\n- 速くなった","html_url":"https://github.com/nemooon/track/releases/tag/v0.9.0"}"###;
     assert_eq!(
         parse_release(json),
-        Some(Release { version: "0.9.0".into(), notes: "## 変更\n- 速くなった".into(), url: "https://github.com/nemooon/track/releases/tag/v0.9.0".into() })
+        Some(Release { version: "0.9.0".into(), notes: "## 変更\n- 速くなった".into(), url: "https://github.com/nemooon/track/releases/tag/v0.9.0".into(), ..Default::default() })
     );
     assert_eq!(parse_release(r#"{"message":"Not Found"}"#), None);
 }
@@ -149,4 +149,25 @@ fn a_downloaded_installer_must_be_a_windows_program() {
     bytes.resize(1_200_000, 0);
     fs::write(&exe, bytes).unwrap();
     assert!(crate::update::check_installer(&exe).is_ok());
+}
+
+#[test]
+fn reads_the_assets_and_their_digests() {
+    let json = r#"{"tag_name":"v0.9.0","assets":[{"name":"Track-0.9.0.zip","digest":"sha256:ABCD"},{"name":"Track.dmg"}]}"#;
+    let release = parse_release(json).unwrap();
+    assert_eq!(release.assets.len(), 2);
+    assert_eq!(zip_digest(&release), Some("abcd"));
+
+    let none = parse_release(r#"{"tag_name":"v0.9.0"}"#).unwrap();
+    assert!(none.assets.is_empty());
+    assert_eq!(zip_digest(&none), None);
+
+    let other = parse_release(r#"{"tag_name":"v0.9.0","assets":[{"name":"Track-0.9.0.zip","digest":"md5:abcd"}]}"#).unwrap();
+    assert_eq!(zip_digest(&other), None);
+}
+
+#[test]
+fn the_zip_comes_from_the_release() {
+    assert_eq!(zip_name("0.9.0"), "Track-0.9.0.zip");
+    assert_eq!(crate::update::zip_url("0.9.0"), "https://github.com/nemooon/track/releases/download/v0.9.0/Track-0.9.0.zip");
 }

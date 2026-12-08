@@ -12,13 +12,22 @@ pub const QUARANTINE_COMMAND: &str = "xattr -dr com.apple.quarantine /Applicatio
 /// The system's curl (Windows has shipped one since Windows 10 1803).
 const CURL: &str = if cfg!(windows) { r"C:\Windows\System32\curl.exe" } else { "/usr/bin/curl" };
 
+/// A file attached to a release.
 #[derive(Debug, Clone, PartialEq)]
+pub struct Asset {
+    pub name: String,
+    /// The SHA-256 GitHub reports for the file: lowercase hex, without the `sha256:` prefix.
+    pub digest: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Release {
     /// Without the leading `v`.
     pub version: String,
     /// The release notes (Markdown).
     pub notes: String,
     pub url: String,
+    pub assets: Vec<Asset>,
 }
 
 /// The release in a GitHub "latest release" response, if it names one.
@@ -29,7 +38,25 @@ pub fn parse_release(json: &str) -> Option<Release> {
         version: tag.trim_start_matches('v').to_string(),
         notes: v.get("body").and_then(|b| b.as_str()).unwrap_or_default().trim().to_string(),
         url: v.get("html_url").and_then(|u| u.as_str()).unwrap_or_default().to_string(),
+        assets: v.get("assets").and_then(|a| a.as_array()).map(|a| a.iter().filter_map(parse_asset).collect()).unwrap_or_default(),
     })
+}
+
+fn parse_asset(v: &serde_json::Value) -> Option<Asset> {
+    let name = v.get("name")?.as_str()?.to_string();
+    let digest = v.get("digest").and_then(|d| d.as_str()).and_then(|d| d.strip_prefix("sha256:")).map(str::to_ascii_lowercase);
+    Some(Asset { name, digest })
+}
+
+/// The name of the release's zip of the Mac app.
+pub fn zip_name(version: &str) -> String {
+    format!("Track-{version}.zip")
+}
+
+/// The SHA-256 (lowercase hex) GitHub reports for the release's zip, if it reports one.
+pub fn zip_digest(release: &Release) -> Option<&str> {
+    let name = zip_name(&release.version);
+    release.assets.iter().find(|a| a.name == name)?.digest.as_deref()
 }
 
 /// Whether `candidate` is a later version than `current`: numbers compared as numbers, and a
@@ -167,10 +194,40 @@ pub fn current_app_bundle() -> Option<PathBuf> {
 /// `TRACK_UPDATE_DOWNLOAD_BASE` (a folder URL, `file:///…` too) replaces GitHub, to try an
 /// update with a locally built installer (docs/DEVELOPMENT.md).
 pub fn installer_url(version: &str) -> String {
+    release_file_url(version, &format!("Track-{version}-setup.exe"))
+}
+
+/// The release's zip of the Mac app; `TRACK_UPDATE_DOWNLOAD_BASE` replaces GitHub as above.
+pub fn zip_url(version: &str) -> String {
+    release_file_url(version, &zip_name(version))
+}
+
+/// `file` in the release's download folder (or in `TRACK_UPDATE_DOWNLOAD_BASE`).
+fn release_file_url(version: &str, file: &str) -> String {
     match std::env::var("TRACK_UPDATE_DOWNLOAD_BASE") {
-        Ok(base) if !base.trim().is_empty() => format!("{}/Track-{version}-setup.exe", base.trim().trim_end_matches('/')),
-        _ => format!("https://github.com/nemooon/track/releases/download/v{version}/Track-{version}-setup.exe"),
+        Ok(base) if !base.trim().is_empty() => format!("{}/{file}", base.trim().trim_end_matches('/')),
+        _ => format!("https://github.com/nemooon/track/releases/download/v{version}/{file}"),
     }
+}
+
+/// Downloads the zip for `version` to the temp folder (as `Track-<version>.zip`). What it holds
+/// is not checked here.
+pub fn download_zip(version: &str) -> Result<PathBuf, String> {
+    let path = std::env::temp_dir().join(zip_name(version));
+    let partial = path.with_extension("zip.part");
+    let _ = std::fs::remove_file(&partial);
+    let output = crate::fsx::no_console(&mut Command::new(CURL))
+        .args(["-fsSL", "--max-time", "600", "-o"])
+        .arg(&partial)
+        .arg(zip_url(version))
+        .output()
+        .map_err(|e| format!("アップデートをダウンロードできませんでした: {e}"))?;
+    if !output.status.success() {
+        let _ = std::fs::remove_file(&partial);
+        return Err(format!("バージョン{version}をダウンロードできませんでした。\n\n{}", command_error(&output)));
+    }
+    std::fs::rename(&partial, &path).map_err(|e| format!("ダウンロードしたファイルを保存できませんでした: {e}"))?;
+    Ok(path)
 }
 
 /// GitHub's latest release, or `TRACK_UPDATE_LATEST_URL` (a release JSON, `file:///…` too) to

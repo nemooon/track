@@ -113,6 +113,7 @@ pub fn preview_source(version: &str, self_update: bool) -> UpdateSource {
                 version: version.clone(),
                 notes: "## 新しくなったこと\n\n- これは確認用の見本のリリースノートです\n- **太字**や`コード`、[リンク](https://github.com/nemooon/track)も表示できます\n\n## 直したこと\n\n- 実際のリリースでは、GitHub に書いた内容がここに出ます".into(),
                 url: "https://github.com/nemooon/track/releases".into(),
+                assets: vec![],
             })
         }),
         install: Arc::new(|_| {
