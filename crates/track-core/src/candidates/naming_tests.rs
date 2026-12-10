@@ -145,13 +145,13 @@ fn replies_wrapped_in_text_or_fences_are_read() {
 fn broken_replies_fail() {
     for raw in ["", "タイトルです", "{\"title\":", r#"{"title":""}"#, r#"{"title":3}"#] {
         let err = parse_name(raw, &[]).unwrap_err();
-        assert_eq!(err.code(), "generation_failed", "{raw}");
+        assert_eq!(err.code(), UNREADABLE, "{raw}");
     }
     let ai = Fake::new("codex", &[(AiMode::CandidateName, "ごめんなさい")]);
     let m = messages(4);
-    assert_eq!(name_candidate(&ai, &req(&m, "x", None)).unwrap_err().code(), "generation_failed");
+    assert_eq!(name_candidate(&ai, &req(&m, "x", None)).unwrap_err().code(), UNREADABLE);
     let apple = Fake::new("apple-intelligence", &[(AiMode::CandidateTitle, "「」")]);
-    assert_eq!(name_candidate(&apple, &req(&m, "x", None)).unwrap_err().code(), "generation_failed");
+    assert_eq!(name_candidate(&apple, &req(&m, "x", None)).unwrap_err().code(), UNREADABLE);
 }
 
 #[test]

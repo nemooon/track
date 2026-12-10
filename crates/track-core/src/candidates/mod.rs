@@ -8,6 +8,6 @@ pub mod sync;
 
 pub use allocate::{AllocInput, Group, Slice, allocate};
 pub use excerpt::{EXCERPT_CHARS, EXCERPT_MESSAGES, excerpt};
-pub use naming::{Name, NamingRequest, looks_secret, name_candidate};
+pub use naming::{Name, NamingRequest, UNREADABLE, looks_secret, name_candidate};
 pub use scan::LogScanner;
 pub use sync::sync_day;

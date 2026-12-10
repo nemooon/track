@@ -15,6 +15,15 @@ use track_core::{CoreError, Db};
 pub const AI_UNAVAILABLE: &str = "ai_unavailable";
 /// `name_candidate`: the settings could not be read, or the name (or the failure) could not be written.
 pub const NOT_SAVED: &str = "naming_not_saved";
+/// `name_candidate`: the conversation had nothing said in the candidate's time. Counted as a failure.
+pub const NOTHING_SAID: &str = "nothing_said";
+
+/// The failures that are the candidate's own (asking again would end the same way): counted, and
+/// given up after two. An AI that could not be asked or did not answer (not logged in, timed out,
+/// offline) is not: the candidate is tried again on a later read.
+fn counts_as_failure(e: &DataError) -> bool {
+    e.code == NOTHING_SAID || e.code == track_core::candidates::UNREADABLE
+}
 
 /// What an AI generation reports while it runs.
 #[derive(Debug, Clone, PartialEq)]
@@ -473,7 +482,7 @@ impl DataClient {
     /// Asks the naming AI (`naming_config`) for the candidate's title and memo, on an AI thread
     /// that reads the excerpt from `files`. The projects to pick from are offered only when the
     /// candidate's folder has none. With `save`, the name, or one more failure, is stored under
-    /// the candidate's key; an AI that cannot run (`AI_UNAVAILABLE`) is not counted as a failure.
+    /// the candidate's key; only a failure of the candidate's own is counted (`counts_as_failure`).
     pub fn name_candidate(&self, c: Candidate, files: Vec<(NamingWindow, Vec<PathBuf>)>, save: bool) -> impl Future<Output = DataResult<Name>> + Send + 'static {
         let config = track_core::config::naming_config(&self.config());
         // The file is what the settings saved last (the app's state follows it a moment later):
@@ -508,7 +517,7 @@ impl DataClient {
                 Err(e) => Err(DataError { code: "generation_failed".into(), message: e.to_string() }),
             };
             let key = track_core::repo::candidates::name_key(&c);
-            let Some(key) = key.filter(|_| save && !matches!(&result, Err(e) if e.code == AI_UNAVAILABLE)) else { return result };
+            let Some(key) = key.filter(|_| save && result.as_ref().map_or_else(counts_as_failure, |_| true)) else { return result };
             let outcome = result.clone();
             let saved = this
                 .call("save_candidate_name", move |db| match &outcome {
@@ -554,7 +563,7 @@ fn run_naming(config: &AppConfig, settings: &Settings, projects: Option<&[(Strin
     }
     let messages = track_core::candidates::excerpt(files, EXCERPT_MESSAGES, EXCERPT_CHARS);
     if messages.is_empty() {
-        return Err(DataError { code: "nothing_said".into(), message: "会話の発言が見つかりませんでした。".into() });
+        return Err(DataError { code: NOTHING_SAID.into(), message: "会話の発言が見つかりませんでした。".into() });
     }
     let req = NamingRequest { messages: &messages, title_guide: &settings.candidate_title_guide, memo_guide: &settings.candidate_memo_guide, projects };
     track_core::candidates::name_candidate(provider.as_ref(), &req).map_err(DataError::from)

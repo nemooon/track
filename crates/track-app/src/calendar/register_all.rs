@@ -173,18 +173,25 @@ impl CalendarView {
                 let (mut named, mut not_named, mut stopped) = (false, false, false);
                 for (i, c) in to_name.into_iter().enumerate() {
                     let key = name_key(&c);
-                    let now = state.read_with(cx, |s, _| (s.naming_on(), s.candidates.iter().find(|x| name_key(x) == key).cloned()));
+                    // (A name saved a moment ago, by the request this one waited for, is not in the
+                    // candidates yet: it is taken from `recent_names` rather than asked for again.)
+                    let now = state.read_with(cx, |s, _| {
+                        let current = s.candidates.iter().find(|x| name_key(x) == key).cloned();
+                        let recent = current.as_ref().and_then(|c| s.recent_name(c)).cloned();
+                        (s.naming_on(), current.map(|c| (c, recent)))
+                    });
                     // Switched off meanwhile: nothing more is sent or registered.
                     let (true, current) = now else { break };
                     // Gone or grouped otherwise: skipped.
-                    if let Some(current) = current {
+                    if let Some((current, recent)) = current {
                         let name = match &current.name {
                             Some(n) => Some((n.title.clone(), n.memo.clone(), n.flagged, n.guessed_project_id.clone())),
+                            None if recent.is_some() => recent.map(|n| (n.title, n.memo, n.flagged, n.project_id)),
                             None if current.naming_failures >= MAX_FAILURES => {
                                 failed.push(NOT_NAMED.into());
                                 None
                             }
-                            None => match name_saved(&api, &scanner, current.clone(), cx).await {
+                            None => match name_saved(&api, &scanner, &state.downgrade(), current.clone(), cx).await {
                                 (Outcome::Stop, _) => {
                                     stopped = true;
                                     break;

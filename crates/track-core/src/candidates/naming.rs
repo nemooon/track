@@ -1,12 +1,20 @@
 //! Naming a candidate: asks the AI for a title, a memo and maybe a project, then tidies what comes back.
 use crate::CoreError;
-use crate::ai::{AiMode, AiProvider, ai_error};
+use crate::ai::{AiMode, AiProvider};
 use serde_json::Value;
 
 /// Titles are cut to this many characters (the entry's title field).
 pub const TITLE_CHARS: usize = 100;
 /// Memos keep only the lines that fit in this many characters (the entry's memo field).
 pub const MEMO_CHARS: usize = 500;
+
+/// The AI answered, but no name could be read from the answer. Unlike an AI that could not be
+/// asked (not logged in, timed out, offline), this is counted against the candidate.
+pub const UNREADABLE: &str = "name_unreadable";
+
+fn unreadable(message: &str) -> CoreError {
+    CoreError::code_msg(UNREADABLE, message)
+}
 
 /// The raw result of one naming request.
 #[derive(Debug, Clone, PartialEq)]
@@ -40,7 +48,7 @@ pub fn name_candidate(provider: &dyn AiProvider, req: &NamingRequest) -> Result<
         let raw = provider.generate(AiMode::CandidateTitle, &format!("{title_part}\n\n{excerpt}"), &mut |_| {})?;
         let title = tidy_title(&raw);
         if title.is_empty() {
-            return Err(ai_error("AIの返事からタイトルを読み取れませんでした。"));
+            return Err(unreadable("AIの返事からタイトルを読み取れませんでした。"));
         }
         // A failed memo call still leaves a usable title.
         let memo = if want_memo {
@@ -72,7 +80,7 @@ fn finish(title: String, memo: Option<String>, project_id: Option<String>) -> Na
 
 /// Reads the first `{ … }` in `raw` (text or code fences around it are ignored) and tidies it.
 pub fn parse_name(raw: &str, known_projects: &[String]) -> Result<Name, CoreError> {
-    let broken = || ai_error("AIの返事から名前を読み取れませんでした。");
+    let broken = || unreadable("AIの返事から名前を読み取れませんでした。");
     let json = first_object(raw).ok_or_else(broken)?;
     let v: Value = serde_json::from_str(json).map_err(|_| broken())?;
     let title = tidy_title(v["title"].as_str().ok_or_else(broken)?);

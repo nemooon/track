@@ -20,15 +20,25 @@ pub fn excerpt(files: &[(NamingWindow, Vec<PathBuf>)], count: usize, chars: usiz
         let (from, to) = (window.start.timestamp_millis(), window.end.timestamp_millis());
         for path in paths {
             let Ok(records) = json_lines(path) else { continue };
+            // Codex writes a message as `event_msg`, as `response_item`, or both (by version), a
+            // few milliseconds apart: where a file has the `event_msg` shape for a speaker, its
+            // `response_item`s for that speaker are the same messages again.
+            let is_item = |item: &serde_json::Value| item.get("type").and_then(serde_json::Value::as_str) == Some("response_item");
+            let has_event = |text: &dyn Fn(&serde_json::Value) -> bool| source == Source::Codex && records.iter().any(|r| !is_item(r) && text(r));
+            let user_twice = has_event(&|r| user_utterance_text(source, r).is_some());
+            let ai_twice = has_event(&|r| assistant_text(source, r).is_some());
             for item in &records {
                 let Some(at) = timestamp_ms(item).filter(|t| *t >= from && *t < to) else { continue };
-                let (who, text) = if let Some(t) = user_utterance_text(source, item) {
-                    ("自分", t)
+                let (who, text, twice) = if let Some(t) = user_utterance_text(source, item) {
+                    ("自分", t, user_twice)
                 } else if let Some(t) = assistant_text(source, item) {
-                    ("AI", t)
+                    ("AI", t, ai_twice)
                 } else {
                     continue;
                 };
+                if twice && is_item(item) {
+                    continue;
+                }
                 let text: String = text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(chars).collect();
                 if text.is_empty() {
                     continue;

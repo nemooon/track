@@ -372,3 +372,71 @@ fn nothing_is_sent_once_the_file_says_naming_is_off(cx: &mut TestAppContext) {
     assert_eq!((got[0].name.is_none(), got[0].naming_failures), (true, 0), "not counted as a failure");
     assert!(ai_input(&f.dir).is_none());
 }
+
+/// An AI that could not answer (not logged in, timed out, offline) is not the candidate's
+/// failure: nothing is counted, and the same candidate is tried again on each read.
+#[cfg(unix)]
+#[gpui::test]
+fn an_ai_that_does_not_answer_is_not_counted(cx: &mut TestAppContext) {
+    let logs = tempfile::tempdir().unwrap();
+    write_log(logs.path(), "s1", "/w/app", today() - Duration::days(1), 0, "設定画面を直して");
+    let (app, cx, f) = open_app_db(cx, |_| {});
+    counting_ai(&f.dir, ANSWER);
+    std::fs::write(f.dir.join("fake-ai.sh"), "#!/bin/sh\nd=$(dirname \"$0\")\ncat > /dev/null\necho x >> \"$d/ai-calls.txt\"\necho 'not logged in' >&2\nexit 1\n").unwrap();
+    start(&app, cx, logs.path(), true, None);
+    assert_eq!((calls(&f.dir), failures(&app, cx)), (1, vec![0]), "not tried again right away, not counted");
+    read_again(&app, cx);
+    read_again(&app, cx);
+    assert_eq!((calls(&f.dir), failures(&app, cx)), (3, vec![0]), "tried again on each read");
+    // Once the AI answers, the candidate gets its name.
+    counting_ai(&f.dir, ANSWER);
+    read_again(&app, cx);
+    assert!(candidates(&app, cx)[0].name.is_some());
+}
+
+/// A day asked for while a request is out waits for it; the candidate that request named is not
+/// asked for again, though the candidates have not been read back yet.
+#[cfg(unix)]
+#[gpui::test]
+fn a_queued_day_does_not_ask_again_for_the_name_just_made(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt;
+    let logs = tempfile::tempdir().unwrap();
+    let day = today() - Duration::days(1);
+    write_log(logs.path(), "s1", "/w/app", day, 0, "設定画面を直して");
+    write_log(logs.path(), "s2", "/w/site", day, 4, "見出しを整えて");
+    let (app, cx, f) = open_app_db(cx, |_| {});
+    std::fs::write(f.dir.join("ai-answer.txt"), ANSWER).unwrap();
+    let script = f.dir.join("slow-ai.sh");
+    std::fs::write(&script, "#!/bin/sh\nd=$(dirname \"$0\")\ncat > \"$d/ai-input.txt\"\necho x >> \"$d/ai-calls.txt\"\nwhile [ ! -f \"$d/go\" ]; do sleep 0.05; done\ncat \"$d/ai-answer.txt\"\n").unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let config = serde_json::json!({ "aiProvider": "custom-command", "aiCommandExecutable": script });
+    std::fs::write(f.dir.join(track_core::config::FILE), config.to_string()).unwrap();
+    // The read starts naming the newest one by itself; the AI holds its answer back.
+    let state = app.read_with(cx, |a, _| a.state.clone());
+    let env = env(logs.path());
+    cx.update(|_, cx| {
+        state.update(cx, |s, cx| {
+            let config = &mut s.data.as_mut().unwrap().config;
+            config.candidates_enabled = true;
+            config.candidate_naming = true;
+            s.scan_env = Some(env);
+            s.refresh_candidates(cx);
+        })
+    });
+    let calls_file = f.dir.join("ai-calls.txt");
+    for _ in 0..1000 {
+        if calls_file.exists() {
+            break;
+        }
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(calls_file.exists(), "the first request was sent");
+    cx.update(|_, cx| state.update(cx, |s, cx| s.name_day(day, cx)));
+    assert_eq!(state.read_with(cx, |s, _| s.naming_day_queued), Some(day));
+    std::fs::write(f.dir.join("go"), "").unwrap();
+    settle(&app, cx);
+    assert!(candidates(&app, cx).iter().all(|c| c.name.is_some()));
+    assert_eq!(calls(&f.dir), 2, "each candidate once");
+    assert!(state.read_with(cx, |s, _| s.recent_names.is_empty()), "forgotten once read back");
+}

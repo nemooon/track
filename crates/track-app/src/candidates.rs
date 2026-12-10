@@ -39,6 +39,8 @@ impl AppState {
     }
 
     fn set_candidates(&mut self, next: Vec<track_core::model::Candidate>, cx: &mut Context<Self>) {
+        // A name saved meanwhile is kept only while this read still shows its candidate without it.
+        self.recent_names.retain(|key, _| next.iter().any(|c| c.name.is_none() && track_core::repo::candidates::name_key(c).as_deref() == Some(key.as_str())));
         if self.candidates != next {
             self.candidates = next;
             cx.emit(StateEvent::CandidatesChanged);

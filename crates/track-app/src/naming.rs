@@ -6,13 +6,13 @@
 use crate::app::AppState;
 use crate::data::{AI_UNAVAILABLE, NOT_SAVED};
 use chrono::{Duration, Local, NaiveDate};
-use gpui::{AppContext, Context};
+use gpui::{AppContext, Context, WeakEntity};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use track_core::candidates::{LogScanner, Name};
 use track_core::model::Candidate;
 use track_core::prepare::Source;
-use track_core::repo::candidates::NamingWindow;
+use track_core::repo::candidates::{NamingWindow, name_key};
 
 /// A candidate is given up after this many failed requests (`next_to_name` skips it).
 pub const MAX_FAILURES: u32 = 2;
@@ -66,6 +66,11 @@ impl AppState {
         self.data.as_ref().is_some_and(|d| d.projects.iter().any(|p| p.id == id))
     }
 
+    /// The name saved for `c` since the candidates were last read (they do not show it yet).
+    pub(crate) fn recent_name(&self, c: &Candidate) -> Option<&Name> {
+        self.recent_names.get(&name_key(c)?)
+    }
+
     /// Naming is on (and so are the candidates).
     pub(crate) fn naming_on(&self) -> bool {
         self.data.as_ref().is_some_and(|d| d.config.candidates_enabled && d.config.candidate_naming)
@@ -82,7 +87,7 @@ impl AppState {
         cx.notify();
         let (api, scanner) = (self.api.clone(), self.scanner.clone());
         cx.spawn(async move |this, cx| {
-            let outcome = name_one(&api, &scanner, next, cx).await;
+            let outcome = name_one(&api, &scanner, &this, next, cx).await;
             let _ = this.update(cx, |this, cx| this.naming_done(outcome, cx));
         })
         .detach();
@@ -98,7 +103,9 @@ impl AppState {
             self.naming_day_queued = Some(day);
             return;
         }
-        let todo: Vec<Candidate> = self.candidates.iter().filter(|c| c.id.is_some() && c.name.is_none() && c.start.with_timezone(&Local).date_naive() == day).cloned().collect();
+        // (One named a moment ago, not read back yet, is not asked for again.)
+        let todo: Vec<Candidate> =
+            self.candidates.iter().filter(|c| c.id.is_some() && c.name.is_none() && self.recent_name(c).is_none() && c.start.with_timezone(&Local).date_naive() == day).cloned().collect();
         if todo.is_empty() {
             return;
         }
@@ -113,7 +120,7 @@ impl AppState {
                     break;
                 }
                 // A failure does not stop the day (each candidate is asked once).
-                outcome = name_one(&api, &scanner, c, cx).await;
+                outcome = name_one(&api, &scanner, &this, c, cx).await;
                 match outcome {
                     Outcome::Stop => break,
                     Outcome::Failed => failed = true,
@@ -161,7 +168,12 @@ impl AppState {
                 Ok(windows) => {
                     let scanner = scanner.clone();
                     let files = cx.background_spawn(async move { files_of(&scanner, windows) }).await;
-                    api.name_candidate(c, files, saved).await
+                    let key = name_key(&c);
+                    let result = api.name_candidate(c, files, saved).await;
+                    if let (Some(key), Ok(name)) = (key, &result) {
+                        let _ = this.update(cx, |this, _| this.recent_names.insert(key, name.clone()));
+                    }
+                    result
                 }
                 Err(e) => Err(e),
             };
@@ -221,18 +233,25 @@ impl AppState {
 }
 
 /// One request: the candidate's windows, their files, then the AI; the result is saved.
-async fn name_one(api: &crate::data::DataClient, scanner: &Arc<Mutex<LogScanner>>, c: Candidate, cx: &mut gpui::AsyncApp) -> Outcome {
-    name_saved(api, scanner, c, cx).await.0
+async fn name_one(api: &crate::data::DataClient, scanner: &Arc<Mutex<LogScanner>>, state: &WeakEntity<AppState>, c: Candidate, cx: &mut gpui::AsyncApp) -> Outcome {
+    name_saved(api, scanner, state, c, cx).await.0
 }
 
-/// `name_one`, with the name the AI gave (when it did).
-pub(crate) async fn name_saved(api: &crate::data::DataClient, scanner: &Arc<Mutex<LogScanner>>, c: Candidate, cx: &mut gpui::AsyncApp) -> (Outcome, Option<Name>) {
+/// `name_one`, with the name the AI gave (when it did). The name is also noted in `state`
+/// (`recent_names`) until the candidates are read again.
+pub(crate) async fn name_saved(api: &crate::data::DataClient, scanner: &Arc<Mutex<LogScanner>>, state: &WeakEntity<AppState>, c: Candidate, cx: &mut gpui::AsyncApp) -> (Outcome, Option<Name>) {
+    let key = name_key(&c);
     let ids: Vec<String> = c.id.iter().chain(&c.more_ids).cloned().collect();
     let Ok(windows) = api.naming_inputs(ids).await else { return (Outcome::Stop, None) };
     let scanner = scanner.clone();
     let files = cx.background_spawn(async move { files_of(&scanner, windows) }).await;
     match api.name_candidate(c, files, true).await {
-        Ok(name) => (Outcome::Saved, Some(name)),
+        Ok(name) => {
+            if let Some(key) = key {
+                let _ = state.update(cx, |s, _| s.recent_names.insert(key, name.clone()));
+            }
+            (Outcome::Saved, Some(name))
+        }
         Err(e) if e.code == AI_UNAVAILABLE || e.code == NOT_SAVED => (Outcome::Stop, None),
         Err(_) => (Outcome::Failed, None),
     }

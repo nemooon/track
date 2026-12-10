@@ -78,6 +78,9 @@ pub struct AppState {
     pub(crate) naming_held: bool,
     /// 「まとめて登録」 waits for the running request to end (`claim_naming`).
     pub(crate) naming_waiter: Option<async_channel::Sender<()>>,
+    /// Names saved since the candidates were last read, by `name_key`: `candidates` does not show
+    /// them yet, and what names next (a queued day, 「まとめて登録」) must not ask for them again.
+    pub(crate) recent_names: std::collections::HashMap<String, track_core::candidates::Name>,
 }
 
 /// How many patterns one sparkle goes through.
@@ -244,7 +247,7 @@ impl AppState {
 
     pub fn with_path(api: DataClient, persist_path: PathBuf) -> Self {
         let seed = fresh_seed();
-        Self { reloads: 0, api, data: None, error: None, loading: false, persist: PersistState::load(&persist_path), persist_path, ops_seen: None, history: NoticeHistory::default(), notices: 0, header_seed: seed, header_prev_seed: seed, header_fade: std::time::Duration::ZERO, header_shuffles: 0, sparkle: None, candidates: Vec::new(), candidate_range: None, scan_env: None, scanner: Default::default(), scanning: false, scan_again: false, naming: false, naming_day_queued: None, naming_held: false, naming_waiter: None }
+        Self { reloads: 0, api, data: None, error: None, loading: false, persist: PersistState::load(&persist_path), persist_path, ops_seen: None, history: NoticeHistory::default(), notices: 0, header_seed: seed, header_prev_seed: seed, header_fade: std::time::Duration::ZERO, header_shuffles: 0, sparkle: None, candidates: Vec::new(), candidate_range: None, scan_env: None, scanner: Default::default(), scanning: false, scan_again: false, naming: false, naming_day_queued: None, naming_held: false, naming_waiter: None, recent_names: Default::default() }
     }
 
     pub fn update_persist(&mut self, f: impl FnOnce(&mut PersistState)) {

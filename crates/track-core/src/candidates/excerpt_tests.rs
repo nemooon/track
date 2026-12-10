@@ -157,3 +157,26 @@ fn scanner_remembers_the_files_of_a_conversation() {
     assert!(scanner.files_of(Source::Claude, "nope").is_empty());
     assert!(scanner.files_of(Source::Codex, "s1").is_empty());
 }
+
+/// Codex writes one message in two shapes a few milliseconds apart: it is read once.
+#[test]
+fn a_codex_message_written_in_both_shapes_counts_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ms = |clock: &str, ms: u32| format!("2026-11-10T{clock}:00.{ms:03}+09:00");
+    let item = |at: String, role: &str, kind: &str, text: &str| json!({"timestamp": at, "type": "response_item", "payload": {"type": "message", "role": role, "content": [{"type": kind, "text": text}]}});
+    let both = one_file(
+        tmp.path(),
+        "both.jsonl",
+        &[
+            json!({"type": "session_meta", "payload": {"id": "c1"}}),
+            item(ms("10:00", 0), "user", "input_text", "直して"),
+            json!({"timestamp": ms("10:00", 4), "type": "event_msg", "payload": {"type": "user_message", "message": "直して"}}),
+            json!({"timestamp": ms("10:01", 0), "type": "event_msg", "payload": {"type": "agent_message", "message": "直しました"}}),
+            item(ms("10:01", 7), "assistant", "output_text", "直しました"),
+        ],
+    );
+    assert_eq!(excerpt(&[(window("codex", "c1", "10:00", "11:00"), both)], 10, 450), vec!["自分: 直して".to_string(), "AI: 直しました".to_string()]);
+    // A log with only the `response_item` shape is still read.
+    let items = one_file(tmp.path(), "items.jsonl", &[item(ms("10:00", 0), "user", "input_text", "直して"), item(ms("10:01", 0), "assistant", "output_text", "直しました")]);
+    assert_eq!(excerpt(&[(window("codex", "c2", "10:00", "11:00"), items)], 10, 450), vec!["自分: 直して".to_string(), "AI: 直しました".to_string()]);
+}
