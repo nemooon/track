@@ -143,6 +143,29 @@ fn skill_registrations_are_subtracted() {
 }
 
 #[test]
+fn skill_registrations_are_subtracted_from_saved_candidates_too() {
+    let (_d, mut db) = db();
+    let s = [claude("a", &LONG, &["10:00"], "13:00")];
+    let whole = sync_day(&mut db, &s, DAY, ms("13:00"), 30).unwrap();
+    assert_eq!(spans(&whole), vec![("a".into(), at("10:00"), at("11:45"), true)]);
+    // The skill registers the middle of the conversation after its candidate was saved, and
+    // the entry is deleted before the candidates are read again.
+    let reg = AiRegistrationInput { request_id: "6f1c1f8e-2a6b-4c1d-9d3e-1a2b3c4d5e6f".into(), source: "claude".into(), session_id: "a".into(), allow_overlap: false };
+    let (made, ..) = db.record_ai_entry("claude", entry("設計", "10:30", "11:00"), reg).unwrap();
+    db.delete_entry(&made.id).unwrap();
+    // What was registered is not offered again; the time on both sides still is.
+    let left = sync_day(&mut db, &s, DAY, ms("13:05"), 30).unwrap();
+    assert_eq!(spans(&left), vec![("a".into(), at("10:00"), at("10:30"), true), ("a".into(), at("11:00"), at("11:45"), true)]);
+    assert_ne!(left[0].id, left[1].id);
+    // Another conversation's registration takes nothing away from this one.
+    let other = AiRegistrationInput { request_id: "6f1c1f8e-2a6b-4c1d-9d3e-1a2b3c4d5e70".into(), source: "claude".into(), session_id: "b".into(), allow_overlap: false };
+    let (made, ..) = db.record_ai_entry("claude", entry("別件", "11:00", "11:30"), other).unwrap();
+    db.delete_entry(&made.id).unwrap();
+    let same = sync_day(&mut db, &s, DAY, ms("13:10"), 30).unwrap();
+    assert_eq!(spans(&same), spans(&left));
+}
+
+#[test]
 fn folder_mapping_is_filled_in() {
     let (_d, mut db) = db();
     let (p, ..) = seed(&mut db);

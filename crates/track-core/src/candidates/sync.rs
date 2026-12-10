@@ -22,7 +22,8 @@ fn span(start: DateTime<Utc>, end: DateTime<Utc>) -> Interval {
 /// joined by overlap) once all its windows are. A closed group's split is saved and never worked
 /// out again, so registering or discarding one candidate leaves the others as they were. Time
 /// already taken (entries, saved slices in any state, what the skill registered for the same
-/// conversation) is cut away before the split.
+/// conversation) is cut away before the split. What is registered for a conversation after its
+/// candidates were saved is cut away from them as well (`Db::saved_candidates`).
 pub fn sync_day(db: &mut Db, sessions: &[DailySession], day: &str, now: i64, idle_minutes: i64) -> Result<Vec<Candidate>> {
     let bounds = day_bounds(day)?;
     // Conversations of one folder next to each other (the folder that began first comes first),

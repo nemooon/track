@@ -134,6 +134,16 @@ impl Db {
         Ok(rows.into_iter().filter_map(|(s, e)| both(s, e)).collect())
     }
 
+    /// What is taken of [start, end) for a slice of this conversation: the entries there now,
+    /// and what was registered for the conversation before (that history stays when its entry
+    /// is moved or deleted, so the same work is not offered twice). `from` stands in for a
+    /// registration without a start, as in `sync_day`.
+    fn taken_for_slice(&self, source: &str, session_id: &str, start: DateTime<Utc>, end: DateTime<Utc>, from: DateTime<Utc>) -> Result<Vec<Interval>> {
+        let mut taken: Vec<Interval> = self.entries(start, end)?.iter().map(|e| Interval { start: e.start.timestamp_millis(), end: e.end.timestamp_millis() }).collect();
+        taken.extend(self.ai_coverage(source, session_id)?.into_iter().map(|(f, until)| Interval { start: f.unwrap_or(from).timestamp_millis(), end: until.timestamp_millis() }));
+        Ok(taken)
+    }
+
     /// Saves the windows of a closed group with their slices. A window saved before is left as it is.
     pub fn save_group(&mut self, windows: &[NewCandidateWindow]) -> Result<()> {
         self.ensure_writable()?;
@@ -156,24 +166,29 @@ impl Db {
         Ok(())
     }
 
-    /// Cuts the waiting slices in [from, to) where an entry now begins or ends inside them, so the
-    /// part before an entry and the part after it are candidates of their own (registering one
-    /// leaves the other). No time is dropped: the part under the entry stays a slice too, hidden
-    /// while the entry is there.
+    /// Cuts the waiting slices in [from, to) where an entry (or a registration recorded for their
+    /// conversation) now begins or ends inside them, so the part before it and the part after it
+    /// are candidates of their own (registering one leaves the other). No time is dropped: the
+    /// part under the entry stays a slice too, hidden while the entry is there.
     pub fn split_candidates_at_entries(&mut self, from: DateTime<Utc>, to: DateTime<Utc>) -> Result<()> {
         self.ensure_writable()?;
-        let rows: Vec<(String, String, String, String)> = {
-            let mut st = self.conn().prepare(r#"SELECT id, windowId, start, "end" FROM "CandidateSlice" WHERE state = 'candidate' AND start < ?1 AND "end" > ?2"#)?;
-            st.query_map([time::to_db(to), time::to_db(from)], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<std::result::Result<_, _>>()?
+        type Row = (String, String, String, String, String, String);
+        let rows: Vec<Row> = {
+            let mut st = self.conn().prepare(
+                r#"SELECT s.id, s.windowId, s.start, s."end", w.source, w.sessionId
+                   FROM "CandidateSlice" s JOIN "CandidateWindow" w ON w.id = s.windowId
+                   WHERE s.state = 'candidate' AND s.start < ?1 AND s."end" > ?2"#,
+            )?;
+            st.query_map([time::to_db(to), time::to_db(from)], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?.collect::<std::result::Result<_, _>>()?
         };
-        for (id, window_id, start, end) in rows {
+        for (id, window_id, start, end, source, session_id) in rows {
             let Some((start, end)) = both(start, end) else { continue };
             let (s, e) = (start.timestamp_millis(), end.timestamp_millis());
-            // Entry edges, widened to the quarter hour as the candidates' own edges are.
+            // The edges of what is taken, widened to the quarter hour as the candidates' own edges are.
             let mut cuts: Vec<i64> = self
-                .entries(start, end)?
+                .taken_for_slice(&source, &session_id, start, end, from)?
                 .iter()
-                .flat_map(|x| [x.start.timestamp_millis().div_euclid(QUARTER_MS) * QUARTER_MS, -((-x.end.timestamp_millis()).div_euclid(QUARTER_MS)) * QUARTER_MS])
+                .flat_map(|x| [x.start.div_euclid(QUARTER_MS) * QUARTER_MS, -((-x.end).div_euclid(QUARTER_MS)) * QUARTER_MS])
                 .filter(|t| s < *t && *t < e)
                 .collect();
             if cuts.is_empty() {
@@ -194,7 +209,8 @@ impl Db {
     }
 
     /// The slices still waiting in [from, to), earliest first, with the folder's project filled in.
-    /// Time an entry now covers is cut away; a slice an entry splits in two shows its first part.
+    /// Time an entry now covers, or that was registered for the slice's conversation, is cut
+    /// away; a slice that splits in two shows its first part.
     pub fn saved_candidates(&self, from: DateTime<Utc>, to: DateTime<Utc>) -> Result<Vec<Candidate>> {
         let mut st = self.conn().prepare(
             r#"SELECT s.id, w.source, w.sessionId, s.start, s."end", w.folder, w.provisionalTitle
@@ -208,7 +224,7 @@ impl Db {
         let mut out = Vec::new();
         for (id, source, session_id, start, end, folder, provisional_title) in rows {
             let Some((start, end)) = both(start, end) else { continue };
-            let taken: Vec<Interval> = self.entries(start, end)?.iter().map(|e| Interval { start: e.start.timestamp_millis(), end: e.end.timestamp_millis() }).collect();
+            let taken = self.taken_for_slice(&source, &session_id, start, end, from)?;
             let free = subtract_coverage(&[Interval { start: start.timestamp_millis(), end: end.timestamp_millis() }], &taken);
             let Some(first) = free.first() else { continue };
             let (Some(start), Some(end)) = (DateTime::from_timestamp_millis(first.start), DateTime::from_timestamp_millis(first.end)) else { continue };
