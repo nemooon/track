@@ -64,12 +64,14 @@ fn main() {
             let view = cx.new(|cx| app::TrackApp::new(window, cx));
             cx.new(|cx| Root::new(view, window, cx))
         });
-        if let Err(e) = opened {
-            // For example started from an SSH session, which has no desktop to show windows on.
-            eprintln!("Track のウインドウを開けません: {e:#}");
-            cx.quit();
-            return;
-        }
+        cx.spawn(async move |cx| {
+            if let Err(e) = opened.await {
+                // For example started from an SSH session, which has no desktop to show windows on.
+                eprintln!("Track のウインドウを開けません: {e:#}");
+                cx.update(|cx| cx.quit());
+            }
+        })
+        .detach();
         // Windows has no Dock or menu bar to bring the main window back: closing it quits.
         if !cfg!(target_os = "macos") {
             cx.on_window_closed(|cx, _| {

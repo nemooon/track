@@ -16,7 +16,7 @@
 
 ## 必要なもの
 
-- Rust 1.98.1（`rust-toolchain.toml` で固定。rustup が自動で入れる）
+- Rust 1.100.1（`rust-toolchain.toml` で固定。rustup が自動で入れる）
 - Xcode 本体は不要（`runtime_shaders` でシェーダーを実行時にコンパイルする）
 - `sqlite3` と `python3`（`prepare-db.sh` が使う。macOS の Command Line Tools に含まれる）
 - Bun や API サーバーは不要
