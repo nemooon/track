@@ -1330,6 +1330,27 @@ fn setup_with_candidate<'a>(cx: &'a mut TestAppContext, title: Option<&str>) -> 
     (app, cx, f, id)
 }
 
+/// (start, end) of the candidates the state holds.
+fn candidate_spans(app: &gpui::Entity<crate::app::TrackApp>, cx: &mut gpui::VisualTestContext) -> Vec<(chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>)> {
+    app.read_with(cx, |a, cx| a.state.read(cx).candidates.iter().map(|c| (c.start, c.end)).collect())
+}
+
+#[gpui::test]
+fn entries_made_moved_or_deleted_here_take_their_time_from_the_candidates(cx: &mut TestAppContext) {
+    let (app, cx, _f, _id) = setup_with_candidate(cx, None);
+    let body = track_core::model::NewEntry { start: at(12, 13, 0), end: at(12, 13, 30), ..Default::default() };
+    cx.update(|window, cx| app.update(cx, |a, cx| a.calendar.update(cx, |c, cx| c.create(body, window, cx))));
+    wait_io(cx);
+    assert_eq!(candidate_spans(&app, cx), vec![(at(12, 13, 30), at(12, 14, 0))], "an entry made on it");
+    let made = entries_on_the_12th(&_f).into_iter().find(|e| e.start == at(12, 13, 0)).unwrap().id;
+    cx.update(|window, cx| app.update(cx, |a, cx| a.calendar.update(cx, |c, cx| c.commit_times(&made, at(12, 13, 30), at(12, 14, 0), window, cx))));
+    wait_io(cx);
+    assert_eq!(candidate_spans(&app, cx), vec![(at(12, 13, 0), at(12, 13, 30))], "the entry moved to its other half");
+    cx.update(|window, cx| app.update(cx, |a, cx| a.calendar.update(cx, |c, cx| c.delete(&[made], window, cx))));
+    wait_io(cx);
+    assert_eq!(candidate_spans(&app, cx), vec![(at(12, 13, 0), at(12, 14, 0))], "the entry deleted");
+}
+
 fn press(cx: &mut gpui::VisualTestContext, selector: String) {
     let b = cx.debug_bounds(Box::leak(selector.clone().into_boxed_str())).unwrap_or_else(|| panic!("{selector} not rendered"));
     cx.simulate_click(b.center(), Modifiers::none());

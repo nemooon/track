@@ -684,14 +684,19 @@ impl TrackApp {
         }
     }
 
-    /// Sparkles the header's dots whenever an operation changes data (a burst of writes is one
-    /// sparkle).
+    /// Whenever an operation changes data: sparkles the header's dots and reads the candidates
+    /// again (a burst of writes is one sparkle and one read).
     fn sparkle_on_changes(state: Entity<AppState>, cx: &mut Context<Self>) -> gpui::Task<()> {
         let rx = state.read(cx).api.changes();
         cx.spawn(async move |_, cx| {
             while rx.recv().await.is_ok() {
                 while rx.try_recv().is_ok() {}
-                cx.update(|cx| state.update(cx, |s, cx| s.reshuffle_header(cx)));
+                cx.update(|cx| state.update(cx, |s, cx| {
+                    s.reshuffle_header(cx);
+                    // An entry made, moved or deleted here takes its time from the candidates, or
+                    // gives it back. (`watch_external_changes` does not see this connection's writes.)
+                    s.refresh_candidates(cx);
+                }));
             }
         })
     }
