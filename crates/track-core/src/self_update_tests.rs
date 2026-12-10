@@ -567,6 +567,7 @@ fn a_linked_staging_folder_is_refused() {
     let (zip, hash) = release_zip(dir.path(), "9.0.0", "com.nemooon.track");
     let elsewhere = dir.path().join("elsewhere");
     fs::create_dir_all(elsewhere.join("kept")).unwrap();
+    fs::set_permissions(&elsewhere, fs::Permissions::from_mode(0o755)).unwrap();
     std::os::unix::fs::symlink(&elsewhere, staging_dir(&app)).unwrap();
 
     let err = prepare(&app, "9.0.0", &hash, &zip).unwrap_err();
@@ -576,6 +577,7 @@ fn a_linked_staging_folder_is_refused() {
 
     clean_up(&app);
     assert!(elsewhere.join("kept").is_dir(), "what the link points at is left alone");
+    assert_eq!(fs::metadata(&elsewhere).unwrap().permissions().mode() & 0o777, 0o755, "its mode too");
     check_bundle(&app, "8.0.0").unwrap();
 }
 

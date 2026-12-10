@@ -135,18 +135,17 @@ fn lock_folder(dir: &Path) -> std::io::Result<Option<File>> {
 /// Whether the staging folder at `dir`, opened as `lock`, is this user's own real folder, closed
 /// to everyone else from here on. A folder somebody else made (in a shared folder where anyone
 /// can add things) could have its prepared app replaced after the check; a link could be pointed
-/// elsewhere. Only the owner may change a folder's mode, so that change is the test, made on the
-/// open folder itself; `dir` must then still be that same folder and not a link to it.
+/// elsewhere. `dir` must be the opened folder itself and not a link to it; that is checked before
+/// anything is changed, so a link's target keeps its mode. Only the owner may change a folder's
+/// mode, so that change, made on the open folder, is the test of ownership.
 #[cfg(unix)]
 fn own_folder(dir: &Path, lock: &File) -> bool {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
-    if lock.set_permissions(std::fs::Permissions::from_mode(0o700)).is_err() {
-        return false;
-    }
-    match (lock.metadata(), dir.symlink_metadata()) {
+    let same = |lock: &File| match (lock.metadata(), dir.symlink_metadata()) {
         (Ok(held), Ok(at)) => at.is_dir() && held.dev() == at.dev() && held.ino() == at.ino(),
         _ => false,
-    }
+    };
+    same(lock) && lock.set_permissions(std::fs::Permissions::from_mode(0o700)).is_ok() && same(lock)
 }
 
 #[cfg(not(unix))]
