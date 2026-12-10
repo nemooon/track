@@ -115,6 +115,7 @@ impl DataClient {
         let (tx, rx) = async_channel::bounded(1);
         let fail = self.failing.lock().unwrap().contains(op);
         let changed = self.changed_tx.clone();
+        let pending = crate::pending::Pending::begin();
         let job: Job = Box::new(move |db| {
             let result = if fail {
                 Err(DataError { code: "test_failure".into(), message: format!("{op} failed (test)") })
@@ -135,6 +136,7 @@ impl DataClient {
                 }
             };
             let _ = tx.send_blocking(result);
+            drop(pending);
         });
         let sent = self.tx.send(job).is_ok();
         async move {
@@ -377,6 +379,7 @@ impl DataClient {
     pub fn generate_stream(&self, mode: AiMode, input: String) -> async_channel::Receiver<AiStreamEvent> {
         let (tx, rx) = async_channel::unbounded();
         let config = self.config();
+        let pending = crate::pending::Pending::begin();
         std::thread::Builder::new()
             .name("track-ai".into())
             .spawn(move || {
@@ -388,6 +391,7 @@ impl DataClient {
                     Ok(text) => AiStreamEvent::Result { text, provider: provider.id().to_string() },
                     Err(e) => AiStreamEvent::Error { message: e.to_string() },
                 });
+                drop(pending);
             })
             .expect("ai thread");
         rx

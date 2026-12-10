@@ -136,11 +136,39 @@ fn open_with(cx: &mut TestAppContext, data: DataClient, persist: PathBuf, preloa
     (view, vcx)
 }
 
-/// Let DB-thread and network results land.
+/// Waits until the work this test handed to other threads (the DB thread, an AI run) has all
+/// come back and the app has taken it in, however long a slow machine needs. An answer may start
+/// more work, so it looks again after taking the answers in.
 pub fn wait_io(cx: &mut VisualTestContext) {
-    for _ in 0..60 {
+    let started = std::time::Instant::now();
+    loop {
         cx.run_until_parked();
-        std::thread::sleep(std::time::Duration::from_millis(10));
+        // Every answer was sent before the count reached 0; the next pass takes them in.
+        if crate::pending::in_flight() == 0 {
+            cx.run_until_parked();
+            if crate::pending::in_flight() == 0 {
+                return;
+            }
+        }
+        assert!(started.elapsed() < WAIT_LIMIT, "work on other threads did not finish in {WAIT_LIMIT:?}");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
+
+/// Far longer than any test's work takes: reaching it means something hangs.
+const WAIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Waits until `selector` is drawn: for work `wait_io` does not count (the update runs on a
+/// thread of its own).
+pub fn wait_for(cx: &mut VisualTestContext, selector: &'static str) {
+    let started = std::time::Instant::now();
+    loop {
+        wait_io(cx);
+        if cx.debug_bounds(selector).is_some() {
+            return;
+        }
+        assert!(started.elapsed() < WAIT_LIMIT, "{selector} did not appear in {WAIT_LIMIT:?}");
+        std::thread::sleep(std::time::Duration::from_millis(2));
     }
 }
 

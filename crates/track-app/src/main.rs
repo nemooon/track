@@ -6,6 +6,7 @@ mod app;
 mod calendar;
 mod core;
 mod data;
+mod pending;
 mod persist;
 mod reports;
 mod settings;
