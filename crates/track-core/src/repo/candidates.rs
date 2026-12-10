@@ -49,6 +49,11 @@ pub fn merge_neighbours(candidates: Vec<Candidate>) -> Vec<Candidate> {
             Some(prev) if prev.end == c.start && prev.folder.is_some() && prev.folder == c.folder && prev.id.is_some() == c.id.is_some() => {
                 prev.end = c.end;
                 prev.more_ids.extend(c.id.into_iter().chain(c.more_ids));
+                for other in std::iter::once((c.source, c.session_id)).chain(c.more_sessions) {
+                    if (prev.source.as_str(), prev.session_id.as_str()) != (other.0.as_str(), other.1.as_str()) && !prev.more_sessions.contains(&other) {
+                        prev.more_sessions.push(other);
+                    }
+                }
                 let mut titles: Vec<&str> = prev.provisional_title.as_deref().map(|t| t.split('／').collect()).unwrap_or_default();
                 if let Some(t) = c.provisional_title.as_deref().filter(|t| !t.trim().is_empty() && !titles.contains(t)) {
                     titles.push(t);
@@ -232,7 +237,7 @@ impl Db {
                 Some(f) => self.folder_project(f)?,
                 None => None,
             };
-            out.push(Candidate { id: Some(id), more_ids: vec![], source, session_id, start, end, folder, provisional_title, project_id: project });
+            out.push(Candidate { id: Some(id), more_ids: vec![], more_sessions: vec![], source, session_id, start, end, folder, provisional_title, project_id: project });
         }
         out.sort_by_key(|c| c.start);
         Ok(out)
@@ -284,13 +289,29 @@ impl Db {
 
     /// Registers part of a conversation that is still going (nothing of it is saved yet): the
     /// entry as edited, recorded as that conversation's so the time is not offered again, and
-    /// its project remembered for the folder.
-    pub fn register_open_candidate(&mut self, source: &str, session_id: &str, folder: Option<&str>, input: NewEntry) -> Result<TimeEntry> {
+    /// its project remembered for the folder. `more` are the other conversations shown as part
+    /// of the candidate (source, session id): the entry's time is recorded for each of them too.
+    pub fn register_open_candidate(&mut self, source: &str, session_id: &str, more: &[(String, String)], folder: Option<&str>, input: NewEntry) -> Result<TimeEntry> {
         self.ensure_writable()?;
         self.conn().execute_batch("BEGIN IMMEDIATE")?;
         let project_id = input.project_id.clone();
         let reg = AiRegistrationInput { request_id: uuid::Uuid::new_v4().to_string(), source: source.into(), session_id: session_id.into(), allow_overlap: false };
-        let result = self.create_ai_entry(input, reg).and_then(|(entry, _)| {
+        let result = self.create_ai_entry(input.clone(), reg).and_then(|(entry, _)| {
+            for (other_source, other_session) in more {
+                self.conn().execute(
+                    r#"INSERT INTO "AiRegistration"(requestId, payloadHash, source, sessionId, recordedFrom, recordedUntil, entryId)
+                       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)"#,
+                    params![
+                        uuid::Uuid::new_v4().to_string(),
+                        crate::ai_registration::payload_hash(&NewEntry { start: entry.start, end: entry.end, ..input.clone() }, other_source, other_session),
+                        other_source,
+                        other_session,
+                        time::to_db(entry.start),
+                        time::to_db(entry.end),
+                        entry.id
+                    ],
+                )?;
+            }
             if let (Some(folder), Some(project)) = (folder, project_id) {
                 self.set_folder_project(&normalize_folder(folder), &project)?;
             }

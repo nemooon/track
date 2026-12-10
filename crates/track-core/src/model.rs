@@ -223,6 +223,9 @@ pub struct Candidate {
     /// The other saved slices shown as part of this one: neighbours from the same folder
     /// (one piece of work spread over several conversations). Registered and discarded with it.
     pub more_ids: Vec<String>,
+    /// The other conversations merged into this one, as (source, session id): registering it
+    /// records the time for each of them, so none offers it again.
+    pub more_sessions: Vec<(String, String)>,
     /// "codex" or "claude"
     pub source: String,
     pub session_id: String,

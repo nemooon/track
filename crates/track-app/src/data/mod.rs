@@ -225,8 +225,8 @@ impl DataClient {
     }
 
     /// Registers part of a conversation that is still going (see `Db::register_open_candidate`).
-    pub fn register_open_candidate(&self, source: String, session_id: String, folder: Option<String>, body: NewEntry) -> impl Future<Output = DataResult<TimeEntry>> + Send + 'static {
-        self.call("register_open_candidate", move |db| db.register_open_candidate(&source, &session_id, folder.as_deref(), body))
+    pub fn register_open_candidate(&self, source: String, session_id: String, more: Vec<(String, String)>, folder: Option<String>, body: NewEntry) -> impl Future<Output = DataResult<TimeEntry>> + Send + 'static {
+        self.call("register_open_candidate", move |db| db.register_open_candidate(&source, &session_id, &more, folder.as_deref(), body))
     }
 
     pub fn discard_candidate(&self, ids: Vec<String>) -> impl Future<Output = DataResult<()>> + Send + 'static {

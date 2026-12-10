@@ -119,7 +119,7 @@ pub fn sync_day(db: &mut Db, sessions: &[DailySession], day: &str, now: i64, idl
                     Some(f) => db.folder_project(f)?,
                     None => None,
                 };
-                open.push(Candidate { id: None, more_ids: vec![], source: s.source.as_str().into(), session_id: s.id.clone(), start: utc(x.start), end: utc(x.end), folder, provisional_title: s.title.clone(), project_id: project });
+                open.push(Candidate { id: None, more_ids: vec![], more_sessions: vec![], source: s.source.as_str().into(), session_id: s.id.clone(), start: utc(x.start), end: utc(x.end), folder, provisional_title: s.title.clone(), project_id: project });
             }
         }
     }
