@@ -10,7 +10,6 @@
 
 <p align="center">
   <a href="https://github.com/nemooon/track/releases/latest"><img src="https://img.shields.io/github/v/release/nemooon/track?label=%E6%9C%80%E6%96%B0%E7%89%88&color=2fbfa0" alt="最新版"></a>
-  <a href="#インストール"><img src="https://img.shields.io/badge/Homebrew-nemooon%2Ftap%2Ftrack-fbb040?logo=homebrew&logoColor=white" alt="Homebrew"></a>
   <img src="https://img.shields.io/badge/macOS-13%2B-555?logo=apple&logoColor=white" alt="macOS 13 以降">
   <img src="https://img.shields.io/badge/Apple%20%E3%82%B7%E3%83%AA%E3%82%B3%E3%83%B3-M1%2B-555" alt="Apple シリコン">
   <img src="https://img.shields.io/badge/Codex%20%2F%20Claude%20Code-%E5%AF%BE%E5%BF%9C-6b5bd6" alt="Codex / Claude Code 対応">
@@ -36,16 +35,15 @@ Mac のための稼働記録アプリです。空いた時間に予定のよう�
 ## 必要なもの
 
 - macOS 13 以降、Apple シリコン（M1 以降）の Mac
-- [Homebrew](https://brew.sh/ja/)
 - AI での週報づくりに Apple Intelligence を使う場合は macOS 26 以降（Codex や任意のコマンドも選べます）
 
 ## インストール
 
-```bash
-brew install --cask nemooon/tap/track
-```
+1. [Track.dmg をダウンロード](https://github.com/nemooon/track/releases/latest/download/Track.dmg)します
+2. ダウンロードした DMG を開き、Track をアプリケーションフォルダへドラッグします
+3. アプリケーションフォルダの Track を開きます
 
-Track は Apple の開発者署名をしていないため、初回は macOS に止められることがあります。そのときは次のコマンドを実行してから開いてください。
+Track は Apple の開発者署名をしていないため、初回は macOS に止められることがあります。そのときは次のコマンドを実行してから開いてください（「システム設定 → プライバシーとセキュリティ」で「このまま開く」を押してもかまいません）。
 
 ```bash
 xattr -dr com.apple.quarantine /Applications/Track.app
@@ -53,7 +51,9 @@ xattr -dr com.apple.quarantine /Applications/Track.app
 
 ### Windows（アルファ版）
 
-Windows 10／11（64 ビット）で動きます。[Releases](https://github.com/nemooon/track/releases) から次のどちらかをダウンロードしてください。
+> **配布準備中です。** Windows 用のインストーラーと zip は、まだ [Releases](https://github.com/nemooon/track/releases) にありません（今あるのは Mac 用だけです）。以下は公開後の手順です。
+
+Windows 10／11（64 ビット）で動きます。公開後は Releases から次のどちらかをダウンロードします。
 
 - **インストーラー**（`Track-<版>-setup.exe`）：管理者の権限なしで `%LOCALAPPDATA%\Programs\Track` に入ります。スタートメニューに Track ができ、`track-cli` を PATH に足せます
 - **zip**（`Track-<版>-windows-x64.zip`）：好きな場所に展開して `Track.exe` を開きます
@@ -122,17 +122,13 @@ Track を開いているあいだ、Claude Code と Codex の会話ログ（`~/.
 
 ## アップデート
 
-右上の「…」メニュー →「アップデートを確認…」で、新しい版があればその場で更新できます（隔離属性も Track が外します）。
+右上の「…」メニュー →「アップデートを確認…」で、新しい版があればその場で新しい版に入れ替わります。Track が書き込めない場所に置いてあるときなどは、窓が手順を案内します。
 
-ターミナルから更新するときは、インストールのときと同じく隔離属性が付き直すので、続けて外してください。
+### Homebrew で入れた方へ
 
-```bash
-brew upgrade --cask nemooon/tap/track
-```
-
-```bash
-xattr -dr com.apple.quarantine /Applications/Track.app
-```
+- そのまま使い続けられます。次からの更新は、アプリの中の「アップデートを確認…」で行います
+- 更新で「Homebrew にはまだ反映されていません」と出たときは、Track を開き直してください
+- `brew uninstall --cask track` は Track.app ごと消します
 
 ### 0.7 以前（Tauri 版）から上げた方へ
 
@@ -142,9 +138,7 @@ xattr -dr com.apple.quarantine /Applications/Track.app
 
 ## アンインストール
 
-```bash
-brew uninstall --cask track
-```
+Track.app をゴミ箱に入れます。
 
 記録（`~/.track`）は残ります。不要なら手で消してください。
 

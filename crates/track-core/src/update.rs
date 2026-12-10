@@ -1,24 +1,31 @@
-//! 「アップデートを確認…」: the newest release on GitHub, and updating through Homebrew as the
-//! Tauri version did (`brew upgrade --cask nemooon/tap/track`, then clearing the quarantine flag).
-//! The network is reached with the system's curl; nothing of the user's data is sent.
+//! 「アップデートを確認…」: the newest release on GitHub and its files (the Mac zip, the Windows
+//! installer), downloaded with the system's curl; nothing of the user's data is sent. Putting the
+//! Mac zip in place of Track.app is `self_update`.
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 pub const LATEST_RELEASE_URL: &str = "https://api.github.com/repos/nemooon/track/releases/latest";
-pub const HOMEBREW_TRACK_CASK: &str = "nemooon/tap/track";
-pub const XATTR: &str = "/usr/bin/xattr";
 /// What someone who installed from the zip or DMG runs after replacing Track.app.
 pub const QUARANTINE_COMMAND: &str = "xattr -dr com.apple.quarantine /Applications/Track.app";
 /// The system's curl (Windows has shipped one since Windows 10 1803).
 const CURL: &str = if cfg!(windows) { r"C:\Windows\System32\curl.exe" } else { "/usr/bin/curl" };
 
+/// A file attached to a release.
 #[derive(Debug, Clone, PartialEq)]
+pub struct Asset {
+    pub name: String,
+    /// The SHA-256 GitHub reports for the file: lowercase hex, without the `sha256:` prefix.
+    pub digest: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Release {
     /// Without the leading `v`.
     pub version: String,
     /// The release notes (Markdown).
     pub notes: String,
     pub url: String,
+    pub assets: Vec<Asset>,
 }
 
 /// The release in a GitHub "latest release" response, if it names one.
@@ -29,7 +36,25 @@ pub fn parse_release(json: &str) -> Option<Release> {
         version: tag.trim_start_matches('v').to_string(),
         notes: v.get("body").and_then(|b| b.as_str()).unwrap_or_default().trim().to_string(),
         url: v.get("html_url").and_then(|u| u.as_str()).unwrap_or_default().to_string(),
+        assets: v.get("assets").and_then(|a| a.as_array()).map(|a| a.iter().filter_map(parse_asset).collect()).unwrap_or_default(),
     })
+}
+
+fn parse_asset(v: &serde_json::Value) -> Option<Asset> {
+    let name = v.get("name")?.as_str()?.to_string();
+    let digest = v.get("digest").and_then(|d| d.as_str()).and_then(|d| d.strip_prefix("sha256:")).map(str::to_ascii_lowercase);
+    Some(Asset { name, digest })
+}
+
+/// The name of the release's zip of the Mac app.
+pub fn zip_name(version: &str) -> String {
+    format!("Track-{version}.zip")
+}
+
+/// The SHA-256 (lowercase hex) GitHub reports for the release's zip, if it reports one.
+pub fn zip_digest(release: &Release) -> Option<&str> {
+    let name = zip_name(&release.version);
+    release.assets.iter().find(|a| a.name == name)?.digest.as_deref()
 }
 
 /// Whether `candidate` is a later version than `current`: numbers compared as numbers, and a
@@ -82,77 +107,11 @@ pub fn fetch_latest() -> Result<Release, String> {
     parse_release(&String::from_utf8_lossy(&output.stdout)).ok_or_else(|| "リリースの情報を読めませんでした。".to_string())
 }
 
-pub fn homebrew_executable() -> Option<PathBuf> {
-    ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"].into_iter().map(PathBuf::from).find(|p| p.is_file())
-}
-
-/// Where Homebrew keeps what it installed (Apple silicon, then Intel).
-pub const CASKROOMS: [&str; 2] = ["/opt/homebrew/Caskroom", "/usr/local/Caskroom"];
-
-/// Whether Homebrew installed `app`: some `<caskroom>/track/<version>/Track.app` leads to it.
-/// Only files are read, so the update window can ask before anything runs.
-pub fn installed_by_homebrew(caskrooms: &[&Path], app: &Path) -> bool {
-    let Ok(app) = app.canonicalize() else { return false };
-    caskrooms.iter().filter_map(|room| std::fs::read_dir(room.join("track")).ok()).flatten().flatten().any(|version| version.path().join("Track.app").canonicalize().is_ok_and(|p| p == app))
-}
-
-fn command_error(output: &Output) -> String {
+pub(crate) fn command_error(output: &Output) -> String {
     let stderr = String::from_utf8_lossy(&output.stderr);
     let stdout = String::from_utf8_lossy(&output.stdout);
     let detail = if stderr.trim().is_empty() { stdout.trim() } else { stderr.trim() };
     if detail.is_empty() { format!("終了コード: {}", output.status) } else { detail.to_string() }
-}
-
-/// The version in `brew list --cask --versions track` output (`track 0.8.0`).
-pub fn parse_brew_cask_version(output: &[u8]) -> Option<String> {
-    String::from_utf8_lossy(output).split_whitespace().nth(1).map(str::to_string)
-}
-
-fn installed_track_version(brew: &Path) -> Result<Option<String>, String> {
-    let output = Command::new(brew)
-        .args(["list", "--cask", "--versions", "track"])
-        .output()
-        .map_err(|e| format!("Homebrewを実行できません: {e}"))?;
-    Ok(output.status.success().then(|| parse_brew_cask_version(&output.stdout)).flatten())
-}
-
-fn remove_quarantine(xattr: &Path, app: &Path) -> Result<(), String> {
-    let output = Command::new(xattr)
-        .args(["-dr", "com.apple.quarantine"])
-        .arg(app)
-        .output()
-        .map_err(|e| format!("アップデートは完了しましたが、隔離属性を削除できませんでした: {e}"))?;
-    if output.status.success() {
-        Ok(())
-    } else {
-        Err(format!(
-            "アップデートは完了しましたが、隔離属性を削除できませんでした。\n\n{}\n\nターミナルから次のコマンドを実行してください:\n\nxattr -dr com.apple.quarantine \"{}\"",
-            command_error(&output),
-            app.display()
-        ))
-    }
-}
-
-/// Upgrades the Track cask to `expected`, checks Homebrew now has it, and clears the quarantine
-/// flag on `app` (the cask is not signed by a Developer ID).
-pub fn run_homebrew_update(brew: &Path, xattr: &Path, app: &Path, expected: &str) -> Result<(), String> {
-    if installed_track_version(brew)?.is_none() {
-        return Err("TrackはHomebrewでインストールされていません。ターミナルからアップデートしてください。".into());
-    }
-    let output = Command::new(brew)
-        .args(["upgrade", "--cask", "--no-quit", "--no-ask", HOMEBREW_TRACK_CASK])
-        .env("HOMEBREW_NO_ENV_HINTS", "1")
-        .output()
-        .map_err(|e| format!("Homebrewを実行できません: {e}"))?;
-    if !output.status.success() {
-        return Err(format!("アップデートに失敗しました。\n\n{}", command_error(&output)));
-    }
-    match installed_track_version(brew)? {
-        Some(v) if v == expected => {}
-        Some(v) => return Err(format!("Homebrewにはまだバージョン{expected}が反映されていません（現在: {v}）。少し待ってからもう一度お試しください。")),
-        None => return Err("アップデート後のバージョンを確認できませんでした。ターミナルから状態を確認してください。".into()),
-    }
-    remove_quarantine(xattr, app)
 }
 
 /// The `.app` this program runs from, if it runs from one.
@@ -167,10 +126,47 @@ pub fn current_app_bundle() -> Option<PathBuf> {
 /// `TRACK_UPDATE_DOWNLOAD_BASE` (a folder URL, `file:///…` too) replaces GitHub, to try an
 /// update with a locally built installer (docs/DEVELOPMENT.md).
 pub fn installer_url(version: &str) -> String {
+    release_file_url(version, &format!("Track-{version}-setup.exe"))
+}
+
+/// The release's zip of the Mac app; `TRACK_UPDATE_DOWNLOAD_BASE` replaces GitHub as above.
+pub fn zip_url(version: &str) -> String {
+    release_file_url(version, &zip_name(version))
+}
+
+/// `file` in the release's download folder (or in `TRACK_UPDATE_DOWNLOAD_BASE`).
+fn release_file_url(version: &str, file: &str) -> String {
     match std::env::var("TRACK_UPDATE_DOWNLOAD_BASE") {
-        Ok(base) if !base.trim().is_empty() => format!("{}/Track-{version}-setup.exe", base.trim().trim_end_matches('/')),
-        _ => format!("https://github.com/nemooon/track/releases/download/v{version}/Track-{version}-setup.exe"),
+        Ok(base) if !base.trim().is_empty() => format!("{}/{file}", base.trim().trim_end_matches('/')),
+        _ => format!("https://github.com/nemooon/track/releases/download/v{version}/{file}"),
     }
+}
+
+/// Where this process downloads the zip for `version`: in the temp folder, under a name with
+/// the process id, so two Tracks updating to the same version at once (copies in different
+/// folders) never share a download.
+pub(crate) fn zip_download_path(version: &str) -> PathBuf {
+    std::env::temp_dir().join(format!("Track-{version}-{}.zip", std::process::id()))
+}
+
+/// Downloads the zip for `version` to the temp folder (`zip_download_path`). What it holds is
+/// not checked here.
+pub fn download_zip(version: &str) -> Result<PathBuf, String> {
+    let path = zip_download_path(version);
+    let partial = path.with_extension("zip.part");
+    let _ = std::fs::remove_file(&partial);
+    let output = crate::fsx::no_console(&mut Command::new(CURL))
+        .args(["-fsSL", "--max-time", "600", "-o"])
+        .arg(&partial)
+        .arg(zip_url(version))
+        .output()
+        .map_err(|e| format!("アップデートをダウンロードできませんでした: {e}"))?;
+    if !output.status.success() {
+        let _ = std::fs::remove_file(&partial);
+        return Err(format!("バージョン{version}をダウンロードできませんでした。\n\n{}", command_error(&output)));
+    }
+    std::fs::rename(&partial, &path).map_err(|e| format!("ダウンロードしたファイルを保存できませんでした: {e}"))?;
+    Ok(path)
 }
 
 /// GitHub's latest release, or `TRACK_UPDATE_LATEST_URL` (a release JSON, `file:///…` too) to

@@ -1,6 +1,6 @@
 //! `ToolbarControlGroup` / `ToolbarControlButton` from ToolbarControls.tsx.
 use super::theme::*;
-use gpui::{Div, ElementId, InteractiveElement, ParentElement, Stateful, Styled, div, prelude::FluentBuilder, px};
+use gpui::{Div, ElementId, InteractiveElement, ParentElement, StatefulInteractiveElement, Stateful, Styled, div, prelude::FluentBuilder, px};
 
 /// The height of a segment (and of every choice button, in settings too).
 pub const SEGMENT_HEIGHT: gpui::Pixels = px(28.);
@@ -74,6 +74,22 @@ pub fn icon_button_sized(p: &Palette, id: impl Into<ElementId>, icon: gpui_compo
         .hover(move |s| s.bg(p.hover).text_color(p.text))
         .child(div().debug_selector(move || sel.clone()).size(size).child(icon.size(size)))
         .when(!tooltip.is_empty(), |d| d.tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(tooltip).build(window, cx)))
+}
+
+/// The 「1.5h ／ 1h 30m」 pair, in the calendar and the reports alike. Both change the one
+/// `persist.duration_style`, and every view watching the state redraws.
+pub fn duration_style_group(p: &Palette, state: &gpui::Entity<crate::app::AppState>, cx: &gpui::App) -> Div {
+    use crate::persist::DurationStyle;
+    let current = state.read(cx).persist.duration_style;
+    group(p).children([(DurationStyle::Decimal, "duration-decimal", "1.5h"), (DurationStyle::HoursMinutes, "duration-hm", "1h 30m")].into_iter().map(|(style, id, label)| {
+        let state = state.clone();
+        button(p, id, current == style, false).debug_selector(move || id.into()).child(label).on_click(move |_, _, cx| {
+            state.update(cx, |s, cx| {
+                s.update_persist(|p| p.duration_style = style);
+                cx.notify();
+            })
+        })
+    }))
 }
 
 pub fn button(p: &Palette, id: impl Into<ElementId>, active: bool, icon_only: bool) -> Stateful<Div> {

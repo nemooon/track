@@ -329,11 +329,6 @@ impl ReportsView {
         format_duration(minutes, self.style(cx))
     }
 
-    fn set_duration_style(&mut self, style: DurationStyle, cx: &mut Context<Self>) {
-        self.state.update(cx, |s, _| s.update_persist(|p| p.duration_style = style));
-        cx.notify();
-    }
-
     /// Copies "project<TAB>hours" lines for the shown week, for pasting into a timesheet.
     pub fn copy_weekly_totals(&mut self, cx: &mut Context<Self>) {
         let fut = self.state.read(cx).api.weekly_copy(&self.current_query());
@@ -422,14 +417,7 @@ impl ReportsView {
             .child(controls::group(&p).children([(GroupBy::Client, "クライアント"), (GroupBy::Project, "プロジェクト"), (GroupBy::Tag, "タグ")].into_iter().map(
                 |(g, label)| controls::button(&p, label, self.group_by == g, false).child(label).on_click(cx.listener(move |this, _, _, cx| this.set_group_by(g, cx))),
             )))
-            .child(controls::group(&p).children([(DurationStyle::Decimal, "duration-decimal", "1.5h"), (DurationStyle::HoursMinutes, "duration-hm", "1h 30m")].into_iter().map(
-                |(s, id, label)| {
-                    controls::button(&p, id, self.style(cx) == s, false)
-                        .debug_selector(move || id.into())
-                        .child(label)
-                        .on_click(cx.listener(move |this, _, _, cx| this.set_duration_style(s, cx)))
-                },
-            )))
+            .child(controls::duration_style_group(&p, &self.state, cx))
             .child(
                 controls::chip(&p, "include-leave", self.include_leave)
                     .debug_selector(|| "include-leave".into())

@@ -2,6 +2,8 @@
 # Builds Track.app (scripts/package.sh), zips it as Track-<version>.zip and publishes the GitHub
 # Release v<version> with the zip and the DMG. Publishing triggers .github/workflows/bump-cask.yml,
 # which points the Homebrew tap's cask (nemooon/tap/track) at the new zip.
+# The DMG is also attached as Track.dmg, a fixed name: the site and README download button points
+# at releases/latest/download/Track.dmg.
 #   scripts/release.sh [release-notes.md]
 set -euo pipefail
 
@@ -13,6 +15,7 @@ NOTES_FILE="${1:-}"
 OUT="target/package"
 ZIP="$OUT/Track-${VERSION}.zip"
 DMG="$OUT/Track_${VERSION}.dmg"
+STABLE_DMG="$OUT/Track.dmg"
 
 if [[ -n "$(git status --porcelain)" ]]; then
   echo "エラー: 未コミットの変更があります。コミットしてからリリースしてください。" >&2
@@ -34,6 +37,7 @@ fi
 scripts/package.sh
 rm -f "$ZIP"
 ditto -c -k --sequesterRsrc --keepParent "$OUT/Track.app" "$ZIP"
+cp "$DMG" "$STABLE_DMG"
 
 # Every release ends with where to read how to install and update.
 FOOTER="インストールとアップデートの方法は [README](https://github.com/nemooon/track#インストール) にあります。"
@@ -44,5 +48,5 @@ if [[ -n "$NOTES_FILE" ]]; then
   printf '%s\n\n---\n\n%s\n' "$(cat "$NOTES_FILE")" "$FOOTER" > "$BODY"
   NOTES=(--notes-file "$BODY")
 fi
-gh release create "$TAG" "$ZIP" "$DMG" --target "$(git rev-parse HEAD)" --title "Track ${VERSION}" "${NOTES[@]}"
+gh release create "$TAG" "$ZIP" "$DMG" "$STABLE_DMG" --target "$(git rev-parse HEAD)" --title "Track ${VERSION}" "${NOTES[@]}"
 echo "公開しました: ${TAG}"

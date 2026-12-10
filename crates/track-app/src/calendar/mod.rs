@@ -338,6 +338,8 @@ impl CalendarView {
                     .child(zoom_out)
                     .child(zoom_in),
             )
+            // Below 640px (one day shown) the toolbar keeps to the essentials; the reports still have it.
+            .when(width >= 640., |t| t.child(controls::duration_style_group(&p, &self.state, cx)))
     }
 
     /// One row per day: the date (a pill for today), weekday, holiday and the day menu.

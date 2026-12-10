@@ -53,9 +53,7 @@ pub fn open_about(cx: &mut App) {
             cx.new(|cx| Root::new(view, window, cx))
         },
     );
-    if let Ok(handle) = opened {
-        let _ = handle.update(cx, |_, window, _| window.activate_window());
-    }
+    crate::ui::caption::activate_when_opened(opened, cx);
 }
 
 impl Render for AboutWindow {
