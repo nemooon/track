@@ -348,6 +348,17 @@ pub fn day_bounds(day: &str) -> Result<Interval> {
     }
 }
 
+/// The days (`YYYY-MM-DD` as `day_bounds` takes them: JST) that [from, to) overlaps, earliest
+/// first. A day of the computer's own clock is two of them unless that clock is JST.
+pub fn days_overlapping(from: DateTime<Utc>, to: DateTime<Utc>) -> Vec<String> {
+    if to <= from {
+        return Vec::new();
+    }
+    let first = from.with_timezone(&jst()).date_naive();
+    let last = (to - chrono::Duration::milliseconds(1)).with_timezone(&jst()).date_naive();
+    first.iter_days().take_while(|d| *d <= last).map(|d| d.format("%Y-%m-%d").to_string()).collect()
+}
+
 pub fn daily_windows(times: &[i64], bounds: Interval, now: i64, idle_minutes: i64) -> Vec<Interval> {
     let idle = idle_minutes * 60_000;
     let mut sorted: Vec<i64> = times.iter().copied().filter(|t| *t >= bounds.start && *t < bounds.end && *t <= now).collect();

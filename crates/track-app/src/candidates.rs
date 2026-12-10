@@ -62,7 +62,13 @@ impl AppState {
         self.scanning = true;
         let now = chrono::Utc::now().timestamp_millis();
         let env = track_core::prepare::PrepareEnv { now, ..env };
-        let days: Vec<String> = scan_days(self.candidate_range, chrono::Local::now().date_naive()).iter().map(|d| d.format("%Y-%m-%d").to_string()).collect();
+        // The calendar's days are the computer's; the logs are read by JST days.
+        let mut days: Vec<String> = scan_days(self.candidate_range, chrono::Local::now().date_naive())
+            .iter()
+            .flat_map(|d| track_core::prepare::days_overlapping(track_core::dates::local_midnight(*d), track_core::dates::local_midnight(d.succ_opt().unwrap_or(*d))))
+            .collect();
+        days.sort();
+        days.dedup();
         let scanner = self.scanner.clone();
         let api = self.api.clone();
         cx.spawn(async move |this, cx| {
