@@ -4,6 +4,7 @@
 //! app because a rename cannot cross volumes. Nothing here launches the downloaded app.
 use crate::update::{Release, command_error, download_zip, zip_digest};
 use sha2::{Digest, Sha256};
+use std::fs::{File, TryLockError as FileLockError};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Mutex, MutexGuard, TryLockError};
@@ -99,12 +100,149 @@ pub fn check_bundle(app: &Path, version: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Shown when another Track (`open -n`, or a copy under another name in the same folder) holds
+/// the staging folder.
+const OTHER_TRACK: &str = "別の Track がアップデートの準備をしています。そちらを終了してからもう一度お試しください。";
+
+/// The update session: the staging folder opened and locked (`flock`, advisory, exclusive) by
+/// the Track that prepares an update. It is kept from the start of the preparation until this
+/// process exits, because the folder holds the prepared app until 「再起動」 and then the old
+/// app this process still runs from. Another Track sees the lock and neither prepares nor
+/// clears the folder. The lock is on the folder itself, so while it is held the folder is only
+/// emptied, never removed and made again (a new folder would not be locked).
+struct Session {
+    staging: PathBuf,
+    _lock: File,
+}
+
+static SESSION: Mutex<Option<Session>> = Mutex::new(None);
+
+fn session() -> MutexGuard<'static, Option<Session>> {
+    SESSION.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Opens `dir` anew and locks it without waiting: `None` while another open of it (another
+/// Track, or this Track's own session) holds the lock.
+fn lock_folder(dir: &Path) -> std::io::Result<Option<File>> {
+    let file = File::open(dir)?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(FileLockError::WouldBlock) => Ok(None),
+        Err(FileLockError::Error(e)) => Err(e),
+    }
+}
+
+/// Takes the update session for `app`, or keeps the one this process already holds.
+fn begin_session(app: &Path) -> Result<(), String> {
+    let staging = staging_dir(app);
+    let mut session = session();
+    if let Some(held) = session.as_ref()
+        && held.staging == staging
+        && staging.is_dir()
+    {
+        return Ok(());
+    }
+    *session = None;
+    // Another Track's clean-up may remove the folder between making it and locking it; a lock
+    // on a removed folder protects nothing, so try again.
+    for _ in 0..3 {
+        std::fs::create_dir_all(&staging).map_err(|e| format!("作業用のフォルダを作れませんでした: {e}"))?;
+        let lock = match lock_folder(&staging) {
+            Ok(Some(lock)) => lock,
+            Ok(None) => return Err(OTHER_TRACK.to_string()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("作業用のフォルダを確保できませんでした: {e}")),
+        };
+        if staging.is_dir() {
+            *session = Some(Session { staging, _lock: lock });
+            return Ok(());
+        }
+    }
+    Err("作業用のフォルダを確保できませんでした。".to_string())
+}
+
+fn holds_session(app: &Path) -> bool {
+    session().as_ref().is_some_and(|held| held.staging == staging_dir(app))
+}
+
+/// Releases the update session (a failed preparation; tests, standing in for the process
+/// exiting).
+pub(crate) fn end_session() {
+    *session() = None;
+}
+
+/// Moves every old app left in the staging folder back to its own place beside `app` when that
+/// place is empty: after a swap that could neither finish nor undo itself, that old app is the
+/// only Track there is. Call it holding the lock. Each copy of Track in the folder has its old
+/// app under its own name, so one copy never takes another's. Fails, naming both places, when
+/// one cannot go back; the caller then deletes nothing.
+fn put_back_strays(app: &Path) -> Result<(), String> {
+    let old = staging_dir(app).join("old");
+    let entries = match std::fs::read_dir(&old) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("退避した古いアプリを確かめられませんでした（{}）: {e}", old.display())),
+    };
+    let parent = app.parent().unwrap_or_else(|| Path::new("/"));
+    let mut errors = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("退避した古いアプリを確かめられませんでした（{}）: {e}", old.display()))?;
+        let from = entry.path();
+        if from.extension().is_none_or(|ext| ext != "app") {
+            continue;
+        }
+        let to = parent.join(entry.file_name());
+        let moved = match to.symlink_metadata() {
+            Ok(_) => continue, // Its place is taken: a stale old copy.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => std::fs::rename(&from, &to),
+            Err(e) => Err(e),
+        };
+        if let Err(e) = moved {
+            errors.push(format!("古いアプリ {} を {} へ戻せませんでした。手作業で元の場所へ戻してください。\n\n{e}", from.display(), to.display()));
+        }
+    }
+    if errors.is_empty() { Ok(()) } else { Err(errors.join("\n\n")) }
+}
+
+/// Empties the staging folder, keeping the folder. Call it holding the lock. Old apps whose
+/// place beside `app` is empty go back there first; if one cannot, nothing is deleted. This is
+/// the only way anything in the staging folder is deleted, apart from `swap_with` replacing an
+/// old copy whose place is taken.
+fn clear_staging(app: &Path) -> Result<(), String> {
+    put_back_strays(app)?;
+    let staging = staging_dir(app);
+    let entries = match std::fs::read_dir(&staging) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("作業用のフォルダを読めませんでした: {e}")),
+    };
+    for entry in entries {
+        let path = entry.map_err(|e| format!("作業用のフォルダを読めませんでした: {e}"))?.path();
+        let removed = if path.symlink_metadata().is_ok_and(|m| m.is_dir()) { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
+        removed.map_err(|e| format!("作業用のフォルダを空にできませんでした（{}）: {e}", path.display()))?;
+    }
+    Ok(())
+}
+
+/// Takes the update session and puts back an old app left by a failed swap, before anything is
+/// downloaded or cleared. On failure the session is released.
+fn begin(app: &Path) -> Result<(), String> {
+    begin_session(app)?;
+    put_back_strays(app).inspect_err(|_| end_session())
+}
+
 /// Verifies `zip` against `digest`, unpacks it into the staging folder beside `app`, and
-/// checks the bundle. The zip is always deleted; on failure so is the staging folder.
+/// checks the bundle, holding the update session (taken here if not yet). The zip is always
+/// deleted. On failure the staging folder is emptied and removed (except an old app that
+/// cannot go back to its place) and the session released; while another Track holds the
+/// folder, nothing in it is touched.
 pub fn prepare(app: &Path, version: &str, digest: &str, zip: &Path) -> Result<(), String> {
-    let result = unpack(app, version, digest, zip);
-    if result.is_err() {
-        let _ = std::fs::remove_dir_all(staging_dir(app));
+    let result = begin(app).and_then(|()| unpack(app, version, digest, zip));
+    if result.is_err() && holds_session(app) {
+        if clear_staging(app).is_ok() {
+            let _ = std::fs::remove_dir(staging_dir(app));
+        }
+        end_session();
     }
     let _ = std::fs::remove_file(zip);
     result
@@ -116,8 +254,7 @@ fn unpack(app: &Path, version: &str, digest: &str, zip: &Path) -> Result<(), Str
     }
     let staging = staging_dir(app);
     // Leftovers of an earlier attempt must not mix into this one.
-    let _ = std::fs::remove_dir_all(&staging);
-    std::fs::create_dir_all(&staging).map_err(|e| format!("作業用のフォルダを作れませんでした: {e}"))?;
+    clear_staging(app)?;
     let output = Command::new(DITTO).args(["-x", "-k"]).arg(zip).arg(&staging).output().map_err(|e| format!("ダウンロードしたファイルを展開できませんでした: {e}"))?;
     if !output.status.success() {
         return Err(format!("ダウンロードしたファイルを展開できませんでした。\n\n{}", command_error(&output)));
@@ -127,7 +264,7 @@ fn unpack(app: &Path, version: &str, digest: &str, zip: &Path) -> Result<(), Str
 
 /// Held while an update is prepared or swapped in, so the two never overlap whatever the window
 /// does: a second preparation would share the download and the staging folder, and a swap during
-/// one could put a half-unpacked app in place.
+/// one could put a half-unpacked app in place. Other Tracks are kept out by the session.
 static BUSY: Mutex<()> = Mutex::new(());
 
 /// The guard, or `None` while another preparation or swap holds it. Never waits. A panic while
@@ -142,41 +279,57 @@ pub(crate) fn busy() -> Option<MutexGuard<'static, ()>> {
 
 /// Downloads the release's zip and prepares it beside `app`. Without a hash from GitHub there
 /// is nothing to check the download against, so nothing is downloaded. While another preparation
-/// runs, it refuses at once rather than share its download and staging folder.
+/// runs, here or in another Track, it refuses at once rather than share its download and
+/// staging folder.
 pub fn download_and_prepare(release: &Release, app: &Path) -> Result<(), String> {
     let digest = zip_digest(release).ok_or_else(|| "リリースにハッシュがないため、アップデートできません。".to_string())?;
     let _busy = busy().ok_or_else(|| "アップデートの準備中です。".to_string())?;
-    let zip = download_zip(&release.version)?;
+    begin(app)?;
+    let zip = download_zip(&release.version).inspect_err(|_| end_session())?;
     prepare(app, &release.version, digest, &zip)
 }
 
-/// Where the old app waits during the swap: inside the staging folder, so it never clutters
-/// the folder holding Track.app.
+/// Where the old app waits during the swap: inside the staging folder under its own name, so it
+/// never clutters the folder holding Track.app and a copy under another name in the same folder
+/// keeps its own.
 pub fn retired_app(app: &Path) -> PathBuf {
-    staging_dir(app).join("Track-old.app")
+    staging_dir(app).join("old").join(app.file_name().unwrap_or_default())
 }
 
-/// Replaces `app` with the prepared app: only renames inside one folder, never a copy. If it
-/// fails, Track.app is where it was (or the error says where the old one is). While an update is
-/// being prepared it refuses at once (it runs on the main thread, so it never waits) and changes
-/// nothing: the staging folder may hold a half-unpacked app.
+/// Replaces `app` with the app this Track prepared: only renames inside one folder, never a
+/// copy. If it fails, Track.app is where it was (or the error says where the old one is). While
+/// an update is being prepared it refuses at once (it runs on the main thread, so it never
+/// waits) and changes nothing: the staging folder may hold a half-unpacked app. An app this
+/// Track did not prepare (another Track's, or leftovers) is never put in place.
 pub fn swap(app: &Path) -> Result<(), String> {
     let _busy = busy().ok_or_else(|| "アップデートの準備が終わってからもう一度お試しください。".to_string())?;
+    if !holds_session(app) {
+        return Err(NOTHING_PREPARED.to_string());
+    }
     swap_with(app, &|from, to| std::fs::rename(from, to))
 }
 
-/// `swap` with the rename injected so tests can make a step fail. Every early return leaves
-/// something openable at `app`, except when even the put-back fails (the error then names the
-/// old app's place).
+const NOTHING_PREPARED: &str = "入れ替える新しい Track.app が用意されていません。";
+
+/// `swap` with the rename injected so tests can make a step fail; the caller holds the session.
+/// Every early return leaves something openable at `app`, except when even the put-back fails
+/// (the error then names the old app's place).
 pub(crate) fn swap_with(app: &Path, rename: &dyn Fn(&Path, &Path) -> std::io::Result<()>) -> Result<(), String> {
     let staged = staged_app(app);
     if !staged.is_dir() {
-        return Err("入れ替える新しい Track.app が用意されていません。".to_string());
+        return Err(NOTHING_PREPARED.to_string());
     }
+    // An old app that an earlier failed swap could not put back goes back first.
+    put_back_strays(app)?;
     let retired = retired_app(app);
-    // An old copy left by an interrupted update sits in our own staging folder and would make
-    // the first rename fail (a folder cannot replace a non-empty one).
-    let _ = std::fs::remove_dir_all(&retired);
+    // An old copy left by an interrupted update would make the first rename fail (a folder
+    // cannot replace a non-empty one). Its place is taken (by `app`), so it is not needed.
+    if app.symlink_metadata().is_ok() {
+        let _ = std::fs::remove_dir_all(&retired);
+    }
+    if let Some(old) = retired.parent() {
+        let _ = std::fs::create_dir_all(old);
+    }
     if let Err(e) = rename(app, &retired) {
         return Err(format!("Track.app を入れ替えられませんでした。今のアプリはそのままです。\n\n{e}"));
     }
@@ -192,8 +345,19 @@ pub(crate) fn swap_with(app: &Path, rename: &dyn Fn(&Path, &Path) -> std::io::Re
     Ok(())
 }
 
-/// Removes the staging folder (the old app, leftovers of an unpacked update). Failure is
-/// ignored: leftovers are harmless and the next update clears them.
+/// At startup: removes the staging folder (the old app, leftovers of an unpacked update), but
+/// never while another Track holds it (it may be preparing, or running from the old app), and
+/// never an old app whose place is empty: that one goes back to its place, or if it cannot,
+/// stays with the folder. The folder is opened anew here, so this process's own session counts
+/// as another Track too. Other failures are ignored: leftovers are harmless and the next update
+/// clears them.
 pub fn clean_up(app: &Path) {
-    let _ = std::fs::remove_dir_all(staging_dir(app));
+    let staging = staging_dir(app);
+    if !staging.is_dir() {
+        return;
+    }
+    let Ok(Some(_lock)) = lock_folder(&staging) else { return };
+    if clear_staging(app).is_ok() {
+        let _ = std::fs::remove_dir(&staging);
+    }
 }
