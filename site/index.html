@@ -107,6 +107,12 @@
   }
   .cmd code { overflow-x: auto; white-space: nowrap; }
   .cmd code::before { content: "$ "; color: var(--faint); }
+  .dl {
+    display: inline-block; text-decoration: none; font-size: 16px; font-weight: 600;
+    color: var(--accent-text); background: var(--accent);
+    border-radius: 10px; padding: 12px 24px;
+  }
+  .dl:hover { filter: brightness(1.08); }
   .copy {
     flex: none; font: inherit; font-size: 12px; cursor: pointer;
     color: var(--accent-text); background: var(--accent);
@@ -161,6 +167,8 @@
   .install .card p + .cmd, .install .card .cmd + p { margin-top: 12px; }
   .install .cmd { display: flex; font-size: 13px; background: var(--bg); }
   .install .cmd code { flex: 1; }
+  .install ol { margin: 12px 0 0; padding-left: 1.4em; color: var(--muted); font-size: 14.5px; line-height: 1.75; }
+  .install .dl { margin-top: 16px; font-size: 14px; padding: 8px 16px; }
   .btn {
     display: inline-block; margin-top: 12px; text-decoration: none; font-size: 14px;
     color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 8px 14px; background: var(--bg);
@@ -194,10 +202,7 @@
     <img class="icon" src="images/icon.png" width="112" height="112" alt="Track のアイコン">
     <h1>カレンダーに置くだけで、<wbr>稼働がたまる。</h1>
     <p class="sub">Mac のための稼働記録アプリです。空いた時間に予定のようにブロックを置いていくと、そのまま稼働の記録になります。記録は自分の Mac の中にだけ保存されます。</p>
-    <div class="cmd">
-      <code id="brew">brew install --cask nemooon/tap/track</code>
-      <button class="copy" type="button" data-copy="brew">コピー</button>
-    </div>
+    <a class="dl" href="https://github.com/nemooon/track/releases/latest/download/Track.dmg">Mac 版をダウンロード</a>
     <p class="meta">macOS 13 以降・Apple シリコン　／　<a href="#install">Windows 版（アルファ）は配布準備中</a></p>
     <img class="shot hero-shot" src="images/calendar.png" width="1440" height="900"
          alt="カレンダー：1 週間の稼働をブロックで並べ、下に日ごとの合計を出す">
@@ -291,16 +296,17 @@
 
   <section id="install" class="wrap">
     <p class="eyebrow">インストール</p>
-    <h2>Homebrew で 1 行</h2>
+    <h2>ダウンロードして、ドラッグするだけ</h2>
     <p class="lede">くわしい使い方は <a href="https://github.com/nemooon/track#readme">README</a> にあります。</p>
     <div class="install">
       <div class="card">
         <h3>Mac</h3>
-        <p>macOS 13 以降、Apple シリコン（M1 以降）。<a href="https://brew.sh/ja/">Homebrew</a> が必要です。</p>
-        <div class="cmd">
-          <code id="brew2">brew install --cask nemooon/tap/track</code>
-          <button class="copy" type="button" data-copy="brew2">コピー</button>
-        </div>
+        <p>macOS 13 以降、Apple シリコン（M1 以降）。</p>
+        <ol>
+          <li>DMG をダウンロードして開き、Track をアプリケーションフォルダへドラッグします。</li>
+          <li>Track を開きます。次からの更新は、アプリの「…」メニュー →「アップデートを確認…」でできます。</li>
+        </ol>
+        <a class="dl" href="https://github.com/nemooon/track/releases/latest/download/Track.dmg">Mac 版をダウンロード</a>
         <p>Apple の開発者署名をしていないため、初回は macOS に止められることがあります。そのときは次を実行してから開いてください。</p>
         <div class="cmd">
           <code id="xattr">xattr -dr com.apple.quarantine /Applications/Track.app</code>

@@ -53,15 +53,67 @@ CLI はアプリを起動していなくても使えるので、終了時にも�
 
 ```bash
 scripts/package.sh    # target/package/Track.app と Track_<版>.dmg を作る（その場の署名。この Mac 用）
-scripts/release.sh notes.md   # Track-<版>.zip を作って GitHub Release v<版> を公開（cask は bump-cask.yml が更新）
+scripts/release.sh notes.md   # Track-<版>.zip を作って GitHub Release v<版> を公開（zip と DMG。DMG は Track.dmg の名前でも載せる。cask は bump-cask.yml が更新）
 ```
 
-- 版は `Cargo.toml` の `[workspace.package] version`（今は `0.8.0`）。名前と ID は Tauri 版と同じ `Track` / `com.nemooon.track` で、置き換えて使う
+- 版は `Cargo.toml` の `[workspace.package] version`（今は `0.8.2`）。名前と ID は Tauri 版と同じ `Track` / `com.nemooon.track` で、置き換えて使う
 - `track-core` の `real-data` を付けてビルドするので、開発用ガードが外れて本物の `~/.track` を開く。普段のビルドとテストは付けないので、コピー DB しか触れない
 - `Contents/MacOS/` にアプリと `track-cli`、`Contents/Resources/` に Apple Intelligence ヘルパー（macOS 26 SDK が要る）とアイコン（`packaging/`）
 - `Contents/Resources/THIRD_PARTY_LICENSES.html` に、同梱するクレートのライセンス文を入れる。`cargo-about` が `packaging/about.toml`（受け入れるライセンス）と `packaging/about.hbs`（ひな形。Lucide アイコンの分は手で載せている）から作る。先に `cargo install --locked cargo-about --features cli` が要る。受け入れていないライセンスの依存が増えると止まるので、中身を見てから `about.toml` に足す
 - 初回起動で本物の DB に移行 0016（AI の操作履歴）・0017（休暇・直行直帰）が当たる。Tauri 版は知らない移行を無視するので、戻しても開ける
 - 「スキルのインストール…」は本来の `track` の名前で入れる
+- Mac のアップデート（`track-core/src/self_update.rs`）：「アップデート」でリリースの `Track-<版>.zip` を一時フォルダにダウンロードし、リリースの JSON の `assets[].digest`（GitHub が出す SHA-256）と照らす。ハッシュが無いリリースはダウンロードしない。合えば `ditto` で `Track.app` の隣の `.Track-update/` に展開し、署名（`codesign --verify --deep --strict`）・版・ID（`com.nemooon.track`）を確かめる（`download_and_prepare`）。「再起動」で今の `Track.app` を `.Track-update/old/Track.app`（別の名前のコピーならその名前）に、用意した新しいものを `Track.app` に名前を変えて（`swap`。コピーはしない）開き直す。次の起動で `.Track-update` を消す（`clean_up`。`main.rs` から）。途中で失敗したら今のアプリはそのまま。戻せなかった古いアプリは、次の準備か起動で元の場所へ戻し、元の場所が空のあいだは消さない。準備したプロセスは `.Track-update` を `flock` で終了まで押さえ、別の Track（`open -n` や同じフォルダの別名のコピー）はその間アップデートの準備も片付けもしない
+- 自分で入れ替えられないとき（`self_update::blocked`）は、リリースのページと隔離属性を外すコマンドを案内する。パスワードは聞かない。`.app` から動いていない（開発版）、DMG の中（`/Volumes/`）や Gatekeeper の隔離コピー（`AppTranslocation`）から開いた（「アプリケーションフォルダに移してから…」）、`Track.app` のあるフォルダに書き込めない、の 3 つ
+
+### アプリからの更新を手元で試す（Mac）
+
+GitHub にリリースを出さずに、パッケージ版で通しで確かめられる。本物の `/Applications/Track.app` と `~/.track` は使わず、`/Applications/TrackSpike/` に置いたコピーを `~/.track-gpui` で開く。
+
+1. `Cargo.toml` と `Cargo.lock` を控えてから、`Cargo.toml` の版を一時的に上げて（例 0.8.3）`scripts/package.sh` を回す。できた `Track.app` を zip にして別のフォルダに移す
+2. 版を元に戻し（`Cargo.lock` も。`git status` で確かめる）、今の版で `package.sh` を回して `/Applications/TrackSpike/` に置く。DMG（今の版）も同じフォルダに写す
+3. 同じフォルダに `latest.json` を置き、データの場所・問い合わせ先・ダウンロード元を `launchctl setenv` でログイン中のユーザー全体に付けてから起動する。「再起動」は Track を `open "<Track.app>"` で開き直し、起動したときの `open --env` は付かないことがある。`launchctl setenv` の値は `open`・Finder・Dock・「再起動」で開くアプリすべてが受け取るので、開き直したコピーもコピー DB とこのフォルダを使う。本物の Track が開いていても別に開くよう `open -n` を使う
+
+```bash
+DIR="$PWD/target/update-rig"; mkdir -p "$DIR"
+ditto -c -k --sequesterRsrc --keepParent target/package/Track.app "$DIR/Track-0.8.3.zip"
+shasum -a 256 "$DIR/Track-0.8.3.zip"     # 前半の 16 進を latest.json の digest に使う
+# 版を戻して package.sh を回したあと
+mkdir -p /Applications/TrackSpike && ditto target/package/Track.app /Applications/TrackSpike/Track.app
+cp target/package/Track_0.8.2.dmg "$DIR/"
+launchctl setenv TRACK_DATA_DIR "$HOME/.track-gpui"
+launchctl setenv TRACK_UPDATE_LATEST_URL "file://$DIR/latest.json"
+launchctl setenv TRACK_UPDATE_DOWNLOAD_BASE "file://$DIR"
+open -n /Applications/TrackSpike/Track.app
+```
+
+`latest.json`：
+
+```json
+{"tag_name":"v0.8.3","html_url":"https://github.com/nemooon/track/releases","body":"手元で試すためのリリース",
+ "assets":[{"name":"Track-0.8.3.zip","digest":"sha256:<shasum -a 256 の値>"}]}
+```
+
+`digest` は `sha256:` に続けて `shasum -a 256` が出す 16 進の部分だけを書く（ファイル名は入れない）。
+
+- 値を付けているあいだは、Finder や Dock から開いた Track（本物も）もコピー DB（`~/.track-gpui`）とこのフォルダを使う。本物のデータには触れないが、取り違えないよう試し終わったらすぐ外す。途中でやめたときも必ず外す：
+
+```bash
+launchctl unsetenv TRACK_DATA_DIR; launchctl unsetenv TRACK_UPDATE_LATEST_URL; launchctl unsetenv TRACK_UPDATE_DOWNLOAD_BASE
+launchctl getenv TRACK_DATA_DIR   # 何も出なければ外れている
+```
+
+- 値を付けているあいだは、本物の Track で「アップデート」を押さない（このフォルダの版に入れ替わってしまう）。そのあいだに開いたターミナルなどのアプリも `TRACK_DATA_DIR` を受け取るので、そこからの `track-cli` や AI のスキルはコピー DB を見る
+- 値を付ける前から開いている本物の Track は、本物の `~/.track` のまま。ただし同じ ID の本物が動いていると、「再起動」で本物が前に出るだけでコピーが開かないことがある。試すあいだは本物を終了しておくと確かめやすい（開かなかったときは `open -n /Applications/TrackSpike/Track.app` で開き直す）
+- 「アップデート」→「準備ができました」→「再起動」で入れ替わり、コピーがコピー DB で開き直す。開いたら「…」→「Track について」が新しい版なのを確かめる。ターミナルでも確かめる（起動したときに片付けるので `.Track-update` はもう無い）
+
+```bash
+plutil -extract CFBundleShortVersionString raw -o - /Applications/TrackSpike/Track.app/Contents/Info.plist   # 新しい版
+ls -a /Applications/TrackSpike   # .Track-update が無い
+```
+
+- `digest` を 1 文字変えると「アップデートできませんでした」とハッシュが合わない旨が出て、アプリは元の版のまま
+- DMG を開き、中の Track を `open -n "/Volumes/Track 0.8.2/Track.app"` で起動すると、「アプリケーションフォルダに移してから…」の案内が出る
+- 終わったら上の `launchctl unsetenv` で値を外し、`/Applications/TrackSpike` とそのフォルダを消す
 
 ### Windows
 
