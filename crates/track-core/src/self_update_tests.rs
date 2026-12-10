@@ -359,7 +359,7 @@ fn nothing_overlaps_an_update_being_prepared() {
 
     let version = "9.0.71";
     let release = Release { version: version.into(), assets: vec![Asset { name: zip_name(version), digest: Some("0".repeat(64)) }], ..Default::default() };
-    let zip = std::env::temp_dir().join(zip_name(version));
+    let zip = crate::update::zip_download_path(version);
     let other = fake_app(&dir.path().join("other"), "Track.app", "8.0.0", "com.nemooon.track");
     let err = download_and_prepare(&release, &other).unwrap_err();
     assert_eq!(err, "アップデートの準備中です。");
@@ -492,7 +492,7 @@ fn another_track_cannot_prepare_while_one_is_preparing() {
 
     let version = "9.0.72";
     let release = Release { version: version.into(), assets: vec![Asset { name: zip_name(version), digest: Some("0".repeat(64)) }], ..Default::default() };
-    let zip = std::env::temp_dir().join(zip_name(version));
+    let zip = crate::update::zip_download_path(version);
     let err = download_and_prepare(&release, &app).unwrap_err();
     assert_eq!(err, OTHER_TRACK);
     assert!(!zip.exists() && !zip.with_extension("zip.part").exists(), "nothing downloaded");
@@ -555,4 +555,42 @@ fn copies_with_other_names_keep_their_own_old_app() {
     check_bundle(&second, "8.0.0").unwrap();
     check_bundle(&first, "8.5.0").unwrap();
     assert!(!staging_dir(&first).exists());
+}
+
+/// A staging folder that is a link (somebody could point it elsewhere after the check) is never
+/// used: nothing is unpacked through it, and startup leaves what it points at alone.
+#[test]
+fn a_linked_staging_folder_is_refused() {
+    let _serial = serial();
+    let dir = tempfile::tempdir().unwrap();
+    let app = fake_app(&dir.path().join("apps"), "Track.app", "8.0.0", "com.nemooon.track");
+    let (zip, hash) = release_zip(dir.path(), "9.0.0", "com.nemooon.track");
+    let elsewhere = dir.path().join("elsewhere");
+    fs::create_dir_all(elsewhere.join("kept")).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, staging_dir(&app)).unwrap();
+
+    let err = prepare(&app, "9.0.0", &hash, &zip).unwrap_err();
+    assert!(err.contains("自分のものではない"), "{err}");
+    assert!(!elsewhere.join("Track.app").exists(), "nothing unpacked through the link");
+    assert_eq!(swap(&app).unwrap_err(), NOTHING_PREPARED);
+
+    clean_up(&app);
+    assert!(elsewhere.join("kept").is_dir(), "what the link points at is left alone");
+    check_bundle(&app, "8.0.0").unwrap();
+}
+
+/// The staging folder is closed to other users once this Track takes it.
+#[test]
+fn the_staging_folder_is_owner_only() {
+    let _serial = serial();
+    let dir = tempfile::tempdir().unwrap();
+    let app = fake_app(&dir.path().join("apps"), "Track.app", "8.0.0", "com.nemooon.track");
+    fs::create_dir_all(staging_dir(&app)).unwrap();
+    fs::set_permissions(staging_dir(&app), fs::Permissions::from_mode(0o777)).unwrap();
+    let (zip, hash) = release_zip(dir.path(), "9.0.0", "com.nemooon.track");
+
+    prepare(&app, "9.0.0", &hash, &zip).unwrap();
+
+    assert_eq!(fs::metadata(staging_dir(&app)).unwrap().permissions().mode() & 0o777, 0o700);
+    check_bundle(&staged_app(&app), "9.0.0").unwrap();
 }

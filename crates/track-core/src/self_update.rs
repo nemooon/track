@@ -132,6 +132,28 @@ fn lock_folder(dir: &Path) -> std::io::Result<Option<File>> {
     }
 }
 
+/// Whether the staging folder at `dir`, opened as `lock`, is this user's own real folder, closed
+/// to everyone else from here on. A folder somebody else made (in a shared folder where anyone
+/// can add things) could have its prepared app replaced after the check; a link could be pointed
+/// elsewhere. Only the owner may change a folder's mode, so that change is the test, made on the
+/// open folder itself; `dir` must then still be that same folder and not a link to it.
+#[cfg(unix)]
+fn own_folder(dir: &Path, lock: &File) -> bool {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    if lock.set_permissions(std::fs::Permissions::from_mode(0o700)).is_err() {
+        return false;
+    }
+    match (lock.metadata(), dir.symlink_metadata()) {
+        (Ok(held), Ok(at)) => at.is_dir() && held.dev() == at.dev() && held.ino() == at.ino(),
+        _ => false,
+    }
+}
+
+#[cfg(not(unix))]
+fn own_folder(_: &Path, _: &File) -> bool {
+    true
+}
+
 /// Takes the update session for `app`, or keeps the one this process already holds.
 fn begin_session(app: &Path) -> Result<(), String> {
     let staging = staging_dir(app);
@@ -153,10 +175,14 @@ fn begin_session(app: &Path) -> Result<(), String> {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(e) => return Err(format!("作業用のフォルダを確保できませんでした: {e}")),
         };
-        if staging.is_dir() {
-            *session = Some(Session { staging, _lock: lock });
-            return Ok(());
+        if !staging.is_dir() {
+            continue;
         }
+        if !own_folder(&staging, &lock) {
+            return Err(format!("作業用のフォルダ {} が自分のものではないため、アップデートできません。このフォルダを消してからもう一度お試しください。", staging.display()));
+        }
+        *session = Some(Session { staging, _lock: lock });
+        return Ok(());
     }
     Err("作業用のフォルダを確保できませんでした。".to_string())
 }
@@ -356,7 +382,11 @@ pub fn clean_up(app: &Path) {
     if !staging.is_dir() {
         return;
     }
-    let Ok(Some(_lock)) = lock_folder(&staging) else { return };
+    let Ok(Some(lock)) = lock_folder(&staging) else { return };
+    // Somebody else's folder, or a link: nothing in it is ours to move or delete.
+    if !own_folder(&staging, &lock) {
+        return;
+    }
     if clear_staging(app).is_ok() {
         let _ = std::fs::remove_dir(&staging);
     }

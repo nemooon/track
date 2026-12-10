@@ -142,10 +142,17 @@ fn release_file_url(version: &str, file: &str) -> String {
     }
 }
 
-/// Downloads the zip for `version` to the temp folder (as `Track-<version>.zip`). What it holds
-/// is not checked here.
+/// Where this process downloads the zip for `version`: in the temp folder, under a name with
+/// the process id, so two Tracks updating to the same version at once (copies in different
+/// folders) never share a download.
+pub(crate) fn zip_download_path(version: &str) -> PathBuf {
+    std::env::temp_dir().join(format!("Track-{version}-{}.zip", std::process::id()))
+}
+
+/// Downloads the zip for `version` to the temp folder (`zip_download_path`). What it holds is
+/// not checked here.
 pub fn download_zip(version: &str) -> Result<PathBuf, String> {
-    let path = std::env::temp_dir().join(zip_name(version));
+    let path = zip_download_path(version);
     let partial = path.with_extension("zip.part");
     let _ = std::fs::remove_file(&partial);
     let output = crate::fsx::no_console(&mut Command::new(CURL))
