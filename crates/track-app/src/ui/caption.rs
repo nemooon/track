@@ -8,6 +8,16 @@ use crate::ui::theme::palette;
 use gpui::{AnyElement, App, InteractiveElement, IntoElement, ParentElement, Pixels, StatefulInteractiveElement, Styled, Window, WindowControlArea, div, prelude::FluentBuilder, px};
 use gpui_component::{Icon, IconName, Sizable};
 
+/// Brings a window forward once `App::open_window` has opened it (opening is asynchronous).
+pub fn activate_when_opened(opened: gpui::Task<gpui::Result<gpui::WindowHandle<gpui_component::Root>>>, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        if let Ok(handle) = opened.await {
+            let _ = handle.update(cx, |_, window, _| window.activate_window());
+        }
+    })
+    .detach();
+}
+
 /// Whether this platform needs our caption buttons.
 pub const SHOWN: bool = !cfg!(target_os = "macos");
 /// As wide as Windows' own caption buttons.
