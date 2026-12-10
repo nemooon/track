@@ -10,14 +10,16 @@ path = "src/main.rs"
 
 [dependencies]
 track-core.workspace = true
-gpui = { package = "gpui-pre", version = "=0.3.12" }
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.12", features = ["font-kit", "runtime_shaders"] }
-gpui-component = "=0.9.1"
-gpui-base = "=0.9.1"
-gpui-kit-assets = "=0.9.1"
+gpui = { package = "gpui-pre", version = "=0.3.16" }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.16", features = ["font-kit", "runtime_shaders"] }
+gpui-component = "=0.13.0"
+gpui-base = "=0.13.0"
+gpui-kit-assets = "=0.13.0"
 serde.workspace = true
 serde_json.workspace = true
 chrono.workspace = true
+# The time field of gpui-component takes jiff times.
+jiff = "1"
 async-channel = "2"
 dirs.workspace = true
 
@@ -34,7 +36,7 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_Wind
 [dev-dependencies]
 tempfile.workspace = true
 rusqlite.workspace = true
-gpui = { package = "gpui-pre", version = "=0.3.12", features = ["test-support"] }
+gpui = { package = "gpui-pre", version = "=0.3.16", features = ["test-support"] }
 
 # Embeds the Windows icon and version information (build.rs; nothing on macOS).
 [build-dependencies]

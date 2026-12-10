@@ -497,9 +497,7 @@ pub fn show_main_window(page: Option<Page>, cx: &mut App) {
         });
         cx.new(|cx| gpui_component::Root::new(view, window, cx))
     });
-    if let Ok(handle) = opened {
-        let _ = handle.update(cx, |_, window, _| window.activate_window());
-    }
+    crate::ui::caption::activate_when_opened(opened, cx);
     cx.activate(true);
 }
 
