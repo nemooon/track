@@ -50,14 +50,22 @@ pub fn folder_label(folder: &str) -> String {
 
 /// Joins neighbours into one candidate: slices that touch, come from the same folder and are
 /// both saved (or both still open). One piece of work spread over several conversations in a
-/// repository reads as one block. It keeps the first one's conversation; the titles are listed
-/// once each. `candidates` come earliest first.
+/// repository reads as one block. It keeps the first one's conversation (an open one lists the
+/// others in `more_sessions`, each once); the titles are listed once each. `candidates` come
+/// earliest first.
 pub fn merge_neighbours(candidates: Vec<Candidate>) -> Vec<Candidate> {
     let mut out: Vec<Candidate> = Vec::new();
     for c in candidates {
         match out.last_mut() {
             Some(prev) if prev.end == c.start && prev.folder.is_some() && prev.folder == c.folder && prev.id.is_some() == c.id.is_some() => {
                 prev.end = c.end;
+                if c.id.is_none() {
+                    for s in std::iter::once((c.source, c.session_id)).chain(c.more_sessions) {
+                        if (&s.0, &s.1) != (&prev.source, &prev.session_id) && !prev.more_sessions.contains(&s) {
+                            prev.more_sessions.push(s);
+                        }
+                    }
+                }
                 prev.more_ids.extend(c.id.into_iter().chain(c.more_ids));
                 let mut titles: Vec<&str> = prev.provisional_title.as_deref().map(|t| t.split('／').collect()).unwrap_or_default();
                 if let Some(t) = c.provisional_title.as_deref().filter(|t| !t.trim().is_empty() && !titles.contains(t)) {
@@ -324,7 +332,7 @@ impl Db {
                 Some(f) => self.candidate_project(f)?,
                 None => None,
             };
-            out.push(Candidate { id: Some(id), more_ids: vec![], source, session_id, start, end, folder, provisional_title, project_id: project, name: None, naming_failures: 0 });
+            out.push(Candidate { id: Some(id), more_ids: vec![], source, session_id, more_sessions: vec![], start, end, folder, provisional_title, project_id: project, name: None, naming_failures: 0 });
         }
         out.sort_by_key(|c| c.start);
         Ok(out)

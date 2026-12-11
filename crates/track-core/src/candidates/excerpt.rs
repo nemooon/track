@@ -5,6 +5,8 @@ use std::path::PathBuf;
 
 pub const EXCERPT_MESSAGES: usize = 10;
 pub const EXCERPT_CHARS: usize = 450;
+/// A Codex `event_msg` and `response_item` this close with the same text are one message.
+const SAME_MESSAGE_MS: i64 = 10_000;
 
 /// "自分: …" / "AI: …" lines from the windows' own time, evenly picked, oldest first.
 /// Tool results, injected text and empty messages are left out; one message is cut at `chars`.
@@ -20,23 +22,21 @@ pub fn excerpt(files: &[(NamingWindow, Vec<PathBuf>)], count: usize, chars: usiz
         let (from, to) = (window.start.timestamp_millis(), window.end.timestamp_millis());
         for path in paths {
             let Ok(records) = json_lines(path) else { continue };
+            let spoken = |item: &serde_json::Value| user_utterance_text(source, item).map(|t| ("自分", t)).or_else(|| assistant_text(source, item).map(|t| ("AI", t)));
             // Codex writes a message as `event_msg`, as `response_item`, or both (by version), a
-            // few milliseconds apart: where a file has the `event_msg` shape for a speaker, its
-            // `response_item`s for that speaker are the same messages again.
+            // moment apart: a `response_item` is left out when the same speaker's same text is
+            // there as an `event_msg` within `SAME_MESSAGE_MS` (message by message: a log may
+            // carry both shapes for some messages and one for others).
             let is_item = |item: &serde_json::Value| item.get("type").and_then(serde_json::Value::as_str) == Some("response_item");
-            let has_event = |text: &dyn Fn(&serde_json::Value) -> bool| source == Source::Codex && records.iter().any(|r| !is_item(r) && text(r));
-            let user_twice = has_event(&|r| user_utterance_text(source, r).is_some());
-            let ai_twice = has_event(&|r| assistant_text(source, r).is_some());
+            let events: Vec<(i64, &str, String)> = if source == Source::Codex {
+                records.iter().filter(|r| !is_item(r)).filter_map(|r| Some((timestamp_ms(r)?, spoken(r)?))).map(|(t, (who, text))| (t, who, text)).collect()
+            } else {
+                Vec::new()
+            };
             for item in &records {
                 let Some(at) = timestamp_ms(item).filter(|t| *t >= from && *t < to) else { continue };
-                let (who, text, twice) = if let Some(t) = user_utterance_text(source, item) {
-                    ("自分", t, user_twice)
-                } else if let Some(t) = assistant_text(source, item) {
-                    ("AI", t, ai_twice)
-                } else {
-                    continue;
-                };
-                if twice && is_item(item) {
+                let Some((who, text)) = spoken(item) else { continue };
+                if is_item(item) && events.iter().any(|(t, w, said)| *w == who && (t - at).abs() <= SAME_MESSAGE_MS && *said == text) {
                     continue;
                 }
                 let text: String = text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(chars).collect();

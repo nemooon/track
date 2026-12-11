@@ -537,3 +537,30 @@ fn a_guess_of_an_archived_project_is_not_registered_in_bulk() {
     let (made, failed) = db.register_ready_candidates(&c).unwrap();
     assert_eq!((made.len(), failed.len()), (0, 0));
 }
+
+/// Open neighbours from one folder are one block; the conversations after the first are kept
+/// (each once) so that naming it by hand reads all of them. Saved ones need none (`more_ids`).
+#[test]
+fn merged_open_candidates_keep_their_other_conversations() {
+    let at = |m: i64| DateTime::from_timestamp_millis(1_800_000_000_000 + m * 60_000).unwrap();
+    let c = |id: Option<&str>, source: &str, session: &str, from: i64, to: i64| Candidate {
+        id: id.map(String::from),
+        more_ids: vec![],
+        source: source.into(),
+        session_id: session.into(),
+        more_sessions: vec![],
+        start: at(from),
+        end: at(to),
+        folder: Some("/w/app".into()),
+        provisional_title: None,
+        project_id: None,
+        name: None,
+        naming_failures: 0,
+    };
+    let merged = merge_neighbours(vec![c(None, "claude", "a", 0, 15), c(None, "codex", "b", 15, 30), c(None, "claude", "a", 30, 45), c(None, "codex", "b", 45, 60)]);
+    assert_eq!(merged.len(), 1);
+    assert_eq!((merged[0].source.as_str(), merged[0].session_id.as_str()), ("claude", "a"));
+    assert_eq!(merged[0].more_sessions, vec![("codex".to_string(), "b".to_string())]);
+    let saved = merge_neighbours(vec![c(Some("1"), "claude", "a", 0, 15), c(Some("2"), "codex", "b", 15, 30)]);
+    assert_eq!((saved[0].more_ids.clone(), saved[0].more_sessions.is_empty()), (vec!["2".to_string()], true));
+}

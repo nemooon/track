@@ -13,7 +13,7 @@ fn d(m: u32, day: u32) -> NaiveDate {
 
 fn cand(id: Option<&str>, day: NaiveDate, h: u32) -> Candidate {
     Candidate {
-        id: id.map(String::from), more_ids: vec![], source: "claude".into(), session_id: format!("s-{day}-{h}"), start: local(day, h, 0), end: local(day, h, 30),
+        id: id.map(String::from), more_ids: vec![], source: "claude".into(), session_id: format!("s-{day}-{h}"), more_sessions: vec![], start: local(day, h, 0), end: local(day, h, 30),
         folder: Some("/w/app".into()), provisional_title: None, project_id: None, name: None, naming_failures: 0,
     }
 }

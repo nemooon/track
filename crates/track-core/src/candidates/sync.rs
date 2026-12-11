@@ -118,7 +118,7 @@ pub fn sync_day(db: &mut Db, sessions: &[DailySession], day: &str, now: i64, idl
                     Some(f) => db.candidate_project(f)?,
                     None => None,
                 };
-                open.push(Candidate { id: None, more_ids: vec![], source: s.source.as_str().into(), session_id: s.id.clone(), start: utc(x.start), end: utc(x.end), folder, provisional_title: s.title.clone(), project_id: project, name: None, naming_failures: 0 });
+                open.push(Candidate { id: None, more_ids: vec![], source: s.source.as_str().into(), session_id: s.id.clone(), more_sessions: vec![], start: utc(x.start), end: utc(x.end), folder, provisional_title: s.title.clone(), project_id: project, name: None, naming_failures: 0 });
             }
         }
     }

@@ -161,8 +161,10 @@ impl AppState {
                 let ids: Vec<String> = c.id.iter().chain(&c.more_ids).cloned().collect();
                 api.naming_inputs(ids).await
             } else {
-                // Still running: no windows are saved yet; its time as it stands now is the window.
-                Ok(vec![NamingWindow { source: c.source.clone(), session_id: c.session_id.clone(), start: c.start, end: c.end }])
+                // Still running: no windows are saved yet; its time as it stands now is the window,
+                // in every conversation it is shown with (neighbours from the same folder).
+                let sessions = std::iter::once((c.source.clone(), c.session_id.clone())).chain(c.more_sessions.iter().cloned());
+                Ok(sessions.map(|(source, session_id)| NamingWindow { source, session_id, start: c.start, end: c.end }).collect())
             };
             let result = match windows {
                 Ok(windows) => {

@@ -228,6 +228,10 @@ pub struct Candidate {
     /// "codex" or "claude"
     pub source: String,
     pub session_id: String,
+    /// The other conversations (source, id) an open candidate is shown with: its neighbours
+    /// from the same folder. A saved one's are found through `more_ids`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub more_sessions: Vec<(String, String)>,
     pub start: DateTime<Utc>,
     pub end: DateTime<Utc>,
     /// The work folder, with a Claude worktree folded back to its repository.

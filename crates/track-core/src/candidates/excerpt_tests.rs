@@ -180,3 +180,30 @@ fn a_codex_message_written_in_both_shapes_counts_once() {
     let items = one_file(tmp.path(), "items.jsonl", &[item(ms("10:00", 0), "user", "input_text", "直して"), item(ms("10:01", 0), "assistant", "output_text", "直しました")]);
     assert_eq!(excerpt(&[(window("codex", "c2", "10:00", "11:00"), items)], 10, 450), vec!["自分: 直して".to_string(), "AI: 直しました".to_string()]);
 }
+
+/// A log may carry both shapes for some messages and only `response_item` for others (resumed
+/// with another version): only the real repeats are left out.
+#[test]
+fn a_codex_message_in_one_shape_only_is_kept_beside_doubled_ones() {
+    let tmp = tempfile::tempdir().unwrap();
+    let item = |clock: &str, role: &str, kind: &str, text: &str| json!({"timestamp": stamp(clock), "type": "response_item", "payload": {"type": "message", "role": role, "content": [{"type": kind, "text": text}]}});
+    let event = |clock: &str, kind: &str, text: &str| json!({"timestamp": stamp(clock), "type": "event_msg", "payload": {"type": kind, "message": text}});
+    let files = one_file(
+        tmp.path(),
+        "mixed.jsonl",
+        &[
+            // Written by the older version: `response_item` only.
+            item("10:00", "user", "input_text", "直して"),
+            item("10:01", "assistant", "output_text", "直しました"),
+            // Resumed later (outside the window asked for): both shapes.
+            item("12:00", "user", "input_text", "直して"),
+            event("12:00", "user_message", "直して"),
+            event("12:01", "agent_message", "直しました"),
+            item("12:01", "assistant", "output_text", "直しました"),
+        ],
+    );
+    let early = excerpt(&[(window("codex", "c1", "10:00", "11:00"), files.clone())], 10, 450);
+    assert_eq!(early, vec!["自分: 直して".to_string(), "AI: 直しました".to_string()], "the same words said two hours later do not hide these");
+    let late = excerpt(&[(window("codex", "c1", "12:00", "13:00"), files)], 10, 450);
+    assert_eq!(late, vec!["自分: 直して".to_string(), "AI: 直しました".to_string()]);
+}
