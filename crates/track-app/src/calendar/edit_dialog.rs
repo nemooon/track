@@ -12,6 +12,7 @@ use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaSta
 use gpui_component::time_field::{TimeField, TimeFieldState};
 use gpui_component::{Icon, IconName};
 use std::rc::Rc;
+use crate::app::AppState;
 
 /// The project list opens inside the dialog, whose surface paints at `POPUP_PRIORITY`.
 /// GPUI paints deferred draws strictly by priority (nesting does not help), so the list
@@ -44,8 +45,20 @@ pub struct EditForm {
     discardable: bool,
     /// Why the last 登録 was refused, shown above the buttons.
     pub error: Option<String>,
-    /// A 登録 or 捨てる is on its way.
+    /// A 登録 or 捨てる is on its way, or the AI is making a name.
     pub busy: bool,
+    /// The candidate's name is being made by this dialog's 「AI で名前を付ける」.
+    naming: bool,
+    /// The app's state, for 「AI で名前を付ける」 (a candidate's form only).
+    state: Option<Entity<AppState>>,
+    /// The candidate this form registers, as it was opened.
+    candidate_source: Option<Candidate>,
+    /// Naming is on and its AI can run: 「AI で名前を付ける」 is offered.
+    ai_ready: bool,
+    /// The title or memo from the AI looks like it holds a secret value.
+    flagged: bool,
+    /// The project the AI guessed, while it is the one chosen in the form.
+    guessed_project: Option<String>,
     project_id: Option<String>,
     tag_ids: Vec<String>,
     select_open: bool,
@@ -118,6 +131,12 @@ impl EditForm {
             discardable: false,
             error: None,
             busy: false,
+            naming: false,
+            state: None,
+            candidate_source: None,
+            ai_ready: false,
+            flagged: false,
+            guessed_project: None,
             select_open: false,
             select_query,
             focus: cx.focus_handle(),
@@ -125,18 +144,26 @@ impl EditForm {
         }
     }
 
-    /// The same form for a candidate: its time, the conversation's own title to start from and
-    /// the project last registered from its folder. It registers or discards instead of saving.
-    pub fn for_candidate(c: &Candidate, projects: Vec<Project>, tags: Vec<Tag>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let project_id = c.project_id.clone().filter(|id| projects.iter().any(|p| &p.id == id));
+    /// The same form for a candidate: its time, the AI's title and memo (else the conversation's
+    /// own title) and the project last registered from its folder, else the one the AI guessed.
+    /// It registers or discards instead of saving.
+    pub fn for_candidate(c: &Candidate, projects: Vec<Project>, tags: Vec<Tag>, state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let known = |id: &Option<String>| id.clone().filter(|id| projects.iter().any(|p| &p.id == id));
+        let folder_project = known(&c.project_id);
+        let guessed = if folder_project.is_none() { c.name.as_ref().and_then(|n| known(&n.guessed_project_id)) } else { None };
+        let project_id = folder_project.or_else(|| guessed.clone());
+        let (title, note) = match &c.name {
+            Some(n) => (Some(n.title.clone()), n.memo.clone()),
+            None => (c.provisional_title.clone(), None),
+        };
         let entry = TimeEntry {
             id: c.id.clone().unwrap_or_default(),
             project: project_id.as_ref().and_then(|id| projects.iter().find(|p| &p.id == id).cloned()),
             project_id,
             start: c.start,
             end: c.end,
-            title: c.provisional_title.clone(),
-            note: None,
+            title,
+            note,
             tags: vec![],
             external_event_id: None,
             external_event_source: None,
@@ -146,7 +173,65 @@ impl EditForm {
         let mut form = Self::new(entry, projects, tags, window, cx);
         form.candidate = true;
         form.discardable = c.id.is_some();
+        form.flagged = c.name.as_ref().is_some_and(|n| n.flagged);
+        form.guessed_project = guessed;
+        form.candidate_source = Some(c.clone());
+        // A naming request running elsewhere holds 「AI で名前を付ける」 back: redraw as it ends.
+        form._subs.push(cx.observe(&state, |_, _, cx| cx.notify()));
+        let ready = state.read(cx).naming_ai_ready(cx);
+        cx.spawn(async move |this, cx| {
+            let ready = ready.await;
+            let _ = this.update(cx, |this, cx| {
+                this.ai_ready = ready;
+                cx.notify();
+            });
+        })
+        .detach();
+        form.state = Some(state);
         form
+    }
+
+    /// 「AI で名前を付ける」: names the candidate as it stands now (its latest read, else as
+    /// opened) and puts the title and memo in their fields (the memo only when the AI wrote one);
+    /// the project only where none is chosen. A failure is said in the dialog and the fields stay as they were.
+    fn name_with_ai(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(state), Some(opened)) = (self.state.clone(), self.candidate_source.clone()) else { return };
+        if self.busy || !self.ai_ready {
+            return;
+        }
+        let key = super::candidate_block::candidate_key(&opened);
+        let current = state.read(cx).candidates.iter().find(|c| super::candidate_block::candidate_key(c) == key).cloned().unwrap_or(opened);
+        let Some(task) = state.update(cx, |s, cx| s.name_by_hand(current, cx)) else { return };
+        self.naming = true;
+        self.busy = true;
+        self.error = None;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.naming = false;
+                this.busy = false;
+                match result {
+                    Ok(name) => {
+                        this.title.update(cx, |s, cx| s.set_value(name.title.clone(), window, cx));
+                        // No memo from the AI: the memo field keeps what is there.
+                        if let Some(memo) = name.memo.clone().filter(|m| !m.trim().is_empty()) {
+                            this.note.update(cx, |s, cx| s.set_value(memo, window, cx));
+                        }
+                        if this.project_id.is_none()
+                            && let Some(id) = name.project_id.filter(|id| this.projects.iter().any(|p| &p.id == id))
+                        {
+                            this.project_id = Some(id.clone());
+                            this.guessed_project = Some(id);
+                        }
+                        this.flagged = name.flagged;
+                    }
+                    Err(e) => this.error = Some(e.message),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn typed_title(&self, cx: &gpui::App) -> String {
@@ -180,8 +265,20 @@ impl EditForm {
         cx.notify();
     }
 
+    /// Tests: the title and memo as they stand in the fields.
+    #[cfg(test)]
+    pub fn texts(&self, cx: &App) -> (String, String) {
+        (self.title.read(cx).value().to_string(), self.note.read(cx).value().to_string())
+    }
+
     pub fn title_state(&self) -> Entity<InputState> {
         self.title.clone()
+    }
+
+    /// Tests: the memo field.
+    #[cfg(test)]
+    pub fn note_state(&self) -> Entity<TextareaState> {
+        self.note.clone()
     }
 
     fn selected_project(&self) -> Option<&Project> {
@@ -222,6 +319,43 @@ impl EditForm {
     }
 }
 
+impl EditForm {
+    /// 「タイトル」, and on a candidate's form 「AI で名前を付ける」 at its right while the AI can be used
+    /// (held back while another naming request runs; 「名前を作っています…」 while this one does).
+    fn title_label(&self, p: Palette, cx: &mut Context<Self>) -> gpui::Div {
+        let row = div().flex().items_center().justify_between().child(label(p, "タイトル"));
+        if !self.candidate || !self.ai_ready {
+            return row;
+        }
+        if self.naming {
+            return row.child(div().debug_selector(|| "candidate-naming".into()).text_xs().text_color(p.text_muted).child("名前を作っています…"));
+        }
+        let elsewhere = self.state.as_ref().is_some_and(|s| s.read(cx).naming);
+        let held = elsewhere || self.busy;
+        row.child(
+            crate::ui::controls::disabled(
+                div()
+                    .id("candidate-name-with-ai")
+                    .debug_selector(|| "candidate-name-with-ai".into())
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .rounded_md()
+                    .px_2()
+                    .py(px(2.))
+                    .text_xs()
+                    .text_color(p.text_muted)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(p.hover))
+                    .child(Icon::new(IconName::Bot).size_3p5())
+                    .child("AI で名前を付ける"),
+                held,
+            )
+            .on_click(cx.listener(|this, _, window, cx| this.name_with_ai(window, cx))),
+        )
+    }
+}
+
 fn label(p: Palette, text: &'static str) -> impl IntoElement {
     div().text_sm().font_weight(FontWeight::MEDIUM).text_color(p.text).child(text)
 }
@@ -258,7 +392,10 @@ impl Render for EditForm {
                     if this.candidate { this.register(cx) } else { this.save(cx) }
                 }
             }))
-            .child(field().child(label(p, "タイトル")).child(Input::new(&self.title)))
+            .when(self.flagged, |d| {
+                d.child(div().debug_selector(|| "candidate-flag-note".into()).text_sm().text_color(p.danger).child("パスワードや鍵のような文字列が入っていないか、確かめてください。"))
+            })
+            .child(field().child(self.title_label(p, cx)).child(Input::new(&self.title)))
             // A direct visit keeps the work hours it was made with.
             .when(self.entry.kind != track_core::model::EntryKind::Direct, |d| {
                 d.child(
@@ -336,7 +473,10 @@ impl Render for EditForm {
                                 .with_priority(PROJECT_SELECT_PRIORITY)),
                             )
                         }),
-                ),
+                )
+                .when(self.guessed_project.is_some() && self.project_id == self.guessed_project, |d| {
+                    d.child(div().debug_selector(|| "candidate-guess-note".into()).text_xs().text_color(p.text_muted).child("プロジェクトは AI の推測です"))
+                }),
             )
             .when(!self.tags.is_empty(), |d| {
                 d.child(field().child(label(p, "タグ")).child(div().flex().flex_wrap().gap_2().children(self.tags.iter().map(|tag| {

@@ -61,7 +61,10 @@ impl Db {
     fn ensure_settings_row(&self) -> Result<()> {
         let exists: Option<String> = self.conn.query_row(r#"SELECT id FROM "Settings" LIMIT 1"#, [], |r| r.get(0)).optional()?;
         if exists.is_none() {
-            self.conn.execute(r#"INSERT INTO "Settings" (id, createdAt) VALUES (?1, ?2)"#, [ids::cuid(), time::now_db()])?;
+            self.conn.execute(
+                r#"INSERT INTO "Settings" (id, createdAt, candidateTitleGuide, candidateMemoGuide) VALUES (?1, ?2, ?3, ?4)"#,
+                [ids::cuid(), time::now_db(), crate::repo::DEFAULT_TITLE_GUIDE.to_string(), crate::repo::DEFAULT_MEMO_GUIDE.to_string()],
+            )?;
         }
         Ok(())
     }

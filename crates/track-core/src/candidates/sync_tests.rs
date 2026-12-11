@@ -462,3 +462,15 @@ fn registering_a_running_conversation_over_an_entry_is_refused() {
     assert_eq!(err.code(), "overlap_requires_confirmation");
     assert!(db.ai_coverage("claude", "a").unwrap().is_empty());
 }
+
+#[test]
+fn sync_day_attaches_names() {
+    let (_d, mut db) = db();
+    let s = [claude("a", &["10:00", "10:25", "10:50"], &["10:00"], "12:00")];
+    let first = sync_day(&mut db, &s, DAY, ms("12:00"), 30).unwrap();
+    assert!(first[0].name.is_none());
+    let key = crate::repo::candidates::name_key(&first[0]).unwrap();
+    db.save_candidate_name(&key, &crate::candidates::Name { title: "設計".into(), memo: None, project_id: None, flagged: false }).unwrap();
+    let again = sync_day(&mut db, &s, DAY, ms("12:05"), 30).unwrap();
+    assert_eq!(again[0].name.as_ref().map(|n| n.title.as_str()), Some("設計"));
+}

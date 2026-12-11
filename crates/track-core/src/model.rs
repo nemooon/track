@@ -169,6 +169,8 @@ pub struct SettingsPatch {
     pub work_days: Option<Vec<u32>>,
     pub weekly_report_template: Option<String>,
     pub report_copy_formats: Option<Vec<ReportCopyFormat>>,
+    pub candidate_title_guide: Option<String>,
+    pub candidate_memo_guide: Option<String>,
 }
 
 /// `PATCH /api/clients/:id`
@@ -224,7 +226,8 @@ pub struct Candidate {
     /// (one piece of work spread over several conversations). Registered and discarded with it.
     pub more_ids: Vec<String>,
     /// The other conversations merged into this one, as (source, session id): registering it
-    /// records the time for each of them, so none offers it again.
+    /// records the time for each of them, so none offers it again, and naming one still open
+    /// reads each of them.
     pub more_sessions: Vec<(String, String)>,
     /// "codex" or "claude"
     pub source: String,
@@ -237,6 +240,22 @@ pub struct Candidate {
     pub provisional_title: Option<String>,
     /// The project last registered from this folder. `None` = none known yet.
     pub project_id: Option<String>,
+    /// The AI-written title and memo, once made.
+    pub name: Option<CandidateName>,
+    /// How many times naming this candidate failed (given up after two).
+    pub naming_failures: u32,
+}
+
+/// The stored name shown on a candidate.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CandidateName {
+    pub title: String,
+    pub memo: Option<String>,
+    /// The project the AI guessed from the conversation. Kept apart from the folder's project.
+    pub guessed_project_id: Option<String>,
+    /// The title or memo looks like it carries a secret value.
+    pub flagged: bool,
 }
 
 /// PATCH body. Outer Option = "send this field"; inner Option = JSON null.
@@ -338,6 +357,12 @@ pub struct Settings {
     pub weekly_report_template: String,
     #[serde(default)]
     pub report_copy_formats: Vec<ReportCopyFormat>,
+    /// How the AI should write a candidate's title.
+    #[serde(default)]
+    pub candidate_title_guide: String,
+    /// How the AI should write a candidate's memo; empty means no memo.
+    #[serde(default)]
+    pub candidate_memo_guide: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -355,6 +380,12 @@ pub struct AppConfig {
     /// Show unregistered time found in AI conversation logs in the calendar.
     #[serde(default)]
     pub candidates_enabled: bool,
+    /// Let the AI name candidates.
+    #[serde(default)]
+    pub candidate_naming: bool,
+    /// AI provider for naming; empty follows `ai_provider`.
+    #[serde(default)]
+    pub candidate_naming_provider: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

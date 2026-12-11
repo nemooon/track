@@ -87,6 +87,8 @@ pub struct Palette {
     pub candidate_border: Hsla,
     pub candidate_bg: Hsla,
     pub candidate_text: Hsla,
+    /// A candidate's title while it is still the conversation's own (no AI title yet): fainter.
+    pub candidate_text_provisional: Hsla,
     /// Calendar inside working hours (outside is shaded by the calendar's off-hours gradient).
     pub work_hours: Hsla,
     /// The calendar's hour and half-hour lines over the working hours.
@@ -160,6 +162,7 @@ impl Palette {
             candidate_border: c(0x7b8290),
             candidate_bg: c(0x262a32),
             candidate_text: c(0xb4bac6),
+            candidate_text_provisional: c(0x878d99),
             work_hours: c(0x2c3039),
             grid_line: c(0x3a3f49),
             off_hours_shade: c(0x0c0d10),
@@ -213,6 +216,7 @@ impl Palette {
             candidate_border: c(0x9a9da3),
             candidate_bg: c(0xf6f6f7),
             candidate_text: c(0x55585e),
+            candidate_text_provisional: c(0x8a8d93),
             work_hours: c(0xffffff),
             grid_line: c(0xececee),
             off_hours_shade: c(0xdedee1),

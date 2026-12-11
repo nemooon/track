@@ -124,7 +124,7 @@ pub fn sync_day_cut(db: &mut Db, sessions: &[DailySession], day: &str, now: i64,
                 let s = sessions[x.session];
                 let folder = s.cwd.as_deref().map(normalize_folder);
                 let project = match &folder {
-                    Some(f) => db.folder_project(f)?,
+                    Some(f) => db.candidate_project(f)?,
                     None => None,
                 };
                 let mut edges: Vec<i64> = cuts.iter().copied().filter(|t| x.start < *t && *t < x.end).collect();
@@ -144,6 +144,8 @@ pub fn sync_day_cut(db: &mut Db, sessions: &[DailySession], day: &str, now: i64,
                         folder: folder.clone(),
                         provisional_title: s.title.clone(),
                         project_id: project.clone(),
+                        name: None,
+                        naming_failures: 0,
                     });
                 }
             }
@@ -155,7 +157,9 @@ pub fn sync_day_cut(db: &mut Db, sessions: &[DailySession], day: &str, now: i64,
     let mut out = db.saved_candidates(from, to)?;
     out.extend(open);
     out.sort_by_key(|c| c.start);
-    Ok(merge_neighbours_within(out, cuts))
+    let mut merged = merge_neighbours_within(out, cuts);
+    db.attach_names(&mut merged)?;
+    Ok(merged)
 }
 
 #[cfg(test)]

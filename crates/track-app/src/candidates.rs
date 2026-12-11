@@ -39,6 +39,8 @@ impl AppState {
     }
 
     fn set_candidates(&mut self, next: Vec<track_core::model::Candidate>, cx: &mut Context<Self>) {
+        // A name saved meanwhile is kept only while this read still shows its candidate without it.
+        self.recent_names.retain(|key, _| next.iter().any(|c| c.name.is_none() && track_core::repo::candidates::name_key(c).as_deref() == Some(key.as_str())));
         if self.candidates != next {
             self.candidates = next;
             cx.emit(StateEvent::CandidatesChanged);
@@ -52,6 +54,7 @@ impl AppState {
     pub fn refresh_candidates(&mut self, cx: &mut Context<Self>) {
         let enabled = self.data.as_ref().is_some_and(|d| d.config.candidates_enabled);
         let Some(env) = self.scan_env.clone().filter(|_| enabled) else {
+            self.naming_held = false;
             self.set_candidates(Vec::new(), cx);
             return;
         };
@@ -93,6 +96,10 @@ impl AppState {
                 this.set_candidates(result.ok().filter(|_| still_on).unwrap_or_default(), cx);
                 if std::mem::take(&mut this.scan_again) {
                     this.refresh_candidates(cx);
+                } else if !std::mem::take(&mut this.naming_held) {
+                    // The next name; when it is done the logs are read again (and this comes back).
+                    // After a failure the chain rests until the next read.
+                    this.name_next(cx);
                 }
             });
         })
