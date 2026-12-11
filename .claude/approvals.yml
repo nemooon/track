@@ -1,0 +1,8 @@
+version: 1
+mode: observe
+rules:
+  - purpose: "どの変更も 1 人で足りる（書いた本人でよい）。Claude のレビューが通れば Claude が承認する。"
+    paths: ["**"]
+    verdict: { claude: comments, seats: 1 }  # レビューが失敗したとき・結果が出ないときはこちら。Claude は承認しない
+    override:
+      - { if: "claude/code_review = pass", verdict: { claude: approves, seats: 1 } }
