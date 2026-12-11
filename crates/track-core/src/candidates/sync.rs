@@ -3,7 +3,7 @@ use super::allocate::{AllocInput, allocate};
 use crate::error::Result;
 use crate::model::Candidate;
 use crate::prepare::{DailySession, Interval, day_bounds, subtract_coverage};
-use crate::repo::candidates::{NewCandidateWindow, merge_neighbours, normalize_folder};
+use crate::repo::candidates::{NewCandidateWindow, merge_neighbours_within, normalize_folder};
 use crate::Db;
 use chrono::{DateTime, Utc};
 
@@ -22,8 +22,17 @@ fn span(start: DateTime<Utc>, end: DateTime<Utc>) -> Interval {
 /// joined by overlap) once all its windows are. A closed group's split is saved and never worked
 /// out again, so registering or discarding one candidate leaves the others as they were. Time
 /// already taken (entries, saved slices in any state, what the skill registered for the same
-/// conversation) is cut away before the split.
+/// conversation) is cut away before the split. What is registered for a conversation after its
+/// candidates were saved is cut away from them as well (`Db::saved_candidates`).
 pub fn sync_day(db: &mut Db, sessions: &[DailySession], day: &str, now: i64, idle_minutes: i64) -> Result<Vec<Candidate>> {
+    sync_day_cut(db, sessions, day, now, idle_minutes, &[])
+}
+
+/// `sync_day`, with every candidate ending at the `cuts` that fall inside it (the midnights of
+/// the computer's own clock: days are JST here, the calendar's are the computer's, and a
+/// candidate is shown and registered within one calendar day). The two sides of a cut are
+/// candidates of their own.
+pub fn sync_day_cut(db: &mut Db, sessions: &[DailySession], day: &str, now: i64, idle_minutes: i64, cuts: &[i64]) -> Result<Vec<Candidate>> {
     let bounds = day_bounds(day)?;
     // Conversations of one folder next to each other (the folder that began first comes first),
     // so the time an overlap gives them lies side by side and reads as one block.
@@ -118,16 +127,37 @@ pub fn sync_day(db: &mut Db, sessions: &[DailySession], day: &str, now: i64, idl
                     Some(f) => db.candidate_project(f)?,
                     None => None,
                 };
-                open.push(Candidate { id: None, more_ids: vec![], source: s.source.as_str().into(), session_id: s.id.clone(), more_sessions: vec![], start: utc(x.start), end: utc(x.end), folder, provisional_title: s.title.clone(), project_id: project, name: None, naming_failures: 0 });
+                let mut edges: Vec<i64> = cuts.iter().copied().filter(|t| x.start < *t && *t < x.end).collect();
+                edges.sort();
+                edges.dedup();
+                edges.insert(0, x.start);
+                edges.push(x.end);
+                for part in edges.windows(2) {
+                    open.push(Candidate {
+                        id: None,
+                        more_ids: vec![],
+                        more_sessions: vec![],
+                        source: s.source.as_str().into(),
+                        session_id: s.id.clone(),
+                        start: utc(part[0]),
+                        end: utc(part[1]),
+                        folder: folder.clone(),
+                        provisional_title: s.title.clone(),
+                        project_id: project.clone(),
+                        name: None,
+                        naming_failures: 0,
+                    });
+                }
             }
         }
     }
     // An entry put on a saved candidate since: its two sides become candidates of their own.
     db.split_candidates_at_entries(from, to)?;
+    db.split_candidates_at(from, to, cuts)?;
     let mut out = db.saved_candidates(from, to)?;
     out.extend(open);
     out.sort_by_key(|c| c.start);
-    let mut merged = merge_neighbours(out);
+    let mut merged = merge_neighbours_within(out, cuts);
     db.attach_names(&mut merged)?;
     Ok(merged)
 }

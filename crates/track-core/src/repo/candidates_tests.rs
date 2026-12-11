@@ -539,7 +539,7 @@ fn a_guess_of_an_archived_project_is_not_registered_in_bulk() {
 }
 
 /// Open neighbours from one folder are one block; the conversations after the first are kept
-/// (each once) so that naming it by hand reads all of them. Saved ones need none (`more_ids`).
+/// (each once) so that naming it by hand reads all of them.
 #[test]
 fn merged_open_candidates_keep_their_other_conversations() {
     let at = |m: i64| DateTime::from_timestamp_millis(1_800_000_000_000 + m * 60_000).unwrap();
@@ -562,5 +562,5 @@ fn merged_open_candidates_keep_their_other_conversations() {
     assert_eq!((merged[0].source.as_str(), merged[0].session_id.as_str()), ("claude", "a"));
     assert_eq!(merged[0].more_sessions, vec![("codex".to_string(), "b".to_string())]);
     let saved = merge_neighbours(vec![c(Some("1"), "claude", "a", 0, 15), c(Some("2"), "codex", "b", 15, 30)]);
-    assert_eq!((saved[0].more_ids.clone(), saved[0].more_sessions.is_empty()), (vec!["2".to_string()], true));
+    assert_eq!((saved[0].more_ids.clone(), saved[0].more_sessions.clone()), (vec!["2".to_string()], vec![("codex".to_string(), "b".to_string())]));
 }

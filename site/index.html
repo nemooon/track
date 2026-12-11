@@ -1,0 +1,345 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Track — カレンダーに置くだけで、稼働がたまる。</title>
+<meta name="description" content="Mac のための稼働記録アプリ。空いた時間にブロックを置いていくと、そのまま稼働の記録になります。記録は手元の Mac にだけ保存し、Codex や Claude Code からも記録できます。">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Track — カレンダーに置くだけで、稼働がたまる。">
+<meta property="og:description" content="Mac のための稼働記録アプリ。記録は手元にだけ保存し、Codex や Claude Code からも記録できます。">
+<meta property="og:url" content="https://nemooon.github.io/track/">
+<meta property="og:image" content="https://nemooon.github.io/track/images/calendar.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="images/icon.png">
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #ffffff;
+    --surface: #f4f4f5;
+    --border: #dedee1;
+    --border-subtle: #ececee;
+    --text: #1f2328;
+    --muted: #5f6368;
+    --faint: #9a9da3;
+    --accent: #0f7f74;
+    --accent-text: #ffffff;
+    --accent-soft: #e3f3f0;
+    --ai: #8a3fa6;
+    --ai-soft: #f4e9f8;
+    --dot: rgba(31, 35, 40, .10);
+    --shadow: 0 1px 2px rgba(0,0,0,.06), 0 18px 48px -12px rgba(0,0,0,.22);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #24272e;
+      --surface: #2b2f37;
+      --border: #3d424d;
+      --border-subtle: #31353e;
+      --text: #dcdfe4;
+      --muted: #a2a8b2;
+      --faint: #6e7480;
+      --accent: #4cc9b8;
+      --accent-text: #1b1e24;
+      --accent-soft: #24393a;
+      --ai: #c678dd;
+      --ai-soft: #372b3f;
+      --dot: rgba(220, 223, 228, .09);
+      --shadow: 0 1px 2px rgba(0,0,0,.3), 0 18px 48px -12px rgba(0,0,0,.6);
+    }
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", "Noto Sans JP", sans-serif;
+    font-size: 16px;
+    line-height: 1.8;
+    -webkit-font-smoothing: antialiased;
+    overflow-wrap: anywhere;
+  }
+  a { color: var(--accent); text-underline-offset: 3px; }
+  code, pre, kbd { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+  .wrap { max-width: 1040px; margin: 0 auto; padding: 0 24px; }
+
+  /* 上部 */
+  .top {
+    position: sticky; top: 0; z-index: 10;
+    background: color-mix(in srgb, var(--bg) 86%, transparent);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    border-bottom: 1px solid var(--border-subtle);
+  }
+  .top .wrap { display: flex; align-items: center; gap: 20px; height: 56px; }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; color: var(--text); text-decoration: none; margin-right: auto; }
+  .brand img { width: 28px; height: 28px; }
+  .top nav { display: flex; gap: 20px; font-size: 14px; }
+  .top nav a { color: var(--muted); text-decoration: none; white-space: nowrap; }
+  .top nav a:hover { color: var(--text); }
+  @media (max-width: 560px) { .top nav a.opt { display: none; } }
+
+  /* ヒーロー */
+  .hero {
+    background-image: radial-gradient(var(--dot) 1px, transparent 1.5px);
+    background-size: 14px 14px;
+    -webkit-mask-image: linear-gradient(#000 55%, transparent);
+    mask-image: linear-gradient(#000 55%, transparent);
+    position: absolute; inset: 0 0 auto 0; height: 520px; z-index: -1;
+  }
+  header.lead { position: relative; text-align: center; padding: 72px 0 40px; }
+  header.lead img.icon { width: 112px; height: 112px; }
+  h1 {
+    font-size: clamp(30px, 5.6vw, 52px);
+    line-height: 1.3;
+    letter-spacing: .01em;
+    margin: 20px 0 16px;
+    text-wrap: balance;
+    word-break: auto-phrase;
+  }
+  .sub { color: var(--muted); font-size: clamp(15px, 2vw, 18px); max-width: 620px; margin: 0 auto 32px; text-wrap: pretty; }
+  .cmd {
+    display: inline-flex; align-items: center; gap: 12px; max-width: 100%;
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 10px; padding: 10px 10px 10px 16px;
+    font-size: 14px; text-align: left;
+  }
+  .cmd code { overflow-x: auto; white-space: nowrap; }
+  .cmd code::before { content: "$ "; color: var(--faint); }
+  .dl {
+    display: inline-block; text-decoration: none; font-size: 16px; font-weight: 600;
+    color: var(--accent-text); background: var(--accent);
+    border-radius: 10px; padding: 12px 24px;
+  }
+  .dl:hover { filter: brightness(1.08); }
+  .copy {
+    flex: none; font: inherit; font-size: 12px; cursor: pointer;
+    color: var(--accent-text); background: var(--accent);
+    border: 0; border-radius: 6px; padding: 6px 12px; min-width: 64px;
+  }
+  .copy:hover { filter: brightness(1.08); }
+  .copy:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .meta { color: var(--faint); font-size: 13px; margin-top: 14px; }
+  .meta a { color: var(--muted); }
+
+  .shot {
+    display: block; width: 100%; height: auto;
+    border-radius: 12px; border: 1px solid var(--border);
+    box-shadow: var(--shadow);
+  }
+  .hero-shot { margin: 24px auto 0; }
+
+  /* 節 */
+  main > section.wrap { padding-top: 88px; scroll-margin-top: 8px; }
+  h2 { font-size: clamp(22px, 3.2vw, 30px); line-height: 1.4; margin: 0 0 12px; text-wrap: balance; word-break: auto-phrase; }
+  .eyebrow { color: var(--accent); font-size: 13px; font-weight: 700; letter-spacing: .08em; margin: 0 0 6px; }
+  .lede { color: var(--muted); max-width: 640px; margin: 0 0 32px; }
+
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; }
+  .card { background: var(--surface); border: 1px solid var(--border-subtle); border-radius: 12px; padding: 20px 22px; }
+  .card h3 { font-size: 16px; margin: 0 0 6px; }
+  .card p { margin: 0; color: var(--muted); font-size: 14.5px; line-height: 1.75; }
+  kbd {
+    font-size: 12px; background: var(--bg); border: 1px solid var(--border);
+    border-radius: 5px; padding: 1px 6px; white-space: nowrap;
+  }
+
+  .split { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: 40px; align-items: center; }
+  @media (max-width: 820px) { .split { grid-template-columns: 1fr; gap: 24px; } }
+  .split ul { margin: 0; padding-left: 1.2em; color: var(--muted); }
+  .split li { margin: 6px 0; }
+
+  /* AI のやりとり */
+  .chat { background: var(--surface); border: 1px solid var(--border-subtle); border-radius: 12px; padding: 20px; font-size: 14.5px; }
+  .chat p { margin: 0; }
+  .bubble { border-radius: 10px; padding: 10px 14px; max-width: 88%; }
+  .bubble + .bubble { margin-top: 10px; }
+  .chat .you { background: var(--bg); border: 1px solid var(--border); margin-left: auto; width: fit-content; }
+  .ai { background: var(--ai-soft); }
+  .ai b { color: var(--ai); font-weight: 600; }
+  .ai ul { margin: 6px 0 6px; padding-left: 1.2em; }
+  .ai li { margin: 2px 0; }
+  .tag { color: var(--faint); font-size: 12px; margin-bottom: 4px; }
+
+  /* 入れ方 */
+  .install { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
+  .install .card p + .cmd, .install .card .cmd + p { margin-top: 12px; }
+  .install .cmd { display: flex; font-size: 13px; background: var(--bg); }
+  .install .cmd code { flex: 1; }
+  .install ol { margin: 12px 0 0; padding-left: 1.4em; color: var(--muted); font-size: 14.5px; line-height: 1.75; }
+  .install .dl { margin-top: 16px; font-size: 14px; padding: 8px 16px; }
+  .btn {
+    display: inline-block; margin-top: 12px; text-decoration: none; font-size: 14px;
+    color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 8px 14px; background: var(--bg);
+  }
+  .btn:hover { border-color: var(--accent); color: var(--accent); }
+
+  footer { margin-top: 88px; border-top: 1px solid var(--border-subtle); padding: 28px 0 48px; color: var(--faint); font-size: 13px; }
+  footer .wrap { display: flex; flex-wrap: wrap; gap: 8px 20px; }
+  footer a { color: var(--muted); }
+  footer span { margin-right: auto; }
+</style>
+</head>
+<body>
+
+<div class="top">
+  <div class="wrap">
+    <a class="brand" href="#"><img src="images/icon.png" alt="">Track</a>
+    <nav>
+      <a class="opt" href="#features">できること</a>
+      <a class="opt" href="#ai">AI と使う</a>
+      <a href="#install">インストール</a>
+      <a href="https://github.com/nemooon/track">GitHub</a>
+    </nav>
+  </div>
+</div>
+
+<div class="hero" aria-hidden="true"></div>
+
+<main>
+  <header class="lead wrap">
+    <img class="icon" src="images/icon.png" width="112" height="112" alt="Track のアイコン">
+    <h1>カレンダーに置くだけで、<wbr>稼働がたまる。</h1>
+    <p class="sub">Mac のための稼働記録アプリです。空いた時間に予定のようにブロックを置いていくと、そのまま稼働の記録になります。記録は自分の Mac の中にだけ保存されます。</p>
+    <a class="dl" href="https://github.com/nemooon/track/releases/latest/download/Track.dmg">Mac 版をダウンロード</a>
+    <p class="meta">macOS 13 以降・Apple シリコン　／　<a href="#install">Windows 版（アルファ）は配布準備中</a></p>
+    <img class="shot hero-shot" src="images/calendar.png" width="1440" height="900"
+         alt="カレンダー：1 週間の稼働をブロックで並べ、下に日ごとの合計を出す">
+  </header>
+
+  <section id="features" class="wrap">
+    <p class="eyebrow">できること</p>
+    <h2>予定を入れるのと同じ手つきで、記録が残る</h2>
+    <p class="lede">タイマーを押し忘れることも、あとから表に書き写すこともありません。カレンダーの上でドラッグするだけです。</p>
+    <div class="grid">
+      <div class="card">
+        <h3>カレンダーで記録</h3>
+        <p>空いた時間をドラッグすると、プロジェクト・タイトル・タグを選ぶ画面が開きます。ブロックはドラッグで動かし、端を引いて長さを変えられます。</p>
+      </div>
+      <div class="card">
+        <h3>まとめて操作</h3>
+        <p>Shift クリックや <kbd>⌘A</kbd> で複数を選んで一括削除。右クリックで編集・複製・削除。<kbd>⌘Z</kbd> で取り消し、<kbd>⌘⇧Z</kbd> でやり直せます。</p>
+      </div>
+      <div class="card">
+        <h3>休暇と終日の予定</h3>
+        <p>休暇（1 日・前半休・後半休）と、1 日まるごとの予定を日付のメニューから入れられます。勤務日の祝日は自動で休暇になります。</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="wrap">
+    <div class="split">
+      <div>
+        <p class="eyebrow">レポート</p>
+        <h2>週と月の合計が、そのまま報告になる</h2>
+        <ul>
+          <li>クライアント・プロジェクト・タグ別に集計</li>
+          <li>1 年分の稼働をひと目で見られるヒートマップ</li>
+          <li>週の合計をコピーして、そのまま貼り付け</li>
+          <li>AI での週報づくり（Apple Intelligence、Codex、任意のコマンド）</li>
+        </ul>
+      </div>
+      <img class="shot" src="images/reports.png" width="1440" height="900" loading="lazy"
+           alt="レポート：プロジェクトごとの時間と割合">
+    </div>
+  </section>
+
+  <section id="ai" class="wrap">
+    <div class="split">
+      <div>
+        <p class="eyebrow">AI と使う</p>
+        <h2>「今日の作業を記録して」と頼める</h2>
+        <p class="lede" style="margin-bottom:16px">Codex と Claude Code 用のスキルを、アプリのメニューから入れられます。その日の会話から未記録の作業を拾って提案し、登録・修正・付け替えまで行います。</p>
+        <ul>
+          <li>Codex は <code>$track</code>、Claude Code は <code>/track</code> で呼び出し</li>
+          <li>件数の多い変更や削除は、実行前に確認</li>
+          <li>AI がした変更は通知パネルに出て、そこから元に戻せます</li>
+        </ul>
+      </div>
+      <div class="chat" role="img" aria-label="AI に今日の作業の記録を頼み、提案を受け取るやりとりの例">
+        <p class="bubble you">/track 今日の作業を記録して</p>
+        <div class="bubble ai">
+          <p class="tag">やりとりの例</p>
+          <p>今日の会話から、未記録の稼働を <b>3 件</b> 見つけました。</p>
+          <ul>
+            <li>10:00–10:30　朝会（定例・事務）</li>
+            <li>10:30–13:00　在庫画面の検索を速くする</li>
+            <li>14:00–15:00　デザインレビュー</li>
+          </ul>
+          <p>この内容で登録しますか？</p>
+        </div>
+        <p class="bubble you">お願い</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="wrap">
+    <p class="eyebrow">データ</p>
+    <h2>記録は、手元の Mac の中だけに</h2>
+    <p class="lede">だれの仕事を、いつ、どれだけしたか。稼働の記録は外に出したくない情報です。</p>
+    <div class="grid">
+      <div class="card">
+        <h3>サーバーに送りません</h3>
+        <p>記録は <code>~/.track/track.db</code>（SQLite）に保存します。アカウントの登録も要りません。</p>
+      </div>
+      <div class="card">
+        <h3>自動バックアップ</h3>
+        <p>設定した間隔でデータベースの控えを取ります（初期値は 24 時間ごと、30 個まで）。iCloud Drive にも置け、同じ画面から復元できます。</p>
+      </div>
+      <div class="card">
+        <h3>ソースは公開</h3>
+        <p>Rust と GPUI で作ったネイティブアプリです。中身は <a href="https://github.com/nemooon/track">GitHub</a> ですべて読めます。</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="install" class="wrap">
+    <p class="eyebrow">インストール</p>
+    <h2>ダウンロードして、ドラッグするだけ</h2>
+    <p class="lede">くわしい使い方は <a href="https://github.com/nemooon/track#readme">README</a> にあります。</p>
+    <div class="install">
+      <div class="card">
+        <h3>Mac</h3>
+        <p>macOS 13 以降、Apple シリコン（M1 以降）。</p>
+        <ol>
+          <li>DMG をダウンロードして開き、Track をアプリケーションフォルダへドラッグします。</li>
+          <li>Track を開きます。次からの更新は、アプリの「…」メニュー →「アップデートを確認…」でできます。</li>
+        </ol>
+        <a class="dl" href="https://github.com/nemooon/track/releases/latest/download/Track.dmg">Mac 版をダウンロード</a>
+        <p>Apple の開発者署名をしていないため、初回は macOS に止められることがあります。そのときは次を実行してから開いてください。</p>
+        <div class="cmd">
+          <code id="xattr">xattr -dr com.apple.quarantine /Applications/Track.app</code>
+          <button class="copy" type="button" data-copy="xattr">コピー</button>
+        </div>
+      </div>
+      <div class="card">
+        <h3>Windows（アルファ版）</h3>
+        <p>Windows 版（アルファ）は配布準備中です。</p>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>Track</span>
+    <a href="https://github.com/nemooon/track">GitHub</a>
+    <a href="https://github.com/nemooon/track/releases">リリース</a>
+    <a href="https://github.com/nemooon/track/issues">不具合・要望</a>
+  </div>
+</footer>
+
+<script>
+  document.querySelectorAll(".copy").forEach(function (b) {
+    b.addEventListener("click", function () {
+      var text = document.getElementById(b.dataset.copy).textContent;
+      navigator.clipboard.writeText(text).then(function () {
+        b.textContent = "コピー済み";
+        setTimeout(function () { b.textContent = "コピー"; }, 1600);
+      });
+    });
+  });
+</script>
+</body>
+</html>

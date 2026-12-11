@@ -14,6 +14,11 @@ use gpui_component::{Icon, IconName};
 use std::rc::Rc;
 use crate::app::AppState;
 
+/// The project list opens inside the dialog, whose surface paints at `POPUP_PRIORITY`.
+/// GPUI paints deferred draws strictly by priority (nesting does not help), so the list
+/// must rank above that or it is painted behind the dialog.
+const PROJECT_SELECT_PRIORITY: usize = gpui_base::POPUP_PRIORITY + 1;
+
 #[derive(Debug, Clone)]
 pub enum EditEvent {
     Save(String, EntryPatch),
@@ -76,6 +81,11 @@ pub fn edited_span(entry_start: DateTime<Utc>, start: NaiveTime, end: NaiveTime)
     (local(day, start), local(end_day, end))
 }
 
+/// The time field's (jiff) time as the chrono time the rest of Track uses.
+fn naive(t: jiff::civil::Time) -> NaiveTime {
+    NaiveTime::from_hms_opt(t.hour() as u32, t.minute() as u32, 0).unwrap_or_default()
+}
+
 /// Clamp like the React onChange: non-numbers become 0, then 0..=600.
 pub fn parse_break(s: &str) -> i64 {
     s.trim().parse::<f64>().ok().filter(|n| n.is_finite()).map(|n| (n.floor() as i64).clamp(0, 600)).unwrap_or(0)
@@ -86,7 +96,8 @@ impl EditForm {
         let title = cx.new(|cx| InputState::new(window, cx).placeholder("タイトル（任意）").default_value(entry.title.clone().unwrap_or_default()));
         let t = |d: DateTime<Utc>| {
             let l = d.with_timezone(&Local);
-            NaiveTime::from_hms_opt(l.hour(), l.minute(), 0).unwrap()
+            // The time field takes jiff's time; hours and minutes always fit.
+            jiff::civil::time(l.hour() as i8, l.minute() as i8, 0, 0)
         };
         let (st, et) = (t(entry.start), t(entry.end));
         let start = cx.new(|cx| {
@@ -237,7 +248,7 @@ impl EditForm {
         let locked = locked_tag_ids(self.selected_project());
         let mut tag_ids = merged_tag_ids(&locked, &self.tag_ids);
         tag_ids.sort_by_key(|id| self.tag_ids.iter().position(|t| t == id).unwrap_or(usize::MAX));
-        let (start, end) = edited_span(self.entry.start, self.start.read(cx).time(), self.end.read(cx).time());
+        let (start, end) = edited_span(self.entry.start, naive(self.start.read(cx).time()), naive(self.end.read(cx).time()));
         let body = NewEntry {
             project_id: self.project_id.clone(),
             start,
@@ -281,7 +292,7 @@ impl EditForm {
         // React: [...new Set([...tagIds, ...lockedTagIds])]
         let mut tag_ids = merged_tag_ids(&locked, &self.tag_ids);
         tag_ids.sort_by_key(|id| self.tag_ids.iter().position(|t| t == id).unwrap_or(usize::MAX));
-        let span = edited_span(self.entry.start, self.start.read(cx).time(), self.end.read(cx).time());
+        let span = edited_span(self.entry.start, naive(self.start.read(cx).time()), naive(self.end.read(cx).time()));
         let times = self.entry.kind != track_core::model::EntryKind::Direct;
         let patch = EntryPatch {
             title: Some((!title.is_empty()).then_some(title)),
@@ -459,7 +470,7 @@ impl Render for EditForm {
                                             .child(project_list(&self.projects, &q, on_pick, cx)),
                                     ),
                                 )
-                                .with_priority(20)),
+                                .with_priority(PROJECT_SELECT_PRIORITY)),
                             )
                         }),
                 )

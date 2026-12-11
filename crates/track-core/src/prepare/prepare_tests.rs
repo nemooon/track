@@ -130,6 +130,18 @@ fn daily_windows_use_jst_day_and_skip_future() {
 }
 
 #[test]
+fn days_overlapping_names_every_jst_day_a_span_touches() {
+    let at = |s: &str| chrono::DateTime::from_timestamp_millis(ms(s)).unwrap();
+    // A day of a JST clock is that one day.
+    assert_eq!(days_overlapping(at("2026-12-01T00:00:00+09:00"), at("2026-12-02T00:00:00+09:00")), vec!["2026-12-01"]);
+    // A day of a UTC clock runs from 09:00 JST into the next JST day.
+    assert_eq!(days_overlapping(at("2026-12-01T00:00:00Z"), at("2026-12-02T00:00:00Z")), vec!["2026-12-01", "2026-12-02"]);
+    // West of UTC it starts on the JST day after.
+    assert_eq!(days_overlapping(at("2026-12-01T00:00:00-08:00"), at("2026-12-02T00:00:00-08:00")), vec!["2026-12-01", "2026-12-02"]);
+    assert!(days_overlapping(at("2026-12-01T00:00:00Z"), at("2026-12-01T00:00:00Z")).is_empty());
+}
+
+#[test]
 fn coverage_removes_only_the_middle() {
     let i = |a: &str, b: &str| Interval { start: stamp(a), end: stamp(b) };
     assert_eq!(subtract_coverage(&[i("10:00", "11:00")], &[i("10:15", "10:30")]), vec![i("10:00", "10:15"), i("10:30", "11:00")]);

@@ -143,6 +143,29 @@ fn skill_registrations_are_subtracted() {
 }
 
 #[test]
+fn skill_registrations_are_subtracted_from_saved_candidates_too() {
+    let (_d, mut db) = db();
+    let s = [claude("a", &LONG, &["10:00"], "13:00")];
+    let whole = sync_day(&mut db, &s, DAY, ms("13:00"), 30).unwrap();
+    assert_eq!(spans(&whole), vec![("a".into(), at("10:00"), at("11:45"), true)]);
+    // The skill registers the middle of the conversation after its candidate was saved, and
+    // the entry is deleted before the candidates are read again.
+    let reg = AiRegistrationInput { request_id: "6f1c1f8e-2a6b-4c1d-9d3e-1a2b3c4d5e6f".into(), source: "claude".into(), session_id: "a".into(), allow_overlap: false };
+    let (made, ..) = db.record_ai_entry("claude", entry("設計", "10:30", "11:00"), reg).unwrap();
+    db.delete_entry(&made.id).unwrap();
+    // What was registered is not offered again; the time on both sides still is.
+    let left = sync_day(&mut db, &s, DAY, ms("13:05"), 30).unwrap();
+    assert_eq!(spans(&left), vec![("a".into(), at("10:00"), at("10:30"), true), ("a".into(), at("11:00"), at("11:45"), true)]);
+    assert_ne!(left[0].id, left[1].id);
+    // Another conversation's registration takes nothing away from this one.
+    let other = AiRegistrationInput { request_id: "6f1c1f8e-2a6b-4c1d-9d3e-1a2b3c4d5e70".into(), source: "claude".into(), session_id: "b".into(), allow_overlap: false };
+    let (made, ..) = db.record_ai_entry("claude", entry("別件", "11:00", "11:30"), other).unwrap();
+    db.delete_entry(&made.id).unwrap();
+    let same = sync_day(&mut db, &s, DAY, ms("13:10"), 30).unwrap();
+    assert_eq!(spans(&same), spans(&left));
+}
+
+#[test]
 fn folder_mapping_is_filled_in() {
     let (_d, mut db) = db();
     let (p, ..) = seed(&mut db);
@@ -254,6 +277,31 @@ fn window_crossing_midnight_is_cut_per_day() {
     assert_eq!(spans(&first), vec![("s1".into(), t("2026-11-10T23:30:00+09:00"), t("2026-11-11T00:00:00+09:00"), true)]);
     // Each day is read on its own (as `prepare` does), so the second day starts at its first timestamp.
     assert_eq!(spans(&second), vec![("s1".into(), t("2026-11-11T00:15:00+09:00"), t("2026-11-11T00:30:00+09:00"), true)]);
+}
+
+// --- the computer's own midnight (its clock is not JST) ---
+
+#[test]
+fn a_candidate_ends_at_the_computers_midnight() {
+    let (_d, mut db) = db();
+    // The computer's day changes at 10:30 JST here: a candidate is shown and registered within one of its days.
+    let cuts = [ms("10:30")];
+    let s = [claude("a", &["10:00", "10:25", "10:50"], &["10:00"], "12:00")];
+    let got = sync_day_cut(&mut db, &s, DAY, ms("12:00"), 30, &cuts).unwrap();
+    assert_eq!(spans(&got), vec![("a".into(), at("10:00"), at("10:30"), true), ("a".into(), at("10:30"), at("11:00"), true)]);
+    assert_ne!(got[0].id, got[1].id);
+    // Registering the evening's part leaves the next morning's.
+    db.register_candidate(&[got[0].id.clone().unwrap()], entry("設計", "10:00", "10:30")).unwrap();
+    let left = sync_day_cut(&mut db, &s, DAY, ms("12:05"), 30, &cuts).unwrap();
+    assert_eq!(spans(&left), vec![("a".into(), at("10:30"), at("11:00"), true)]);
+}
+
+#[test]
+fn a_running_candidate_ends_at_the_computers_midnight_too() {
+    let (_d, mut db) = db();
+    let s = [claude("a", &["10:00", "10:25", "10:50"], &["10:00"], "11:00")];
+    let got = sync_day_cut(&mut db, &s, DAY, ms("11:00"), 30, &[ms("10:30")]).unwrap();
+    assert_eq!(spans(&got), vec![("a".into(), at("10:00"), at("10:30"), false), ("a".into(), at("10:30"), at("11:00"), false)]);
 }
 
 // --- an entry in the middle of a conversation ---
@@ -378,7 +426,7 @@ fn a_running_conversation_can_be_registered_up_to_now() {
     let open = sync_day(&mut db, &s, DAY, ms("11:00"), 30).unwrap();
     assert_eq!(spans(&open), vec![("a".into(), at("10:00"), at("11:00"), false)]);
     let body = NewEntry { project_id: Some(p.clone()), ..entry("設計", "10:00", "10:45") };
-    let made = db.register_open_candidate("claude", "a", open[0].folder.as_deref(), body).unwrap();
+    let made = db.register_open_candidate("claude", "a", &[], open[0].folder.as_deref(), body).unwrap();
     assert_eq!((made.start, made.end), (at("10:00"), at("10:45")));
     assert_eq!(db.folder_project("/w/app").unwrap(), Some(p));
     // It goes on: what was registered is not offered again, the rest still is.
@@ -391,10 +439,26 @@ fn a_running_conversation_can_be_registered_up_to_now() {
 }
 
 #[test]
+fn registering_merged_running_conversations_records_every_one_of_them() {
+    let (_d, mut db) = db();
+    // Two conversations in one folder, one after the other, both still going: one candidate.
+    let s = [in_folder("a", "/w/app", &["10:00", "10:25"], &["10:00"], "10:50"), in_folder("b", "/w/app", &["10:30", "10:45"], &["10:30"], "10:50")];
+    let open = sync_day(&mut db, &s, DAY, ms("10:50"), 30).unwrap();
+    assert_eq!(spans(&open).iter().map(|x| (x.0.as_str(), x.3)).collect::<Vec<_>>(), vec![("a", false)]);
+    assert_eq!(open[0].more_sessions, vec![("claude".to_string(), "b".to_string())]);
+    let body = NewEntry { title: Some("設計".into()), start: open[0].start, end: open[0].end, ..Default::default() };
+    let made = db.register_open_candidate("claude", "a", &open[0].more_sessions, open[0].folder.as_deref(), body).unwrap();
+    // With the entry gone before the conversations end, neither one's time is offered again.
+    db.delete_entry(&made.id).unwrap();
+    assert!(sync_day(&mut db, &s, DAY, ms("10:55"), 30).unwrap().is_empty());
+    assert!(sync_day(&mut db, &s, DAY, ms("13:00"), 30).unwrap().is_empty());
+}
+
+#[test]
 fn registering_a_running_conversation_over_an_entry_is_refused() {
     let (_d, mut db) = db();
     db.create_entry(entry("会議", "10:30", "11:00")).unwrap();
-    let err = db.register_open_candidate("claude", "a", None, entry("設計", "10:00", "10:45")).unwrap_err();
+    let err = db.register_open_candidate("claude", "a", &[], None, entry("設計", "10:00", "10:45")).unwrap_err();
     assert_eq!(err.code(), "overlap_requires_confirmation");
     assert!(db.ai_coverage("claude", "a").unwrap().is_empty());
 }

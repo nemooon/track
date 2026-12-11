@@ -350,6 +350,8 @@ impl CalendarView {
                     .child(zoom_out)
                     .child(zoom_in),
             )
+            // Below 640px (one day shown) the toolbar keeps to the essentials; the reports still have it.
+            .when(width >= 640., |t| t.child(controls::duration_style_group(&p, &self.state, cx)))
             .children(self.render_register_all(window, cx))
     }
 
@@ -1361,7 +1363,7 @@ impl CalendarView {
             EditEvent::Register(body) => {
                 let api = this.state.read(cx).api.clone();
                 let fut: std::pin::Pin<Box<dyn Future<Output = crate::data::DataResult<TimeEntry>> + Send>> = if ids.is_empty() {
-                    Box::pin(api.register_open_candidate(candidate.source.clone(), candidate.session_id.clone(), candidate.folder.clone(), body))
+                    Box::pin(api.register_open_candidate(candidate.source.clone(), candidate.session_id.clone(), candidate.more_sessions.clone(), candidate.folder.clone(), body))
                 } else {
                     Box::pin(api.register_candidate(ids.clone(), body))
                 };

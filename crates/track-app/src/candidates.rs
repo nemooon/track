@@ -65,7 +65,16 @@ impl AppState {
         self.scanning = true;
         let now = chrono::Utc::now().timestamp_millis();
         let env = track_core::prepare::PrepareEnv { now, ..env };
-        let days: Vec<String> = scan_days(self.candidate_range, chrono::Local::now().date_naive()).iter().map(|d| d.format("%Y-%m-%d").to_string()).collect();
+        // The calendar's days are the computer's; the logs are read by JST days.
+        let local_days = scan_days(self.candidate_range, chrono::Local::now().date_naive());
+        let midnights = |d: &NaiveDate| (track_core::dates::local_midnight(*d), track_core::dates::local_midnight(d.succ_opt().unwrap_or(*d)));
+        let mut days: Vec<String> = local_days.iter().flat_map(|d| { let (from, to) = midnights(d); track_core::prepare::days_overlapping(from, to) }).collect();
+        days.sort();
+        days.dedup();
+        // A candidate is shown and registered within one of the computer's days.
+        let mut cuts: Vec<i64> = local_days.iter().flat_map(|d| { let (from, to) = midnights(d); [from.timestamp_millis(), to.timestamp_millis()] }).collect();
+        cuts.sort();
+        cuts.dedup();
         let scanner = self.scanner.clone();
         let api = self.api.clone();
         cx.spawn(async move |this, cx| {
@@ -79,7 +88,7 @@ impl AppState {
                 })
                 .await;
             let (scanned, folders) = scanned;
-            let result = api.sync_candidates(scanned, folders, now).await;
+            let result = api.sync_candidates(scanned, folders, now, cuts).await;
             let _ = this.update(cx, |this, cx| {
                 this.scanning = false;
                 // A closed DB (the development guard) or a failed read shows no candidates rather than stale ones.

@@ -487,3 +487,27 @@ fn row_colours_skip_the_leave_row() {
     let slots = crate::reports::colour_indexes(&rows);
     assert_eq!((slots[0], slots[2]), (0, 1), "b keeps the second colour (休暇 has its own colour)");
 }
+
+#[gpui::test]
+fn custom_output_table_columns_line_up_with_long_text(cx: &mut TestAppContext) {
+    let long = "とても長い集計名".repeat(12);
+    let ai = format!(r#"{{"groups":[{{"label":"{long}","summary":"会議","entryIds":["e1"]}},{{"label":"定例","summary":"{long}","entryIds":["e2"]}}]}}"#);
+    let (_app, cx, _f) = ai_setup(cx, Box::leak(ai.into_boxed_str()));
+    click(cx, "output-open");
+    wait_io(cx);
+    click(cx, "format-select");
+    click(cx, "format-ai");
+    click(cx, "output-create");
+    wait_io(cx);
+    for col in 0..2 {
+        let head = cx.debug_bounds(Box::leak(format!("output-head-{col}").into_boxed_str())).expect("header cell");
+        for row in 0..2 {
+            let cell = cx.debug_bounds(Box::leak(format!("output-cell-{row}-{col}").into_boxed_str())).expect("row cell");
+            assert_eq!((cell.left(), cell.size.width), (head.left(), head.size.width), "row {row} column {col}");
+        }
+    }
+    // The long text wraps inside its column instead of widening it.
+    let long_cell = cx.debug_bounds("output-cell-0-0").unwrap();
+    let short_cell = cx.debug_bounds("output-cell-1-0").unwrap();
+    assert!(long_cell.size.height > short_cell.size.height, "{long_cell:?} {short_cell:?}");
+}

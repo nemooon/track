@@ -50,23 +50,25 @@ pub fn folder_label(folder: &str) -> String {
 
 /// Joins neighbours into one candidate: slices that touch, come from the same folder and are
 /// both saved (or both still open). One piece of work spread over several conversations in a
-/// repository reads as one block. It keeps the first one's conversation (an open one lists the
-/// others in `more_sessions`, each once); the titles are listed once each. `candidates` come
-/// earliest first.
+/// repository reads as one block. It keeps the first one's conversation and lists the others in
+/// `more_sessions`, each once; the titles are listed once each. `candidates` come earliest first.
 pub fn merge_neighbours(candidates: Vec<Candidate>) -> Vec<Candidate> {
+    merge_neighbours_within(candidates, &[])
+}
+
+/// `merge_neighbours`, leaving apart the neighbours that meet at one of `cuts` (see `sync_day_cut`).
+pub fn merge_neighbours_within(candidates: Vec<Candidate>, cuts: &[i64]) -> Vec<Candidate> {
     let mut out: Vec<Candidate> = Vec::new();
     for c in candidates {
         match out.last_mut() {
-            Some(prev) if prev.end == c.start && prev.folder.is_some() && prev.folder == c.folder && prev.id.is_some() == c.id.is_some() => {
+            Some(prev) if prev.end == c.start && !cuts.contains(&c.start.timestamp_millis()) && prev.folder.is_some() && prev.folder == c.folder && prev.id.is_some() == c.id.is_some() => {
                 prev.end = c.end;
-                if c.id.is_none() {
-                    for s in std::iter::once((c.source, c.session_id)).chain(c.more_sessions) {
-                        if (&s.0, &s.1) != (&prev.source, &prev.session_id) && !prev.more_sessions.contains(&s) {
-                            prev.more_sessions.push(s);
-                        }
+                prev.more_ids.extend(c.id.into_iter().chain(c.more_ids));
+                for other in std::iter::once((c.source, c.session_id)).chain(c.more_sessions) {
+                    if (prev.source.as_str(), prev.session_id.as_str()) != (other.0.as_str(), other.1.as_str()) && !prev.more_sessions.contains(&other) {
+                        prev.more_sessions.push(other);
                     }
                 }
-                prev.more_ids.extend(c.id.into_iter().chain(c.more_ids));
                 let mut titles: Vec<&str> = prev.provisional_title.as_deref().map(|t| t.split('／').collect()).unwrap_or_default();
                 if let Some(t) = c.provisional_title.as_deref().filter(|t| !t.trim().is_empty() && !titles.contains(t)) {
                     titles.push(t);
@@ -249,6 +251,16 @@ impl Db {
         Ok(())
     }
 
+    /// What is taken of [start, end) for a slice of this conversation: the entries there now,
+    /// and what was registered for the conversation before (that history stays when its entry
+    /// is moved or deleted, so the same work is not offered twice). `from` stands in for a
+    /// registration without a start, as in `sync_day`.
+    fn taken_for_slice(&self, source: &str, session_id: &str, start: DateTime<Utc>, end: DateTime<Utc>, from: DateTime<Utc>) -> Result<Vec<Interval>> {
+        let mut taken: Vec<Interval> = self.entries(start, end)?.iter().map(|e| Interval { start: e.start.timestamp_millis(), end: e.end.timestamp_millis() }).collect();
+        taken.extend(self.ai_coverage(source, session_id)?.into_iter().map(|(f, until)| Interval { start: f.unwrap_or(from).timestamp_millis(), end: until.timestamp_millis() }));
+        Ok(taken)
+    }
+
     /// Saves the windows of a closed group with their slices. A window saved before is left as it is.
     pub fn save_group(&mut self, windows: &[NewCandidateWindow]) -> Result<()> {
         self.ensure_writable()?;
@@ -271,11 +283,41 @@ impl Db {
         Ok(())
     }
 
-    /// Cuts the waiting slices in [from, to) where an entry now begins or ends inside them, so the
-    /// part before an entry and the part after it are candidates of their own (registering one
-    /// leaves the other). No time is dropped: the part under the entry stays a slice too, hidden
-    /// while the entry is there.
+    /// Cuts the waiting slices in [from, to) where an entry (or a registration recorded for their
+    /// conversation) now begins or ends inside them, so the part before it and the part after it
+    /// are candidates of their own (registering one leaves the other). No time is dropped: the
+    /// part under the entry stays a slice too, hidden while the entry is there.
     pub fn split_candidates_at_entries(&mut self, from: DateTime<Utc>, to: DateTime<Utc>) -> Result<()> {
+        self.ensure_writable()?;
+        type Row = (String, String, String, String, String, String);
+        let rows: Vec<Row> = {
+            let mut st = self.conn().prepare(
+                r#"SELECT s.id, s.windowId, s.start, s."end", w.source, w.sessionId
+                   FROM "CandidateSlice" s JOIN "CandidateWindow" w ON w.id = s.windowId
+                   WHERE s.state = 'candidate' AND s.start < ?1 AND s."end" > ?2"#,
+            )?;
+            st.query_map([time::to_db(to), time::to_db(from)], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?.collect::<std::result::Result<_, _>>()?
+        };
+        for (id, window_id, start, end, source, session_id) in rows {
+            let Some((start, end)) = both(start, end) else { continue };
+            let (s, e) = (start.timestamp_millis(), end.timestamp_millis());
+            // The edges of what is taken, widened to the quarter hour as the candidates' own edges are.
+            let cuts: Vec<i64> = self
+                .taken_for_slice(&source, &session_id, start, end, from)?
+                .iter()
+                .flat_map(|x| [x.start.div_euclid(QUARTER_MS) * QUARTER_MS, -((-x.end).div_euclid(QUARTER_MS)) * QUARTER_MS])
+                .filter(|t| s < *t && *t < e)
+                .collect();
+            self.cut_slice(&id, &window_id, end, cuts)?;
+        }
+        Ok(())
+    }
+
+    /// Cuts the waiting slices in [from, to) at the `cuts` (instants, ms) that fall inside them.
+    pub fn split_candidates_at(&mut self, from: DateTime<Utc>, to: DateTime<Utc>, cuts: &[i64]) -> Result<()> {
+        if cuts.is_empty() {
+            return Ok(());
+        }
         self.ensure_writable()?;
         let rows: Vec<(String, String, String, String)> = {
             let mut st = self.conn().prepare(r#"SELECT id, windowId, start, "end" FROM "CandidateSlice" WHERE state = 'candidate' AND start < ?1 AND "end" > ?2"#)?;
@@ -283,34 +325,35 @@ impl Db {
         };
         for (id, window_id, start, end) in rows {
             let Some((start, end)) = both(start, end) else { continue };
-            let (s, e) = (start.timestamp_millis(), end.timestamp_millis());
-            // Entry edges, widened to the quarter hour as the candidates' own edges are.
-            let mut cuts: Vec<i64> = self
-                .entries(start, end)?
-                .iter()
-                .flat_map(|x| [x.start.timestamp_millis().div_euclid(QUARTER_MS) * QUARTER_MS, -((-x.end.timestamp_millis()).div_euclid(QUARTER_MS)) * QUARTER_MS])
-                .filter(|t| s < *t && *t < e)
-                .collect();
-            if cuts.is_empty() {
-                continue;
-            }
-            cuts.sort();
-            cuts.dedup();
-            cuts.push(e);
-            let tx = self.conn_mut().transaction()?;
-            tx.execute(r#"UPDATE "CandidateSlice" SET "end" = ?1 WHERE id = ?2"#, params![time::to_db(DateTime::from_timestamp_millis(cuts[0]).unwrap_or(end)), id])?;
-            for pair in cuts.windows(2) {
-                let (Some(a), Some(b)) = (DateTime::from_timestamp_millis(pair[0]), DateTime::from_timestamp_millis(pair[1])) else { continue };
-                tx.execute(r#"INSERT INTO "CandidateSlice"(id, windowId, start, "end") VALUES (?1, ?2, ?3, ?4)"#, params![ids::cuid(), window_id, time::to_db(a), time::to_db(b)])?;
-            }
-            tx.commit()?;
+            let inside: Vec<i64> = cuts.iter().copied().filter(|t| start.timestamp_millis() < *t && *t < end.timestamp_millis()).collect();
+            self.cut_slice(&id, &window_id, end, inside)?;
         }
+        Ok(())
+    }
+
+    /// Makes the slice `id` (ending at `end`) end at the first of `cuts` and adds a slice for
+    /// each stretch after it. `cuts` all lie inside the slice; none leaves it as it is.
+    fn cut_slice(&mut self, id: &str, window_id: &str, end: DateTime<Utc>, mut cuts: Vec<i64>) -> Result<()> {
+        if cuts.is_empty() {
+            return Ok(());
+        }
+        cuts.sort();
+        cuts.dedup();
+        cuts.push(end.timestamp_millis());
+        let tx = self.conn_mut().transaction()?;
+        tx.execute(r#"UPDATE "CandidateSlice" SET "end" = ?1 WHERE id = ?2"#, params![time::to_db(DateTime::from_timestamp_millis(cuts[0]).unwrap_or(end)), id])?;
+        for pair in cuts.windows(2) {
+            let (Some(a), Some(b)) = (DateTime::from_timestamp_millis(pair[0]), DateTime::from_timestamp_millis(pair[1])) else { continue };
+            tx.execute(r#"INSERT INTO "CandidateSlice"(id, windowId, start, "end") VALUES (?1, ?2, ?3, ?4)"#, params![ids::cuid(), window_id, time::to_db(a), time::to_db(b)])?;
+        }
+        tx.commit()?;
         Ok(())
     }
 
     /// The slices still waiting in [from, to), earliest first, with the folder's project filled in
     /// (`candidate_project`).
-    /// Time an entry now covers is cut away; a slice an entry splits in two shows its first part.
+    /// Time an entry now covers, or that was registered for the slice's conversation, is cut
+    /// away; a slice that splits in two shows its first part.
     pub fn saved_candidates(&self, from: DateTime<Utc>, to: DateTime<Utc>) -> Result<Vec<Candidate>> {
         let mut st = self.conn().prepare(
             r#"SELECT s.id, w.source, w.sessionId, s.start, s."end", w.folder, w.provisionalTitle
@@ -324,7 +367,7 @@ impl Db {
         let mut out = Vec::new();
         for (id, source, session_id, start, end, folder, provisional_title) in rows {
             let Some((start, end)) = both(start, end) else { continue };
-            let taken: Vec<Interval> = self.entries(start, end)?.iter().map(|e| Interval { start: e.start.timestamp_millis(), end: e.end.timestamp_millis() }).collect();
+            let taken = self.taken_for_slice(&source, &session_id, start, end, from)?;
             let free = subtract_coverage(&[Interval { start: start.timestamp_millis(), end: end.timestamp_millis() }], &taken);
             let Some(first) = free.first() else { continue };
             let (Some(start), Some(end)) = (DateTime::from_timestamp_millis(first.start), DateTime::from_timestamp_millis(first.end)) else { continue };
@@ -332,7 +375,7 @@ impl Db {
                 Some(f) => self.candidate_project(f)?,
                 None => None,
             };
-            out.push(Candidate { id: Some(id), more_ids: vec![], source, session_id, more_sessions: vec![], start, end, folder, provisional_title, project_id: project, name: None, naming_failures: 0 });
+            out.push(Candidate { id: Some(id), more_ids: vec![], more_sessions: vec![], source, session_id, start, end, folder, provisional_title, project_id: project, name: None, naming_failures: 0 });
         }
         out.sort_by_key(|c| c.start);
         Ok(out)
@@ -411,13 +454,29 @@ impl Db {
 
     /// Registers part of a conversation that is still going (nothing of it is saved yet): the
     /// entry as edited, recorded as that conversation's so the time is not offered again, and
-    /// its project remembered for the folder.
-    pub fn register_open_candidate(&mut self, source: &str, session_id: &str, folder: Option<&str>, input: NewEntry) -> Result<TimeEntry> {
+    /// its project remembered for the folder. `more` are the other conversations shown as part
+    /// of the candidate (source, session id): the entry's time is recorded for each of them too.
+    pub fn register_open_candidate(&mut self, source: &str, session_id: &str, more: &[(String, String)], folder: Option<&str>, input: NewEntry) -> Result<TimeEntry> {
         self.ensure_writable()?;
         self.conn().execute_batch("BEGIN IMMEDIATE")?;
         let project_id = input.project_id.clone();
         let reg = AiRegistrationInput { request_id: uuid::Uuid::new_v4().to_string(), source: source.into(), session_id: session_id.into(), allow_overlap: false };
-        let result = self.create_ai_entry(input, reg).and_then(|(entry, _)| {
+        let result = self.create_ai_entry(input.clone(), reg).and_then(|(entry, _)| {
+            for (other_source, other_session) in more {
+                self.conn().execute(
+                    r#"INSERT INTO "AiRegistration"(requestId, payloadHash, source, sessionId, recordedFrom, recordedUntil, entryId)
+                       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)"#,
+                    params![
+                        uuid::Uuid::new_v4().to_string(),
+                        crate::ai_registration::payload_hash(&NewEntry { start: entry.start, end: entry.end, ..input.clone() }, other_source, other_session),
+                        other_source,
+                        other_session,
+                        time::to_db(entry.start),
+                        time::to_db(entry.end),
+                        entry.id
+                    ],
+                )?;
+            }
             if let (Some(folder), Some(project)) = (folder, project_id) {
                 self.set_folder_project(&normalize_folder(folder), &project)?;
             }

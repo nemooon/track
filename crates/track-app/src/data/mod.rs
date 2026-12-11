@@ -55,19 +55,6 @@ pub type DataResult<T> = Result<T, DataError>;
 
 type Job = Box<dyn FnOnce(Result<&mut Db, &DataError>) + Send>;
 
-// Tests: the calls still unanswered, for every client made on this (test) thread. The DB
-// thread answers outside the test's scheduler, so a test waits on this rather than on a
-// fixed time (`testing::wait_io`).
-#[cfg(test)]
-thread_local! {
-    static UNANSWERED: std::cell::RefCell<Vec<Arc<std::sync::atomic::AtomicUsize>>> = const { std::cell::RefCell::new(Vec::new()) };
-}
-
-#[cfg(test)]
-pub fn unanswered_calls() -> usize {
-    UNANSWERED.with(|all| all.borrow().iter().map(|n| n.load(std::sync::atomic::Ordering::SeqCst)).sum())
-}
-
 #[derive(Clone)]
 pub struct DataClient {
     tx: mpsc::Sender<Job>,
@@ -77,9 +64,6 @@ pub struct DataClient {
     pub dev_root: PathBuf,
     /// Test hook: operations named here fail with `test_failure`.
     failing: Arc<Mutex<HashSet<&'static str>>>,
-    /// Test hook: calls sent and not yet answered (see `unanswered_calls`).
-    #[cfg(test)]
-    unanswered: Arc<std::sync::atomic::AtomicUsize>,
     /// One message per operation that changed rows (see `changes`).
     changed_tx: async_channel::Sender<()>,
     changed_rx: async_channel::Receiver<()>,
@@ -129,22 +113,7 @@ impl DataClient {
             })
             .expect("db thread");
         let (changed_tx, changed_rx) = async_channel::unbounded();
-        #[cfg(test)]
-        let unanswered = {
-            let n = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-            UNANSWERED.with(|all| all.borrow_mut().push(n.clone()));
-            n
-        };
-        DataClient {
-            tx,
-            data_dir,
-            dev_root,
-            failing: Arc::default(),
-            #[cfg(test)]
-            unanswered,
-            changed_tx,
-            changed_rx,
-        }
+        DataClient { tx, data_dir, dev_root, failing: Arc::default(), changed_tx, changed_rx }
     }
 
     /// Receives a message after every operation that inserted, updated or deleted rows through
@@ -162,10 +131,7 @@ impl DataClient {
         let (tx, rx) = async_channel::bounded(1);
         let fail = self.failing.lock().unwrap().contains(op);
         let changed = self.changed_tx.clone();
-        #[cfg(test)]
-        let unanswered = self.unanswered.clone();
-        #[cfg(test)]
-        unanswered.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let pending = crate::pending::Pending::begin();
         let job: Job = Box::new(move |db| {
             let result = if fail {
                 Err(DataError { code: "test_failure".into(), message: format!("{op} failed (test)") })
@@ -186,14 +152,9 @@ impl DataClient {
                 }
             };
             let _ = tx.send_blocking(result);
-            #[cfg(test)]
-            unanswered.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            drop(pending);
         });
         let sent = self.tx.send(job).is_ok();
-        #[cfg(test)]
-        if !sent {
-            self.unanswered.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-        }
         async move {
             if !sent {
                 return Err(DataError { code: "closed".into(), message: "DB スレッドが終了しています。".into() });
@@ -260,14 +221,15 @@ impl DataClient {
     /// The logs were read elsewhere (`LogScanner`): nothing here touches a file.
     /// `folders` (every conversation's work folder, once per run) first teaches the folders their
     /// projects from earlier registrations.
-    pub fn sync_candidates(&self, days: Vec<(String, Vec<track_core::prepare::DailySession>)>, folders: Option<Vec<(String, String, String)>>, now: i64) -> impl Future<Output = DataResult<Vec<track_core::model::Candidate>>> + Send + 'static {
+    /// `cuts` are the midnights of the computer's clock: no candidate runs across one.
+    pub fn sync_candidates(&self, days: Vec<(String, Vec<track_core::prepare::DailySession>)>, folders: Option<Vec<(String, String, String)>>, now: i64, cuts: Vec<i64>) -> impl Future<Output = DataResult<Vec<track_core::model::Candidate>>> + Send + 'static {
         self.call("sync_candidates", move |db| {
             if let Some(folders) = &folders {
                 db.learn_folder_projects(folders)?;
             }
             let mut out = Vec::new();
             for (day, sessions) in &days {
-                out.extend(track_core::candidates::sync_day(db, sessions, day, now, crate::candidates::IDLE_MINUTES)?);
+                out.extend(track_core::candidates::sync_day_cut(db, sessions, day, now, crate::candidates::IDLE_MINUTES, &cuts)?);
             }
             out.sort_by_key(|c| c.start);
             Ok(out)
@@ -292,8 +254,8 @@ impl DataClient {
     }
 
     /// Registers part of a conversation that is still going (see `Db::register_open_candidate`).
-    pub fn register_open_candidate(&self, source: String, session_id: String, folder: Option<String>, body: NewEntry) -> impl Future<Output = DataResult<TimeEntry>> + Send + 'static {
-        self.call("register_open_candidate", move |db| db.register_open_candidate(&source, &session_id, folder.as_deref(), body))
+    pub fn register_open_candidate(&self, source: String, session_id: String, more: Vec<(String, String)>, folder: Option<String>, body: NewEntry) -> impl Future<Output = DataResult<TimeEntry>> + Send + 'static {
+        self.call("register_open_candidate", move |db| db.register_open_candidate(&source, &session_id, &more, folder.as_deref(), body))
     }
 
     pub fn discard_candidate(&self, ids: Vec<String>) -> impl Future<Output = DataResult<()>> + Send + 'static {
@@ -497,11 +459,9 @@ impl DataClient {
             })
         });
         let this = self.clone();
-        // Tests: the whole request counts as one unanswered call (the AI thread is outside the DB's count).
-        #[cfg(test)]
-        let pending = Pending::new(&self.unanswered);
+        // The whole request counts as one piece of work in flight (the AI thread included).
+        let pending = crate::pending::Pending::begin();
         async move {
-            #[cfg(test)]
             let _pending = pending;
             let Some(inputs) = inputs else {
                 return Err(DataError { code: AI_UNAVAILABLE.into(), message: "候補の名前付けは切られています。".into() });
@@ -536,6 +496,7 @@ impl DataClient {
     pub fn generate_stream(&self, mode: AiMode, input: String) -> async_channel::Receiver<AiStreamEvent> {
         let (tx, rx) = async_channel::unbounded();
         let config = self.config();
+        let pending = crate::pending::Pending::begin();
         std::thread::Builder::new()
             .name("track-ai".into())
             .spawn(move || {
@@ -547,6 +508,7 @@ impl DataClient {
                     Ok(text) => AiStreamEvent::Result { text, provider: provider.id().to_string() },
                     Err(e) => AiStreamEvent::Error { message: e.to_string() },
                 });
+                drop(pending);
             })
             .expect("ai thread");
         rx
@@ -567,25 +529,6 @@ fn run_naming(config: &AppConfig, settings: &Settings, projects: Option<&[(Strin
     }
     let req = NamingRequest { messages: &messages, title_guide: &settings.candidate_title_guide, memo_guide: &settings.candidate_memo_guide, projects };
     track_core::candidates::name_candidate(provider.as_ref(), &req).map_err(DataError::from)
-}
-
-/// Tests: counts as an unanswered call while it lives.
-#[cfg(test)]
-struct Pending(Arc<std::sync::atomic::AtomicUsize>);
-
-#[cfg(test)]
-impl Pending {
-    fn new(n: &Arc<std::sync::atomic::AtomicUsize>) -> Self {
-        n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Pending(n.clone())
-    }
-}
-
-#[cfg(test)]
-impl Drop for Pending {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-    }
 }
 
 #[cfg(test)]

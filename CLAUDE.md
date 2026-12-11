@@ -8,7 +8,7 @@
 
 ## コード配置
 
-- `crates/track-core/` — DB・集計・検証・AI 登録・`prepare`・会話からの候補（`candidates/`）・AI 生成・バックアップ・連携のインストール
+- `crates/track-core/` — DB・集計・検証・AI 登録・`prepare`・会話からの候補（`candidates/`）・AI 生成・バックアップ・連携のインストール。`src/self_update.rs` は Mac のアップデート（リリースの zip をハッシュと照らして `Track.app` の隣の `.Track-update/` に用意し、「再起動」で名前を変えて入れ替える。試し方は `docs/DEVELOPMENT.md`）
 - `crates/track-cli/` — `track-cli`（AI スキルから呼ぶ CLI。JSON で答える）
 - `crates/track-app/` — GPUI アプリ（`track-gpui`）。`calendar/`、`reports/`、`settings/`、`ui/`
 - `database/migrations/` — 手書き SQL。`track-core/src/migrate.rs` が `include_str!` で埋め込み、起動時とリストア後に当てる
@@ -16,6 +16,7 @@
 - `helpers/apple-intelligence/` — Apple Intelligence で生成するためのヘルパーアプリ（Swift）
 - `packaging/` — `.app` の `Info.plist` とアイコン（`icon.svg` から `scripts/build-icon.sh` で作る）
 - `scripts/` — `package.sh`（アルファ版を作る）、`prepare-db.sh`（コピー DB を作る）、`winshot.sh`（アプリのウインドウだけを撮る）、`build-ai-helper.sh`（ヘルパーをアプリの隣の `target/debug/` にビルド）、`build-icon.sh`（`icon.py` で描いたアイコンを `packaging/` の icns と PNG にする）
+- `site/` — 紹介ページ（ビルドなしの `index.html` 1 枚）。`main` に入ると `.github/workflows/pages.yml` が GitHub Pages に出す。画像は `docs/images/` と `packaging/` へのリンク
 - `README.md` — 利用者向け（インストール・使い方）。開発向けの説明は `docs/DEVELOPMENT.md`
 - `docs/superpowers/` — 設計書と実装計画
 
@@ -24,7 +25,7 @@
 - `scripts/prepare-db.sh` — `~/.track` の DB を `~/.track-gpui` にコピーする（`--force` で作り直し）
 - `cargo build --workspace` — アプリと `track-cli` を同じフォルダにビルド
 - `TRACK_DATA_DIR="$HOME/.track-gpui" cargo run` — アプリを起動（`~` ではなく `$HOME` を使う）。Windows は `$env:TRACK_DATA_DIR="$env:APPDATA\Track-gpui"; cargo run`（本物は `%APPDATA%\Track`）
-- `TRACK_GPUI_UPDATE_PREVIEW=9.9.9` を付けて起動すると、更新ウインドウが見本の新しい版を出す（開発版だけ。アップデートは何もせず成功にする）。`TRACK_GPUI_UPDATE_DOWNLOAD=1` も付けると、zip・DMG で入れたときの案内（ダウンロードページと隔離属性を外すコマンド）を出す
+- `TRACK_GPUI_UPDATE_PREVIEW=9.9.9` を付けて起動すると、更新ウインドウが見本の新しい版を出す（開発版だけ。アップデートは何もせず成功にする）。`TRACK_GPUI_UPDATE_DOWNLOAD=1` も付けると、自分で入れ替えられないときの案内（リリースのページと隔離属性を外すコマンド）を出す
 - `cargo test --workspace` — テスト。`cargo test` だけではアプリのバイナリは作り直されないので、実画面で確かめる前に `cargo build -p track-app`
 - `cargo clippy --workspace --all-targets` — 警告ゼロを保つ（`--features track-core/real-data` を付けた形でも）
 - `scripts/package.sh` — アルファ版の `Track.app` と DMG を `target/package/` に作る。これだけが開発用ガードを外して本物の `~/.track` を開く

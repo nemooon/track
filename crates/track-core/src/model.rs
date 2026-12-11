@@ -225,13 +225,13 @@ pub struct Candidate {
     /// The other saved slices shown as part of this one: neighbours from the same folder
     /// (one piece of work spread over several conversations). Registered and discarded with it.
     pub more_ids: Vec<String>,
+    /// The other conversations merged into this one, as (source, session id): registering it
+    /// records the time for each of them, so none offers it again, and naming one still open
+    /// reads each of them.
+    pub more_sessions: Vec<(String, String)>,
     /// "codex" or "claude"
     pub source: String,
     pub session_id: String,
-    /// The other conversations (source, id) an open candidate is shown with: its neighbours
-    /// from the same folder. A saved one's are found through `more_ids`.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub more_sessions: Vec<(String, String)>,
     pub start: DateTime<Utc>,
     pub end: DateTime<Utc>,
     /// The work folder, with a Claude worktree folded back to its repository.
