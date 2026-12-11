@@ -1,3 +1,4 @@
+pub mod candidate_block;
 mod day_menu;
 mod edit_dialog;
 mod entry_block;
@@ -120,6 +121,8 @@ pub struct CalendarView {
     pub load_error: Option<String>,
     pub drag: DragState,
     pub editing: Option<String>,
+    /// The form of the candidate being registered, while its dialog is open.
+    pub candidate_form: Option<Entity<EditForm>>,
     pub picker: Option<(Entity<ProjectPicker>, Subscription)>,
     edit_sub: Option<Subscription>,
     focus: FocusHandle,
@@ -166,6 +169,7 @@ impl CalendarView {
             load_error: None,
             drag: DragState::Idle,
             editing: None,
+            candidate_form: None,
             picker: None,
             edit_sub: None,
             focus: cx.focus_handle(),
@@ -251,6 +255,9 @@ impl CalendarView {
         if self.requested != Some(key) {
             self.requested = Some(key);
             self.reload(cx);
+            // The candidates follow the shown days (deferred: this runs while drawing).
+            let state = self.state.clone();
+            cx.defer(move |cx| state.update(cx, |s, cx| s.set_candidate_range(Some(key), cx)));
         }
     }
 
@@ -504,7 +511,10 @@ impl CalendarView {
             let (s, e2) = entry_span_minutes(e, day);
             (s, e2.min(DAY_MINUTES))
         }).collect();
-        let mut laid = layout_blocks(&spans, |s| *s);
+        // Candidates take lanes along with the entries, so one beside an entry sits next to it.
+        let day_candidates: Vec<(&track_core::model::Candidate, (i64, i64))> = state.candidates.iter().filter_map(|c| Some((c, candidate_block::candidate_span(c, day)?))).collect();
+        let all_spans: Vec<(i64, i64)> = spans.iter().copied().chain(day_candidates.iter().map(|(_, s)| *s)).collect();
+        let (mut laid, candidates_laid): (Vec<_>, Vec<_>) = layout_blocks(&all_spans, |s| *s).into_iter().partition(|l| l.index < spans.len());
         // GPUI paints in child order: draw the selected block last so it sits on top (z-index: 2).
         laid.sort_by_key(|l| self.selected.contains(&day_entries[l.index].id));
         let now = Local::now();
@@ -552,6 +562,26 @@ impl CalendarView {
                     .child(div().absolute().top_0().bottom_0().left(px(-1.)).w(px(1.)).bg(gradient(&|a| grid::off_hours_divider(&p, a))))
             }))
             .child(canvas(|_, _, _| (), move |b, _, w, cx| grid::paint_grid_lines(b, hour_px, hours, band, w, cx)).absolute().size_full())
+            // Under the entries: a candidate never covers one.
+            .children(candidates_laid.iter().map(|l| {
+                let (c, (start_min, end_min)) = day_candidates[l.index - spans.len()];
+                let g = BlockGeometry { start_min, end_min, lane: l.lane, lane_count: l.lane_count, span: l.span };
+                let block_top = minutes_to_y(g.start_min, hour_px) + 2.;
+                let block_h = (minutes_to_y(g.end_min - g.start_min, hour_px) - 5.).max(14.);
+                let width = col_width * g.span.max(1) as f32 / g.lane_count.max(1) as f32 - 6.;
+                let look = BlockLook { style, title_top: sticky_title_offset(block_top, block_h, visible_top), beside: duration_beside_title(width) };
+                let project = c.project_id.as_ref().and_then(|id| state.data.as_ref()?.projects.iter().find(|p| &p.id == id));
+                lane_slot(&g, hour_px).child(
+                    candidate_block::render_candidate(p, c, project, look)
+                        // A candidate opens to be read, put right and registered: a press on it is not
+                        // the start of a new entry. One still running opens too, as it stands now.
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click({
+                            let key = candidate_block::candidate_key(c);
+                            cx.listener(move |this, _, w, cx| this.open_candidate(&key, w, cx))
+                        }),
+                )
+            }))
             .children(laid.iter().map(|l| {
                 let e = day_entries[l.index];
                 let g = BlockGeometry { start_min: spans[l.index].0, end_min: spans[l.index].1, lane: l.lane, lane_count: l.lane_count, span: l.span };
@@ -1270,7 +1300,8 @@ impl CalendarView {
                     this.commit_patch(&id, patch, snapshot, window, cx);
                 }
                 EditEvent::Delete(id) => this.delete(&[id], window, cx),
-                EditEvent::Cancel => {}
+                // An entry's form never registers or discards.
+                EditEvent::Cancel | EditEvent::Register(_) | EditEvent::Discard => {}
             }
             this.editing = None;
             window.close_dialog(cx);
@@ -1294,6 +1325,99 @@ impl CalendarView {
                 })
         });
         cx.notify();
+    }
+}
+
+impl CalendarView {
+    /// Opens a candidate (by `candidate_key`) in the entry dialog as 「候補を登録」. One still
+    /// running opens with its time as it stands now; what is registered is taken off it, and
+    /// the rest goes on as a candidate.
+    pub fn open_candidate(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let state = self.state.read(cx);
+        let Some(candidate) = state.candidates.iter().find(|c| candidate_block::candidate_key(c) == key).cloned() else { return };
+        let Some(data) = state.data.clone() else { return };
+        self.window = Some(window.window_handle());
+        let form = cx.new(|cx| EditForm::for_candidate(&candidate, data.projects.clone(), data.tags.clone(), window, cx));
+        self.candidate_form = Some(form.clone());
+        let label = candidate_block::candidate_label(&candidate);
+        // The slice the form knows, and the neighbours shown as part of it.
+        let ids: Vec<String> = candidate.id.iter().chain(&candidate.more_ids).cloned().collect();
+        self.edit_sub = Some(cx.subscribe_in(&form, window, move |this, form, ev: &EditEvent, window, cx| match ev.clone() {
+            EditEvent::Register(body) => {
+                let api = this.state.read(cx).api.clone();
+                let fut: std::pin::Pin<Box<dyn Future<Output = crate::data::DataResult<TimeEntry>> + Send>> = if ids.is_empty() {
+                    Box::pin(api.register_open_candidate(candidate.source.clone(), candidate.session_id.clone(), candidate.more_sessions.clone(), candidate.folder.clone(), body))
+                } else {
+                    Box::pin(api.register_candidate(ids.clone(), body))
+                };
+                this.register_candidate(fut, form.clone(), cx)
+            }
+            EditEvent::Discard => this.discard_candidate(ids.clone(), label.clone(), cx),
+            _ => this.close_candidate(window, cx),
+        }));
+        let weak = cx.weak_entity();
+        let first = std::cell::Cell::new(true);
+        window.open_dialog(cx, move |dialog, window, cx| {
+            if first.replace(false) {
+                let title = form.read(cx).title_state();
+                title.update(cx, |s, cx| s.focus(window, cx));
+            }
+            let weak = weak.clone();
+            dialog.title("候補を登録").w(px(512.)).child(form.clone()).on_close(move |_, _, cx| {
+                let _ = weak.update(cx, |this, _| this.candidate_form = None);
+            })
+        });
+        cx.notify();
+    }
+
+    fn close_candidate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.candidate_form = None;
+        window.close_dialog(cx);
+        self.focus.focus(window, cx);
+    }
+
+    /// The dialog goes away once its candidate is gone (registered or discarded); the entries
+    /// and the candidates are read again.
+    fn finish_candidate(&mut self, cx: &mut Context<Self>) {
+        if let Some(handle) = self.window {
+            let _ = cx.update_window(handle, |_, window, cx| {
+                window.close_dialog(cx);
+            });
+        }
+        self.candidate_form = None;
+        self.reload(cx);
+        self.state.update(cx, |s, cx| s.refresh_candidates(cx));
+    }
+
+    fn register_candidate(&mut self, fut: std::pin::Pin<Box<dyn Future<Output = crate::data::DataResult<TimeEntry>> + Send>>, form: Entity<EditForm>, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let result = fut.await;
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(_) => this.finish_candidate(cx),
+                // Said in the dialog, which stays open so the time or title can be put right.
+                Err(e) => form.update(cx, |f, cx| {
+                    f.busy = false;
+                    f.error = Some(if e.code == "overlap_requires_confirmation" { "この時間には、すでに稼働があります。時間を直してください。".into() } else { e.message });
+                    cx.notify();
+                }),
+            });
+        })
+        .detach();
+    }
+
+    fn discard_candidate(&mut self, ids: Vec<String>, label: String, cx: &mut Context<Self>) {
+        let fut = self.state.read(cx).api.discard_candidate(ids);
+        cx.spawn(async move |this, cx| {
+            let result = fut.await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(()) => this.note(StatusNote::Done(format!("候補を捨てました：{label}")), cx),
+                    Err(e) => this.note(StatusNote::Error(e.message), cx),
+                }
+                this.finish_candidate(cx);
+            });
+        })
+        .detach();
     }
 }
 

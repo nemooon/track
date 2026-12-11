@@ -4,6 +4,7 @@
 mod actions;
 mod app;
 mod calendar;
+mod candidates;
 mod core;
 mod data;
 mod pending;
@@ -19,6 +20,8 @@ mod testing;
 mod app_tests;
 #[cfg(test)]
 mod calendar_tests;
+#[cfg(test)]
+mod candidates_tests;
 #[cfg(test)]
 mod reports_tests;
 #[cfg(test)]

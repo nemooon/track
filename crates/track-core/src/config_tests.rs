@@ -187,3 +187,16 @@ fn save_refuses_to_replace_a_broken_file() {
     assert_eq!(err.code(), "config_unreadable");
     assert_eq!(std::fs::read_to_string(d.path().join(FILE)).unwrap(), "{", "the broken file is left for the user to fix");
 }
+
+#[test]
+fn candidates_are_on_until_switched_off() {
+    let d = tempfile::tempdir().unwrap();
+    assert!(load_config(d.path()).candidates_enabled);
+    let saved = save_config_in(d.path(), ConfigPatch { candidates_enabled: Some(false), ..Default::default() }, d.path()).unwrap();
+    assert!(!saved.candidates_enabled);
+    assert_eq!(read(d.path())["candidatesEnabled"], false);
+    assert!(!load_config(d.path()).app_config().candidates_enabled);
+    // A patch about something else leaves it alone.
+    save_config_in(d.path(), ConfigPatch { backup_keep: Some(5), ..Default::default() }, d.path()).unwrap();
+    assert!(!load_config(d.path()).candidates_enabled);
+}

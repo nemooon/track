@@ -130,6 +130,18 @@ fn daily_windows_use_jst_day_and_skip_future() {
 }
 
 #[test]
+fn days_overlapping_names_every_jst_day_a_span_touches() {
+    let at = |s: &str| chrono::DateTime::from_timestamp_millis(ms(s)).unwrap();
+    // A day of a JST clock is that one day.
+    assert_eq!(days_overlapping(at("2026-12-01T00:00:00+09:00"), at("2026-12-02T00:00:00+09:00")), vec!["2026-12-01"]);
+    // A day of a UTC clock runs from 09:00 JST into the next JST day.
+    assert_eq!(days_overlapping(at("2026-12-01T00:00:00Z"), at("2026-12-02T00:00:00Z")), vec!["2026-12-01", "2026-12-02"]);
+    // West of UTC it starts on the JST day after.
+    assert_eq!(days_overlapping(at("2026-12-01T00:00:00-08:00"), at("2026-12-02T00:00:00-08:00")), vec!["2026-12-01", "2026-12-02"]);
+    assert!(days_overlapping(at("2026-12-01T00:00:00Z"), at("2026-12-01T00:00:00Z")).is_empty());
+}
+
+#[test]
 fn coverage_removes_only_the_middle() {
     let i = |a: &str, b: &str| Interval { start: stamp(a), end: stamp(b) };
     assert_eq!(subtract_coverage(&[i("10:00", "11:00")], &[i("10:15", "10:30")]), vec![i("10:00", "10:15"), i("10:30", "11:00")]);
@@ -169,4 +181,70 @@ fn collects_codex_and_claude_and_skips_subagents() {
     assert_eq!(result.sessions[0].cwd.as_deref(), Some("/other-project"));
     assert_eq!(result.sessions[1].messages[0]["text"], "レポートを修正");
     assert!(collect_daily_sessions(&env, &[Source::Codex], "2026-09-30", 30).unwrap().sessions.is_empty());
+}
+
+// --- automated sessions and the user's own utterances ---
+
+#[test]
+fn automated_sessions_are_recognised() {
+    let codex = |extra: Value| vec![json!({"type": "session_meta", "payload": extra})];
+    assert!(is_automated(Source::Codex, &codex(json!({"id": "a", "thread_source": "automation", "source": "vscode"}))));
+    assert!(is_automated(Source::Codex, &codex(json!({"id": "a", "thread_source": "user", "source": "exec"}))));
+    assert!(!is_automated(Source::Codex, &codex(json!({"id": "a", "thread_source": "user", "source": "vscode"}))));
+    assert!(!is_automated(Source::Codex, &codex(json!({"id": "a"}))));
+    assert!(is_automated(Source::Claude, &[json!({"type": "user", "entrypoint": "sdk-cli"})]));
+    assert!(!is_automated(Source::Claude, &[json!({"type": "user", "entrypoint": "claude-desktop"})]));
+    assert!(!is_automated(Source::Claude, &[json!({"type": "user"})]));
+}
+
+#[test]
+fn user_utterances_are_counted_in_both_codex_shapes_and_claude() {
+    let yes = |s, v: Value| assert!(is_user_utterance(s, &v), "{v}");
+    let no = |s, v: Value| assert!(!is_user_utterance(s, &v), "{v}");
+    yes(Source::Codex, json!({"type": "event_msg", "payload": {"type": "user_message", "message": "直して"}}));
+    yes(Source::Codex, json!({"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "直して"}]}}));
+    no(Source::Codex, json!({"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "<environment_context>…"}]}}));
+    no(Source::Codex, json!({"type": "response_item", "payload": {"type": "message", "role": "developer", "content": [{"type": "input_text", "text": "x"}]}}));
+    yes(Source::Claude, json!({"type": "user", "message": {"content": "直して"}}));
+    yes(Source::Claude, json!({"type": "user", "message": {"content": [{"type": "text", "text": "直して"}]}}));
+    no(Source::Claude, json!({"type": "user", "message": {"content": [{"type": "tool_result", "content": "ok"}]}}));
+    no(Source::Claude, json!({"type": "user", "message": {"content": "<command-name>/track</command-name>"}}));
+    no(Source::Claude, json!({"type": "user", "isMeta": true, "message": {"content": "x"}}));
+    no(Source::Claude, json!({"type": "user", "isSidechain": true, "message": {"content": "x"}}));
+    no(Source::Claude, json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "はい"}]}}));
+}
+
+#[test]
+fn collect_skips_automated_sessions_and_carries_times_and_title() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (codex, claude) = (tmp.path().join("codex"), tmp.path().join("claude").join("-w-app"));
+    fs::create_dir_all(&codex).unwrap();
+    fs::create_dir_all(&claude).unwrap();
+    let line = |v: Value| v.to_string();
+    fs::write(
+        codex.join("auto.jsonl"),
+        [
+            line(json!({"type": "session_meta", "payload": {"id": "auto", "cwd": "/w/app", "thread_source": "automation", "source": "vscode"}})),
+            line(json!({"timestamp": "2026-10-01T10:00:00+09:00", "type": "event_msg", "payload": {"type": "user_message", "message": "回して"}})),
+        ]
+        .join("\n"),
+    )
+    .unwrap();
+    fs::write(
+        claude.join("talk.jsonl"),
+        [
+            line(json!({"sessionId": "talk", "cwd": "/w/app", "entrypoint": "claude-desktop", "timestamp": "2026-10-01T10:00:00+09:00", "type": "user", "message": {"content": "直して"}})),
+            line(json!({"sessionId": "talk", "timestamp": "2026-10-01T10:05:00+09:00", "type": "assistant", "message": {"content": [{"type": "text", "text": "直しました"}]}})),
+            line(json!({"sessionId": "talk", "type": "custom-title", "customTitle": "題"})),
+        ]
+        .join("\n"),
+    )
+    .unwrap();
+    let env = env_with(&codex, tmp.path().join("claude").as_path(), None, NOW);
+    let got = collect_daily_sessions(&env, &[Source::Codex, Source::Claude], "2026-10-01", 30).unwrap().sessions;
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].source, Source::Claude);
+    assert_eq!(got[0].title.as_deref(), Some("題"));
+    assert_eq!(got[0].times, vec![stamp("10:00"), stamp("10:05")]);
+    assert_eq!(got[0].user_times, vec![stamp("10:00")]);
 }
