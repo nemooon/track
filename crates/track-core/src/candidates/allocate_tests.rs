@@ -123,3 +123,37 @@ fn total_equals_union() {
         assert_eq!((0..input.len()).map(|i| total(&g, i)).sum::<i64>(), union);
     }
 }
+
+/// Every slice lies inside a window of its own conversation.
+fn inside_own_windows(sessions: &[AllocInput], groups: &[Group]) -> bool {
+    groups.iter().flat_map(|g| g.slices.iter()).all(|x| sessions[x.session].windows.iter().any(|w| w.start <= x.start && x.end <= w.end))
+}
+
+#[test]
+fn a_share_is_placed_only_where_its_conversation_ran() {
+    // A's first half hour is taken (registered before); B and C ran the whole hour. All spoke.
+    let sessions = [s(&[(30, 60)], &[35]), s(&[(0, 60)], &[5]), s(&[(0, 60)], &[10])];
+    let g = allocate(&sessions);
+    assert!(inside_own_windows(&sessions, &g), "{:?}", spans(&g));
+    // Four quarters between three: the earliest conversation gets the odd one, in its own half.
+    assert_eq!(spans(&g), vec![(1, 0, 15), (2, 15, 30), (0, 30, 60)]);
+}
+
+#[test]
+fn a_share_never_exceeds_what_can_be_placed() {
+    // A and B ran only the first half hour, C the whole two hours: an even split by count alone
+    // would give A and B more than the half hour they can share.
+    let sessions = [s(&[(0, 30)], &[5]), s(&[(0, 30)], &[10]), s(&[(0, 120)], &[15])];
+    let g = allocate(&sessions);
+    assert!(inside_own_windows(&sessions, &g), "{:?}", spans(&g));
+    assert_eq!((total(&g, 0), total(&g, 1), total(&g, 2)), (15, 15, 90));
+}
+
+#[test]
+fn two_windows_of_one_conversation_each_keep_their_share() {
+    // A stopped and came back while B ran throughout; only A spoke.
+    let sessions = [s(&[(0, 30), (60, 90)], &[5, 65]), s(&[(0, 90)], &[])];
+    let g = allocate(&sessions);
+    assert!(inside_own_windows(&sessions, &g), "{:?}", spans(&g));
+    assert_eq!(spans(&g), vec![(0, 0, 30), (1, 30, 60), (0, 60, 90)]);
+}
