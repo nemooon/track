@@ -43,10 +43,15 @@ pub fn folder_label(folder: &str) -> String {
 /// repository reads as one block. It keeps the first one's conversation; the titles are listed
 /// once each. `candidates` come earliest first.
 pub fn merge_neighbours(candidates: Vec<Candidate>) -> Vec<Candidate> {
+    merge_neighbours_within(candidates, &[])
+}
+
+/// `merge_neighbours`, leaving apart the neighbours that meet at one of `cuts` (see `sync_day_cut`).
+pub fn merge_neighbours_within(candidates: Vec<Candidate>, cuts: &[i64]) -> Vec<Candidate> {
     let mut out: Vec<Candidate> = Vec::new();
     for c in candidates {
         match out.last_mut() {
-            Some(prev) if prev.end == c.start && prev.folder.is_some() && prev.folder == c.folder && prev.id.is_some() == c.id.is_some() => {
+            Some(prev) if prev.end == c.start && !cuts.contains(&c.start.timestamp_millis()) && prev.folder.is_some() && prev.folder == c.folder && prev.id.is_some() == c.id.is_some() => {
                 prev.end = c.end;
                 prev.more_ids.extend(c.id.into_iter().chain(c.more_ids));
                 for other in std::iter::once((c.source, c.session_id)).chain(c.more_sessions) {
@@ -190,26 +195,51 @@ impl Db {
             let Some((start, end)) = both(start, end) else { continue };
             let (s, e) = (start.timestamp_millis(), end.timestamp_millis());
             // The edges of what is taken, widened to the quarter hour as the candidates' own edges are.
-            let mut cuts: Vec<i64> = self
+            let cuts: Vec<i64> = self
                 .taken_for_slice(&source, &session_id, start, end, from)?
                 .iter()
                 .flat_map(|x| [x.start.div_euclid(QUARTER_MS) * QUARTER_MS, -((-x.end).div_euclid(QUARTER_MS)) * QUARTER_MS])
                 .filter(|t| s < *t && *t < e)
                 .collect();
-            if cuts.is_empty() {
-                continue;
-            }
-            cuts.sort();
-            cuts.dedup();
-            cuts.push(e);
-            let tx = self.conn_mut().transaction()?;
-            tx.execute(r#"UPDATE "CandidateSlice" SET "end" = ?1 WHERE id = ?2"#, params![time::to_db(DateTime::from_timestamp_millis(cuts[0]).unwrap_or(end)), id])?;
-            for pair in cuts.windows(2) {
-                let (Some(a), Some(b)) = (DateTime::from_timestamp_millis(pair[0]), DateTime::from_timestamp_millis(pair[1])) else { continue };
-                tx.execute(r#"INSERT INTO "CandidateSlice"(id, windowId, start, "end") VALUES (?1, ?2, ?3, ?4)"#, params![ids::cuid(), window_id, time::to_db(a), time::to_db(b)])?;
-            }
-            tx.commit()?;
+            self.cut_slice(&id, &window_id, end, cuts)?;
         }
+        Ok(())
+    }
+
+    /// Cuts the waiting slices in [from, to) at the `cuts` (instants, ms) that fall inside them.
+    pub fn split_candidates_at(&mut self, from: DateTime<Utc>, to: DateTime<Utc>, cuts: &[i64]) -> Result<()> {
+        if cuts.is_empty() {
+            return Ok(());
+        }
+        self.ensure_writable()?;
+        let rows: Vec<(String, String, String, String)> = {
+            let mut st = self.conn().prepare(r#"SELECT id, windowId, start, "end" FROM "CandidateSlice" WHERE state = 'candidate' AND start < ?1 AND "end" > ?2"#)?;
+            st.query_map([time::to_db(to), time::to_db(from)], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<std::result::Result<_, _>>()?
+        };
+        for (id, window_id, start, end) in rows {
+            let Some((start, end)) = both(start, end) else { continue };
+            let inside: Vec<i64> = cuts.iter().copied().filter(|t| start.timestamp_millis() < *t && *t < end.timestamp_millis()).collect();
+            self.cut_slice(&id, &window_id, end, inside)?;
+        }
+        Ok(())
+    }
+
+    /// Makes the slice `id` (ending at `end`) end at the first of `cuts` and adds a slice for
+    /// each stretch after it. `cuts` all lie inside the slice; none leaves it as it is.
+    fn cut_slice(&mut self, id: &str, window_id: &str, end: DateTime<Utc>, mut cuts: Vec<i64>) -> Result<()> {
+        if cuts.is_empty() {
+            return Ok(());
+        }
+        cuts.sort();
+        cuts.dedup();
+        cuts.push(end.timestamp_millis());
+        let tx = self.conn_mut().transaction()?;
+        tx.execute(r#"UPDATE "CandidateSlice" SET "end" = ?1 WHERE id = ?2"#, params![time::to_db(DateTime::from_timestamp_millis(cuts[0]).unwrap_or(end)), id])?;
+        for pair in cuts.windows(2) {
+            let (Some(a), Some(b)) = (DateTime::from_timestamp_millis(pair[0]), DateTime::from_timestamp_millis(pair[1])) else { continue };
+            tx.execute(r#"INSERT INTO "CandidateSlice"(id, windowId, start, "end") VALUES (?1, ?2, ?3, ?4)"#, params![ids::cuid(), window_id, time::to_db(a), time::to_db(b)])?;
+        }
+        tx.commit()?;
         Ok(())
     }
 

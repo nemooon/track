@@ -205,14 +205,15 @@ impl DataClient {
     /// The logs were read elsewhere (`LogScanner`): nothing here touches a file.
     /// `folders` (every conversation's work folder, once per run) first teaches the folders their
     /// projects from earlier registrations.
-    pub fn sync_candidates(&self, days: Vec<(String, Vec<track_core::prepare::DailySession>)>, folders: Option<Vec<(String, String, String)>>, now: i64) -> impl Future<Output = DataResult<Vec<track_core::model::Candidate>>> + Send + 'static {
+    /// `cuts` are the midnights of the computer's clock: no candidate runs across one.
+    pub fn sync_candidates(&self, days: Vec<(String, Vec<track_core::prepare::DailySession>)>, folders: Option<Vec<(String, String, String)>>, now: i64, cuts: Vec<i64>) -> impl Future<Output = DataResult<Vec<track_core::model::Candidate>>> + Send + 'static {
         self.call("sync_candidates", move |db| {
             if let Some(folders) = &folders {
                 db.learn_folder_projects(folders)?;
             }
             let mut out = Vec::new();
             for (day, sessions) in &days {
-                out.extend(track_core::candidates::sync_day(db, sessions, day, now, crate::candidates::IDLE_MINUTES)?);
+                out.extend(track_core::candidates::sync_day_cut(db, sessions, day, now, crate::candidates::IDLE_MINUTES, &cuts)?);
             }
             out.sort_by_key(|c| c.start);
             Ok(out)

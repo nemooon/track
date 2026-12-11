@@ -279,6 +279,31 @@ fn window_crossing_midnight_is_cut_per_day() {
     assert_eq!(spans(&second), vec![("s1".into(), t("2026-11-11T00:15:00+09:00"), t("2026-11-11T00:30:00+09:00"), true)]);
 }
 
+// --- the computer's own midnight (its clock is not JST) ---
+
+#[test]
+fn a_candidate_ends_at_the_computers_midnight() {
+    let (_d, mut db) = db();
+    // The computer's day changes at 10:30 JST here: a candidate is shown and registered within one of its days.
+    let cuts = [ms("10:30")];
+    let s = [claude("a", &["10:00", "10:25", "10:50"], &["10:00"], "12:00")];
+    let got = sync_day_cut(&mut db, &s, DAY, ms("12:00"), 30, &cuts).unwrap();
+    assert_eq!(spans(&got), vec![("a".into(), at("10:00"), at("10:30"), true), ("a".into(), at("10:30"), at("11:00"), true)]);
+    assert_ne!(got[0].id, got[1].id);
+    // Registering the evening's part leaves the next morning's.
+    db.register_candidate(&[got[0].id.clone().unwrap()], entry("設計", "10:00", "10:30")).unwrap();
+    let left = sync_day_cut(&mut db, &s, DAY, ms("12:05"), 30, &cuts).unwrap();
+    assert_eq!(spans(&left), vec![("a".into(), at("10:30"), at("11:00"), true)]);
+}
+
+#[test]
+fn a_running_candidate_ends_at_the_computers_midnight_too() {
+    let (_d, mut db) = db();
+    let s = [claude("a", &["10:00", "10:25", "10:50"], &["10:00"], "11:00")];
+    let got = sync_day_cut(&mut db, &s, DAY, ms("11:00"), 30, &[ms("10:30")]).unwrap();
+    assert_eq!(spans(&got), vec![("a".into(), at("10:00"), at("10:30"), false), ("a".into(), at("10:30"), at("11:00"), false)]);
+}
+
 // --- an entry in the middle of a conversation ---
 
 const LONG: [&str; 5] = ["10:00", "10:25", "10:50", "11:15", "11:40"];

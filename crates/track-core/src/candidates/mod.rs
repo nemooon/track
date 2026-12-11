@@ -6,4 +6,4 @@ pub mod sync;
 
 pub use allocate::{AllocInput, Group, Slice, allocate};
 pub use scan::LogScanner;
-pub use sync::sync_day;
+pub use sync::{sync_day, sync_day_cut};
