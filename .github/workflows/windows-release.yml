@@ -1,9 +1,9 @@
 name: Windows release assets
 
-# Called by scripts/release.sh on the Mac before it publishes: builds the Windows zip and installer
-# from the given commit and keeps them as the artifact windows-<version>. release.sh downloads them
-# and publishes them together with the Mac files in one release, since a published release cannot
-# take more assets (immutable releases).
+# Called by scripts/release.sh on the Mac before it publishes: builds the Windows installer
+# (Track-setup.exe) from the given commit and keeps it as the artifact windows-<version>. release.sh
+# downloads it and publishes it together with Track.dmg in one release, since a published release
+# cannot take more assets (immutable releases).
 on:
   workflow_dispatch:
     inputs:
@@ -28,7 +28,7 @@ jobs:
           cargo install --locked cargo-about --features cli
           choco install innosetup --no-progress -y
 
-      - name: zip とインストーラーを作る
+      - name: インストーラーを作る
         run: powershell -ExecutionPolicy Bypass -File scripts/package-windows.ps1
 
       - name: 版を読む
@@ -42,8 +42,6 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: windows-${{ steps.version.outputs.version }}
-          path: |
-            target/package/Track-${{ steps.version.outputs.version }}-windows-x64.zip
-            target/package/Track-${{ steps.version.outputs.version }}-setup.exe
+          path: target/package/Track-setup.exe
           if-no-files-found: error
           retention-days: 7

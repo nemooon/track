@@ -1,5 +1,6 @@
 #!/bin/sh
-# Builds Track.app and a DMG into target/package/ (ad-hoc signed: for this Mac).
+# Builds Track.app and Track.dmg into target/package/ (ad-hoc signed: for this Mac). The DMG keeps
+# the same name in every release; its volume is named "Track <version>".
 #   Track.app/Contents/MacOS/track-gpui        the app (built with track-core/real-data: opens ~/.track)
 #   Track.app/Contents/MacOS/track-cli         the CLI the AI skills call (runtime.json points here)
 #   Track.app/Contents/Resources/TrackAIHelper.app   Apple Intelligence helper (needs the macOS 26 SDK)
@@ -29,7 +30,7 @@ cp "$OUT/THIRD_PARTY_LICENSES.html" "$APP/Contents/Resources/"
 codesign --force --deep --sign - "$APP"
 codesign --verify --deep --strict "$APP"
 
-DMG="$OUT/Track_$VERSION.dmg"
+DMG="$OUT/Track.dmg"
 STAGE="$OUT/dmg"
 rm -rf "$STAGE" "$DMG"
 mkdir -p "$STAGE"
