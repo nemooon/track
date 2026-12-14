@@ -1,6 +1,7 @@
 ﻿# Builds the Windows alpha into target\package\ (unsigned):
-#   Track-<version>-windows-x64.zip   Track.exe, track-cli.exe and THIRD_PARTY_LICENSES.html
-#   Track-<version>-setup.exe         the installer (needs Inno Setup 6: winget install JRSoftware.InnoSetup)
+#   Track-setup.exe   the installer of Track.exe, track-cli.exe and THIRD_PARTY_LICENSES.html
+#                     (needs Inno Setup 6: winget install JRSoftware.InnoSetup). Same name in every release.
+#   windows\Track\    what it installs; -SkipInstaller stops here
 # Like scripts/package.sh, only this build turns the development guard off (track-core/real-data),
 # so it opens the real %APPDATA%\Track. Try it with $env:TRACK_DATA_DIR="$env:APPDATA\Track-gpui".
 #   powershell -ExecutionPolicy Bypass -File scripts/package-windows.ps1 [-SkipInstaller]
@@ -42,12 +43,7 @@ Copy-Item target\release\track-gpui.exe (Join-Path $stage 'Track.exe')
 Copy-Item target\release\track-cli.exe $stage
 Copy-Item (Join-Path $out 'THIRD_PARTY_LICENSES.html') $stage
 
-$zip = Join-Path $out "Track-$version-windows-x64.zip"
-if (Test-Path $zip) { Remove-Item -Force $zip }
-Compress-Archive -Path $stage -DestinationPath $zip
-$zip
-
 if ($iscc) {
     Invoke-Checked $iscc @("/DVersion=$version", "/DSourceDir=$stage", "/O$out", '/Q', 'packaging\windows\track.iss')
-    Join-Path $out "Track-$version-setup.exe"
+    Join-Path $out "Track-setup.exe"
 }

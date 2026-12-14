@@ -1,5 +1,5 @@
-use crate::self_update::{Blocked, blocked, busy, check_bundle, clean_up, download_and_prepare, end_session, prepare, retired_app, sha256_hex, staged_app, staging_dir, swap, swap_with};
-use crate::update::{Asset, zip_name};
+use crate::self_update::{Blocked, blocked, busy, check_bundle, clean_up, download_and_prepare, end_session, mount_point, prepare, retired_app, sha256_hex, staged_app, staging_dir, swap, swap_with};
+use crate::update::{Asset, DMG_NAME};
 use crate::update::Release;
 use std::cell::Cell;
 use std::fs;
@@ -60,20 +60,38 @@ fn fake_app(dir: &Path, name: &str, version: &str, id: &str) -> PathBuf {
     app
 }
 
-/// Zips `app` the way release.sh does.
-fn zip_of(app: &Path, zip: &Path) {
-    let status = Command::new("/usr/bin/ditto").args(["-c", "-k", "--sequesterRsrc", "--keepParent"]).arg(app).arg(zip).status().unwrap();
-    assert!(status.success(), "ditto -c");
+/// A disk image of `folder` the way scripts/package.sh makes Track.dmg.
+fn dmg_of(folder: &Path, version: &str, dmg: &Path) {
+    let output = Command::new("/usr/bin/hdiutil")
+        .args(["create", "-quiet", "-volname", &format!("Track {version}"), "-format", "UDZO", "-srcfolder"])
+        .arg(folder)
+        .arg(dmg)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "hdiutil create: {}", String::from_utf8_lossy(&output.stderr));
 }
 
-/// A zip of a fake Track.app (named `Track.app` inside) plus its hash.
-fn release_zip(dir: &Path, version: &str, id: &str) -> (PathBuf, String) {
-    let src = dir.join(format!("src-{version}-{id}"));
-    let app = fake_app(&src, "Track.app", version, id);
-    let zip = dir.join(format!("Track-{version}-{id}.zip"));
-    zip_of(&app, &zip);
-    let hash = sha256_hex(&zip).unwrap();
-    (zip, hash)
+/// A Track.dmg holding a fake app named `name` at the top, plus its hash.
+fn dmg_with(dir: &Path, name: &str, version: &str, id: &str) -> (PathBuf, String) {
+    let src = dir.join(format!("src-{name}-{version}-{id}"));
+    fake_app(&src, name, version, id);
+    let dmg = dir.join(format!("Track-{name}-{version}-{id}.dmg"));
+    dmg_of(&src, version, &dmg);
+    let hash = sha256_hex(&dmg).unwrap();
+    (dmg, hash)
+}
+
+/// A Track.dmg of a fake Track.app plus its hash.
+fn release_dmg(dir: &Path, version: &str, id: &str) -> (PathBuf, String) {
+    dmg_with(dir, "Track.app", version, id)
+}
+
+/// Nothing is mounted where the update mounts the disk image.
+fn assert_not_mounted(app: &Path) {
+    let info = Command::new("/usr/bin/hdiutil").arg("info").output().unwrap();
+    let mount = mount_point(app);
+    assert!(!String::from_utf8_lossy(&info.stdout).contains(&*mount.to_string_lossy()), "{} is still mounted", mount.display());
+    assert!(!mount.exists(), "{} is left behind", mount.display());
 }
 
 /// Gives a folder its write permission back when dropped, so the temp dir can be removed
@@ -102,18 +120,19 @@ fn blocked_reasons() {
 }
 
 #[test]
-fn prepare_unpacks_a_good_zip() {
+fn prepare_unpacks_a_good_dmg() {
     let _serial = serial();
     let dir = tempfile::tempdir().unwrap();
     let apps = dir.path().join("apps");
     let app = fake_app(&apps, "Track.app", "8.0.0", "com.nemooon.track");
-    let (zip, hash) = release_zip(dir.path(), "9.0.0", "com.nemooon.track");
+    let (dmg, hash) = release_dmg(dir.path(), "9.0.0", "com.nemooon.track");
 
-    prepare(&app, "9.0.0", &hash, &zip).unwrap();
+    prepare(&app, "9.0.0", &hash, &dmg).unwrap();
 
     assert!(staged_app(&app).is_dir());
     check_bundle(&staged_app(&app), "9.0.0").unwrap();
-    assert!(!zip.exists(), "the zip is removed once unpacked");
+    assert!(!dmg.exists(), "the disk image is removed once copied from");
+    assert_not_mounted(&app);
     check_bundle(&app, "8.0.0").unwrap();
 }
 
@@ -123,15 +142,15 @@ fn prepare_refuses_a_wrong_hash() {
     let dir = tempfile::tempdir().unwrap();
     let apps = dir.path().join("apps");
     let app = fake_app(&apps, "Track.app", "8.0.0", "com.nemooon.track");
-    let (zip, hash) = release_zip(dir.path(), "9.0.0", "com.nemooon.track");
+    let (dmg, hash) = release_dmg(dir.path(), "9.0.0", "com.nemooon.track");
     let mut wrong = hash.clone();
     wrong.replace_range(0..1, if hash.starts_with('0') { "1" } else { "0" });
 
-    let err = prepare(&app, "9.0.0", &wrong, &zip).unwrap_err();
+    let err = prepare(&app, "9.0.0", &wrong, &dmg).unwrap_err();
 
     assert!(err.contains("ハッシュ"), "{err}");
     assert!(!staging_dir(&app).exists());
-    assert!(!zip.exists());
+    assert!(!dmg.exists());
 }
 
 #[test]
@@ -139,8 +158,8 @@ fn prepare_accepts_an_uppercase_digest() {
     let _serial = serial();
     let dir = tempfile::tempdir().unwrap();
     let app = fake_app(&dir.path().join("apps"), "Track.app", "8.0.0", "com.nemooon.track");
-    let (zip, hash) = release_zip(dir.path(), "9.0.0", "com.nemooon.track");
-    prepare(&app, "9.0.0", &hash.to_uppercase(), &zip).unwrap();
+    let (dmg, hash) = release_dmg(dir.path(), "9.0.0", "com.nemooon.track");
+    prepare(&app, "9.0.0", &hash.to_uppercase(), &dmg).unwrap();
 }
 
 #[test]
@@ -149,32 +168,67 @@ fn prepare_refuses_another_version_or_id() {
     let dir = tempfile::tempdir().unwrap();
     let app = fake_app(&dir.path().join("apps"), "Track.app", "8.0.0", "com.nemooon.track");
 
-    let (zip, hash) = release_zip(dir.path(), "8.9.0", "com.nemooon.track");
-    let err = prepare(&app, "9.0.0", &hash, &zip).unwrap_err();
+    let (dmg, hash) = release_dmg(dir.path(), "8.9.0", "com.nemooon.track");
+    let err = prepare(&app, "9.0.0", &hash, &dmg).unwrap_err();
     assert!(err.contains("9.0.0") && err.contains("8.9.0"), "{err}");
     assert!(!staging_dir(&app).exists());
-    assert!(!zip.exists());
+    assert!(!dmg.exists());
 
-    let (zip, hash) = release_zip(dir.path(), "9.0.0", "com.example.other");
-    let err = prepare(&app, "9.0.0", &hash, &zip).unwrap_err();
+    let (dmg, hash) = release_dmg(dir.path(), "9.0.0", "com.example.other");
+    let err = prepare(&app, "9.0.0", &hash, &dmg).unwrap_err();
     assert!(err.contains("com.example.other"), "{err}");
     assert!(!staging_dir(&app).exists());
-    assert!(!zip.exists());
+    assert!(!dmg.exists());
 }
 
 #[test]
-fn prepare_refuses_a_file_that_is_not_a_zip() {
+fn prepare_refuses_a_file_that_is_not_a_dmg() {
     let _serial = serial();
     let dir = tempfile::tempdir().unwrap();
     let app = fake_app(&dir.path().join("apps"), "Track.app", "8.0.0", "com.nemooon.track");
-    let zip = dir.path().join("Track-9.0.0.zip");
-    fs::write(&zip, "<html>Not Found</html>").unwrap();
-    let hash = sha256_hex(&zip).unwrap();
+    let dmg = dir.path().join("Track-9.0.0.dmg");
+    fs::write(&dmg, "<html>Not Found</html>").unwrap();
+    let hash = sha256_hex(&dmg).unwrap();
 
-    let err = prepare(&app, "9.0.0", &hash, &zip).unwrap_err();
-    assert!(err.contains("展開"), "{err}");
+    let err = prepare(&app, "9.0.0", &hash, &dmg).unwrap_err();
+    assert!(err.contains("開けません"), "{err}");
     assert!(!staging_dir(&app).exists());
-    assert!(!zip.exists());
+    assert!(!dmg.exists());
+}
+
+#[test]
+fn prepare_refuses_a_dmg_without_track_app() {
+    let _serial = serial();
+    let dir = tempfile::tempdir().unwrap();
+    let app = fake_app(&dir.path().join("apps"), "Track.app", "8.0.0", "com.nemooon.track");
+    let (dmg, hash) = dmg_with(dir.path(), "Other.app", "9.0.0", "com.nemooon.track");
+
+    let err = prepare(&app, "9.0.0", &hash, &dmg).unwrap_err();
+
+    assert!(err.contains("Track.app がありません"), "{err}");
+    assert!(!staged_app(&app).exists());
+    assert_not_mounted(&app);
+    assert!(!staging_dir(&app).exists());
+}
+
+#[test]
+fn clean_up_detaches_a_leftover_mount() {
+    let _serial = serial();
+    let dir = tempfile::tempdir().unwrap();
+    let app = fake_app(&dir.path().join("apps"), "Track.app", "8.0.0", "com.nemooon.track");
+    let (dmg, _) = release_dmg(dir.path(), "9.0.0", "com.nemooon.track");
+    // A Track that quit while the disk image was mounted.
+    let mount = mount_point(&app);
+    fs::create_dir_all(&mount).unwrap();
+    let output = Command::new("/usr/bin/hdiutil").args(["attach", "-quiet", "-nobrowse", "-readonly", "-noautoopen", "-mountpoint"]).arg(&mount).arg(&dmg).output().unwrap();
+    assert!(output.status.success(), "hdiutil attach: {}", String::from_utf8_lossy(&output.stderr));
+    assert!(mount.join("Track.app").is_dir());
+
+    clean_up(&app);
+
+    assert_not_mounted(&app);
+    assert!(!staging_dir(&app).exists());
+    check_bundle(&app, "8.0.0").unwrap();
 }
 
 #[test]
@@ -187,14 +241,14 @@ fn prepare_starts_over_from_leftovers() {
     fake_app(&stale, "Track.app", "7.0.0", "com.nemooon.track");
     fs::write(stale.join("junk.txt"), "x").unwrap();
 
-    let (zip, hash) = release_zip(dir.path(), "9.0.0", "com.nemooon.track");
-    prepare(&app, "9.0.0", &hash, &zip).unwrap();
+    let (dmg, hash) = release_dmg(dir.path(), "9.0.0", "com.nemooon.track");
+    prepare(&app, "9.0.0", &hash, &dmg).unwrap();
     assert!(!stale.join("junk.txt").exists());
     check_bundle(&staged_app(&app), "9.0.0").unwrap();
     assert_eq!(fs::read_dir(&stale).unwrap().count(), 1, "only the new Track.app");
 
-    let (zip, hash) = release_zip(&dir.path().join("again"), "9.0.0", "com.nemooon.track");
-    prepare(&app, "9.0.0", &hash, &zip).unwrap();
+    let (dmg, hash) = release_dmg(&dir.path().join("again"), "9.0.0", "com.nemooon.track");
+    prepare(&app, "9.0.0", &hash, &dmg).unwrap();
     check_bundle(&staged_app(&app), "9.0.0").unwrap();
     assert_eq!(fs::read_dir(&stale).unwrap().count(), 1);
 }
@@ -214,8 +268,8 @@ fn no_digest_means_no_download() {
 /// An installed 8.0.0 app and a prepared 9.0.0 beside it.
 fn app_with_prepared(dir: &Path, name: &str) -> PathBuf {
     let app = fake_app(&dir.join("apps"), name, "8.0.0", "com.nemooon.track");
-    let (zip, hash) = release_zip(dir, "9.0.0", "com.nemooon.track");
-    prepare(&app, "9.0.0", &hash, &zip).unwrap();
+    let (dmg, hash) = release_dmg(dir, "9.0.0", "com.nemooon.track");
+    prepare(&app, "9.0.0", &hash, &dmg).unwrap();
     app
 }
 
@@ -358,12 +412,12 @@ fn nothing_overlaps_an_update_being_prepared() {
     assert!(!retired_app(&app).exists());
 
     let version = "9.0.71";
-    let release = Release { version: version.into(), assets: vec![Asset { name: zip_name(version), digest: Some("0".repeat(64)) }], ..Default::default() };
-    let zip = crate::update::zip_download_path(version);
+    let release = Release { version: version.into(), assets: vec![Asset { name: DMG_NAME.into(), digest: Some("0".repeat(64)) }], ..Default::default() };
+    let dmg = crate::update::dmg_download_path(version);
     let other = fake_app(&dir.path().join("other"), "Track.app", "8.0.0", "com.nemooon.track");
     let err = download_and_prepare(&release, &other).unwrap_err();
     assert_eq!(err, "アップデートの準備中です。");
-    assert!(!zip.exists() && !zip.with_extension("zip.part").exists(), "nothing downloaded");
+    assert!(!dmg.exists() && !dmg.with_extension("dmg.part").exists(), "nothing downloaded");
     assert!(!staging_dir(&other).exists(), "nothing unpacked");
 
     drop(held);
@@ -393,8 +447,8 @@ fn a_new_preparation_puts_back_the_old_app_first() {
     let dir = tempfile::tempdir().unwrap();
     let app = app_after_a_double_failure(dir.path(), "Track.app");
 
-    let (zip, hash) = release_zip(&dir.path().join("again"), "9.0.0", "com.nemooon.track");
-    prepare(&app, "9.0.0", &hash, &zip).unwrap();
+    let (dmg, hash) = release_dmg(&dir.path().join("again"), "9.0.0", "com.nemooon.track");
+    prepare(&app, "9.0.0", &hash, &dmg).unwrap();
 
     check_bundle(&app, "8.0.0").unwrap();
     check_bundle(&staged_app(&app), "9.0.0").unwrap();
@@ -410,13 +464,13 @@ fn a_preparation_that_cannot_put_the_old_app_back_deletes_nothing() {
     let _serial = serial();
     let dir = tempfile::tempdir().unwrap();
     let app = app_after_a_double_failure(dir.path(), "Track.app");
-    let (zip, hash) = release_zip(&dir.path().join("again"), "9.0.0", "com.nemooon.track");
+    let (dmg, hash) = release_dmg(&dir.path().join("again"), "9.0.0", "com.nemooon.track");
     // The folder holding Track.app takes nothing new, so the old app cannot go back.
     let apps = app.parent().unwrap().to_path_buf();
     let _restore = Restore(apps.clone());
     fs::set_permissions(&apps, fs::Permissions::from_mode(0o555)).unwrap();
 
-    let err = prepare(&app, "9.0.0", &hash, &zip).unwrap_err();
+    let err = prepare(&app, "9.0.0", &hash, &dmg).unwrap_err();
 
     assert!(err.contains(&retired_app(&app).display().to_string()) && err.contains(&app.display().to_string()), "{err}");
     check_bundle(&retired_app(&app), "8.0.0").unwrap();
@@ -433,16 +487,16 @@ fn a_failed_preparation_keeps_an_old_app_it_cannot_put_back() {
     let _restore = Restore(apps.clone());
     fs::set_permissions(&apps, fs::Permissions::from_mode(0o555)).unwrap();
 
-    let (zip, hash) = release_zip(&dir.path().join("again"), "9.0.0", "com.nemooon.track");
+    let (dmg, hash) = release_dmg(&dir.path().join("again"), "9.0.0", "com.nemooon.track");
     let mut wrong = hash.clone();
     wrong.replace_range(0..1, if hash.starts_with('0') { "1" } else { "0" });
-    prepare(&app, "9.0.0", &wrong, &zip).unwrap_err();
+    prepare(&app, "9.0.0", &wrong, &dmg).unwrap_err();
     check_bundle(&retired_app(&app), "8.0.0").unwrap();
 
-    let zip = dir.path().join("Track-9.0.0.zip");
-    fs::write(&zip, "<html>Not Found</html>").unwrap();
-    let hash = sha256_hex(&zip).unwrap();
-    prepare(&app, "9.0.0", &hash, &zip).unwrap_err();
+    let dmg = dir.path().join("Track-9.0.0.dmg");
+    fs::write(&dmg, "<html>Not Found</html>").unwrap();
+    let hash = sha256_hex(&dmg).unwrap();
+    prepare(&app, "9.0.0", &hash, &dmg).unwrap_err();
     check_bundle(&retired_app(&app), "8.0.0").unwrap();
     assert!(!app.exists());
 }
@@ -484,18 +538,18 @@ fn another_track_cannot_prepare_while_one_is_preparing() {
     fake_app(&staging_dir(&app), "Track.app", "9.5.0", "com.nemooon.track");
     let held = lock_as_another_track(&app);
 
-    let (zip, hash) = release_zip(dir.path(), "9.0.0", "com.nemooon.track");
-    let err = prepare(&app, "9.0.0", &hash, &zip).unwrap_err();
+    let (dmg, hash) = release_dmg(dir.path(), "9.0.0", "com.nemooon.track");
+    let err = prepare(&app, "9.0.0", &hash, &dmg).unwrap_err();
     assert_eq!(err, OTHER_TRACK);
     check_bundle(&staged_app(&app), "9.5.0").unwrap();
     assert_eq!(fs::read_dir(staging_dir(&app)).unwrap().count(), 1);
 
     let version = "9.0.72";
-    let release = Release { version: version.into(), assets: vec![Asset { name: zip_name(version), digest: Some("0".repeat(64)) }], ..Default::default() };
-    let zip = crate::update::zip_download_path(version);
+    let release = Release { version: version.into(), assets: vec![Asset { name: DMG_NAME.into(), digest: Some("0".repeat(64)) }], ..Default::default() };
+    let dmg = crate::update::dmg_download_path(version);
     let err = download_and_prepare(&release, &app).unwrap_err();
     assert_eq!(err, OTHER_TRACK);
-    assert!(!zip.exists() && !zip.with_extension("zip.part").exists(), "nothing downloaded");
+    assert!(!dmg.exists() && !dmg.with_extension("dmg.part").exists(), "nothing downloaded");
     check_bundle(&staged_app(&app), "9.5.0").unwrap();
     check_bundle(&app, "8.0.0").unwrap();
     drop(held);
@@ -564,13 +618,13 @@ fn a_linked_staging_folder_is_refused() {
     let _serial = serial();
     let dir = tempfile::tempdir().unwrap();
     let app = fake_app(&dir.path().join("apps"), "Track.app", "8.0.0", "com.nemooon.track");
-    let (zip, hash) = release_zip(dir.path(), "9.0.0", "com.nemooon.track");
+    let (dmg, hash) = release_dmg(dir.path(), "9.0.0", "com.nemooon.track");
     let elsewhere = dir.path().join("elsewhere");
     fs::create_dir_all(elsewhere.join("kept")).unwrap();
     fs::set_permissions(&elsewhere, fs::Permissions::from_mode(0o755)).unwrap();
     std::os::unix::fs::symlink(&elsewhere, staging_dir(&app)).unwrap();
 
-    let err = prepare(&app, "9.0.0", &hash, &zip).unwrap_err();
+    let err = prepare(&app, "9.0.0", &hash, &dmg).unwrap_err();
     assert!(err.contains("自分のものではない"), "{err}");
     assert!(!elsewhere.join("Track.app").exists(), "nothing unpacked through the link");
     assert_eq!(swap(&app).unwrap_err(), NOTHING_PREPARED);
@@ -589,9 +643,9 @@ fn the_staging_folder_is_owner_only() {
     let app = fake_app(&dir.path().join("apps"), "Track.app", "8.0.0", "com.nemooon.track");
     fs::create_dir_all(staging_dir(&app)).unwrap();
     fs::set_permissions(staging_dir(&app), fs::Permissions::from_mode(0o777)).unwrap();
-    let (zip, hash) = release_zip(dir.path(), "9.0.0", "com.nemooon.track");
+    let (dmg, hash) = release_dmg(dir.path(), "9.0.0", "com.nemooon.track");
 
-    prepare(&app, "9.0.0", &hash, &zip).unwrap();
+    prepare(&app, "9.0.0", &hash, &dmg).unwrap();
 
     assert_eq!(fs::metadata(staging_dir(&app)).unwrap().permissions().mode() & 0o777, 0o700);
     check_bundle(&staged_app(&app), "9.0.0").unwrap();

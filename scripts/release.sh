@@ -1,14 +1,13 @@
 #!/bin/bash
 # Publishes the GitHub Release v<version> with the Mac and Windows files together, in one
 # `gh release create` (a published release cannot take more assets: immutable releases).
-#   1. asks .github/workflows/windows-release.yml to build the Windows zip and installer from HEAD
-#   2. meanwhile builds Track.app here (scripts/package.sh) and zips it as Track-<version>.zip
+#   1. asks .github/workflows/windows-release.yml to build the Windows installer from HEAD
+#   2. meanwhile builds Track.app and Track.dmg here (scripts/package.sh)
 #   3. waits for the Windows build and downloads its artifact windows-<version>
-#   4. publishes Track-<version>.zip, Track_<version>.dmg, Track.dmg and the two Windows files
-# If the Windows build fails, nothing is published. Publishing triggers .github/workflows/bump-cask.yml,
-# which points the Homebrew tap's cask (nemooon/tap/track) at the new zip.
-# The DMG is also attached as Track.dmg, a fixed name: the site and README download button points
-# at releases/latest/download/Track.dmg.
+#   4. publishes Track.dmg and Track-setup.exe
+# If the Windows build fails, nothing is published. Both files keep the same name in every release:
+# the site and README download button points at releases/latest/download/Track.dmg, and the apps
+# update from releases/download/v<version>/Track.dmg (Mac) and Track-setup.exe (Windows).
 #   scripts/release.sh [--dry-run] [release-notes.md]
 # --dry-run does everything but the publish, and only warns when the release already exists.
 set -euo pipefail
@@ -27,9 +26,7 @@ done
 VERSION=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
 TAG="v${VERSION}"
 OUT="target/package"
-ZIP="$OUT/Track-${VERSION}.zip"
-DMG="$OUT/Track_${VERSION}.dmg"
-STABLE_DMG="$OUT/Track.dmg"
+DMG="$OUT/Track.dmg"
 WINDOWS_WORKFLOW="windows-release.yml"
 
 if [[ -n "$(git status --porcelain)" ]]; then
@@ -90,9 +87,6 @@ echo "Windows のビルドを始めました: ${RUN_URL}"
 
 # 2. The Mac build, here.
 scripts/package.sh
-rm -f "$ZIP"
-ditto -c -k --sequesterRsrc --keepParent "$OUT/Track.app" "$ZIP"
-cp "$DMG" "$STABLE_DMG"
 
 # 3. Wait for Windows and take its files.
 echo "Windows のビルドを待っています…"
@@ -101,16 +95,15 @@ if ! gh run watch "$RUN_ID" --exit-status >/dev/null; then
   exit 1
 fi
 gh run download "$RUN_ID" -n "windows-${VERSION}" -D "$TMP"
-WIN_ZIP="$TMP/Track-${VERSION}-windows-x64.zip"
-WIN_SETUP="$TMP/Track-${VERSION}-setup.exe"
-for f in "$WIN_ZIP" "$WIN_SETUP"; do
+WIN_SETUP="$TMP/Track-setup.exe"
+for f in "$WIN_SETUP"; do
   if [[ ! -f "$f" ]]; then
     echo "エラー: Windows のファイルがありません: $(basename "$f")。何も公開していません。" >&2
     exit 1
   fi
 done
 
-ASSETS=("$ZIP" "$DMG" "$STABLE_DMG" "$WIN_ZIP" "$WIN_SETUP")
+ASSETS=("$DMG" "$WIN_SETUP")
 if [[ $DRY_RUN -eq 1 ]]; then
   ls -l "${ASSETS[@]}"
   echo "dry-run のため公開していません: ${TAG}"

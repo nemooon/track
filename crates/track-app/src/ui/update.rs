@@ -325,7 +325,7 @@ fn download_help(blocked: Option<Blocked>, p: Palette) -> gpui::Div {
             .flex()
             .flex_col()
             .gap_1()
-            .child(line("zip から入れた Track は、ここからはアップデートできません。リリースのページから新しい zip をダウンロードして入れ替えるか、インストーラー（Track-<版>-setup.exe）で入れてください（以後はここからアップデートできます）。"))
+            .child(line("zip から入れた Track は、ここからはアップデートできません。インストーラー（Track-setup.exe）で入れ直してください（以後はここからアップデートできます）。"))
             .child(line("データ（%APPDATA%\\Track）と設定はそのまま引き継がれます。"));
     }
     div()
