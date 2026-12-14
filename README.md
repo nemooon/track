@@ -39,7 +39,7 @@ Mac のための稼働記録アプリです。空いた時間に予定のよう�
 
 ## インストール
 
-1. [Track_0.8.2.dmg をダウンロード](https://github.com/nemooon/track/releases/download/v0.8.2/Track_0.8.2.dmg)します
+1. [Track.dmg をダウンロード](https://github.com/nemooon/track/releases/latest/download/Track.dmg)します
 2. ダウンロードした DMG を開き、Track をアプリケーションフォルダへドラッグします
 3. アプリケーションフォルダの Track を開きます
 
@@ -49,7 +49,7 @@ Track は Apple の開発者署名をしていないため、初回は macOS に
 xattr -dr com.apple.quarantine /Applications/Track.app
 ```
 
-### Windows（アルファ版）
+### Windows（β版）
 
 > **配布準備中です。** Windows 用のインストーラーと zip は、まだ [Releases](https://github.com/nemooon/track/releases) にありません（今あるのは Mac 用だけです）。以下は公開後の手順です。
 
@@ -134,16 +134,18 @@ Track を開いているあいだ、Claude Code と Codex の会話ログ（`~/.
 
 ## アップデート
 
-右上の「…」メニュー →「アップデートを確認…」で、新しい版があるかを確かめられます。新しい版があれば、窓に版と変更点が出ます。どちらの入れ方でも、記録と設定はそのまま引き継ぎます。
+右上の「…」メニュー →「アップデートを確認…」で、新しい版があればその場で新しい版に入れ替わります。Track が書き込めない場所に置いてあるときなどは、窓が手順を案内します。
 
-- **DMG で入れた Track**：窓の「ダウンロードページを開く」からリリースのページを開き、新しい DMG をダウンロードして Track.app を入れ替えます。開く前に、窓に出るコマンド（`xattr -dr com.apple.quarantine /Applications/Track.app`）をターミナルで実行して隔離属性を外してください
-- **Homebrew で入れた Track**：窓の「アップデート」を押すと Homebrew で新しい版に入れ替わり（隔離属性も Track が外します）、「再起動」で新しい版になります
+### 0.8.2 から上げる方へ
 
-> 次の版からは、入れ方に関係なく「アップデートを確認…」の窓から Track が自分で入れ替えるようになります。
+0.8.2 にはまだこの仕組みがないため、0.9.0 へは次のどちらかで上げます。記録と設定はそのまま引き継ぎます。
+
+- **DMG で入れた方**：上の「インストール」と同じく [Track.dmg](https://github.com/nemooon/track/releases/latest/download/Track.dmg) をダウンロードして Track.app を入れ替え、開く前に隔離属性を外してください
+- **Homebrew で入れた方**：「アップデートを確認…」の「アップデート」で 0.9.0 になります。「Homebrew にはまだバージョン…が反映されていません」と出たときは、少し待ってからもう一度お試しください
 
 ### Homebrew で入れた方へ
 
-- 更新で「Homebrew にはまだバージョン…が反映されていません」と出たときは、少し待ってからもう一度お試しください
+- そのまま使い続けられます。0.9.0 からの更新は、アプリの中の「アップデートを確認…」で行います
 - `brew uninstall --cask track` は Track.app ごと消します
 
 ### 0.7 以前（Tauri 版）から上げた方へ
