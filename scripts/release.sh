@@ -89,12 +89,32 @@ echo "Windows のビルドを始めました: ${RUN_URL}"
 scripts/package.sh
 
 # 3. Wait for Windows and take its files.
+# Poll instead of `gh run watch`: a single dropped connection made watch fail on a build that
+# succeeded. Up to 20 failed polls in a row (10 minutes) count as a network outage, not a result.
 echo "Windows のビルドを待っています…"
-if ! gh run watch "$RUN_ID" --exit-status >/dev/null; then
-  echo "エラー: Windows のビルドが失敗しました。何も公開していません: ${RUN_URL}" >&2
+FAILED_POLLS=0
+while :; do
+  if STATE=$(gh run view "$RUN_ID" --json status,conclusion --jq '"\(.status) \(.conclusion)"' 2>/dev/null); then
+    FAILED_POLLS=0
+    [[ "${STATE%% *}" == "completed" ]] && break
+  else
+    FAILED_POLLS=$((FAILED_POLLS + 1))
+    if [[ $FAILED_POLLS -ge 20 ]]; then
+      echo "エラー: GitHub に 10 分つながりません。何も公開していません: ${RUN_URL}" >&2
+      exit 1
+    fi
+  fi
+  sleep 30
+done
+if [[ "${STATE#* }" != "success" ]]; then
+  echo "エラー: Windows のビルドが失敗しました（${STATE#* }）。何も公開していません: ${RUN_URL}" >&2
   exit 1
 fi
-gh run download "$RUN_ID" -n "windows-${VERSION}" -D "$TMP"
+for attempt in 1 2 3; do
+  gh run download "$RUN_ID" -n "windows-${VERSION}" -D "$TMP" && break
+  [[ $attempt -eq 3 ]] && { echo "エラー: Windows のファイルを受け取れません。何も公開していません: ${RUN_URL}" >&2; exit 1; }
+  sleep 10
+done
 WIN_SETUP="$TMP/Track-setup.exe"
 for f in "$WIN_SETUP"; do
   if [[ ! -f "$f" ]]; then
