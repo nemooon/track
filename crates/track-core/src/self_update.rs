@@ -67,12 +67,19 @@ pub fn mount_point(app: &Path) -> PathBuf {
 }
 
 /// Whether a volume is mounted at `mount`: it lies on another device than the folder holding it.
+#[cfg(unix)]
 fn mounted(mount: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
     match (mount.symlink_metadata(), mount.parent().map(Path::symlink_metadata)) {
         (Ok(m), Some(Ok(parent))) => m.is_dir() && m.dev() != parent.dev(),
         _ => false,
     }
+}
+
+/// Only the Mac mounts a disk image; elsewhere nothing is ever mounted in the staging folder.
+#[cfg(not(unix))]
+fn mounted(_: &Path) -> bool {
+    false
 }
 
 /// Unmounts the disk image at `mount`, forcing it if a plain detach fails (something still has a
