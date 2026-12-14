@@ -53,7 +53,8 @@ CLI はアプリを起動していなくても使えるので、終了時にも�
 
 ```bash
 scripts/package.sh    # target/package/Track.app と Track_<版>.dmg を作る（その場の署名。この Mac 用）
-scripts/release.sh notes.md   # Track-<版>.zip を作って GitHub Release v<版> を公開（zip と DMG。DMG は Track.dmg の名前でも載せる。cask は bump-cask.yml が更新）
+scripts/release.sh notes.md   # Windows 版を Actions で作らせ、Mac 版と合わせて GitHub Release v<版> を 1 回で公開（Mac の zip と DMG。DMG は Track.dmg の名前でも載せる。Windows の zip とインストーラー。cask は bump-cask.yml が更新）
+scripts/release.sh --dry-run  # 公開の手前まで通す（5 つのファイルがそろうかを確かめる。同じ版の Release があっても警告だけで続ける）
 ```
 
 - 版は `Cargo.toml` の `[workspace.package] version`（今は `0.9.0`）。名前と ID は Tauri 版と同じ `Track` / `com.nemooon.track` で、置き換えて使う
