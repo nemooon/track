@@ -57,7 +57,7 @@ scripts/release.sh notes.md   # Windows 版を Actions で作らせ、Track.dmg 
 scripts/release.sh --dry-run  # 公開の手前まで通す（5 つのファイルがそろうかを確かめる。同じ版の Release があっても警告だけで続ける）
 ```
 
-- 版は `Cargo.toml` の `[workspace.package] version`（今は `0.9.0`）。名前と ID は Tauri 版と同じ `Track` / `com.nemooon.track` で、置き換えて使う
+- 版は `Cargo.toml` の `[workspace.package] version`（今は `0.9.1`）。名前と ID は Tauri 版と同じ `Track` / `com.nemooon.track` で、置き換えて使う
 - `track-core` の `real-data` を付けてビルドするので、開発用ガードが外れて本物の `~/.track` を開く。普段のビルドとテストは付けないので、コピー DB しか触れない
 - `Contents/MacOS/` にアプリと `track-cli`、`Contents/Resources/` に Apple Intelligence ヘルパー（macOS 26 SDK が要る）とアイコン（`packaging/`）
 - `Contents/Resources/THIRD_PARTY_LICENSES.html` に、同梱するクレートのライセンス文を入れる。`cargo-about` が `packaging/about.toml`（受け入れるライセンス）と `packaging/about.hbs`（ひな形。Lucide アイコンの分は手で載せている）から作る。先に `cargo install --locked cargo-about --features cli` が要る。受け入れていないライセンスの依存が増えると止まるので、中身を見てから `about.toml` に足す
