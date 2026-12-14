@@ -51,12 +51,9 @@ xattr -dr com.apple.quarantine /Applications/Track.app
 
 ### Windows（β版）
 
-> **配布準備中です。** Windows 用のインストーラーと zip は、まだ [Releases](https://github.com/nemooon/track/releases) にありません（今あるのは Mac 用だけです）。以下は公開後の手順です。
+> **配布準備中です。** Windows 用のインストーラーは、まだ [Releases](https://github.com/nemooon/track/releases) にありません（今あるのは Mac 用だけです）。以下は公開後の手順です。
 
-Windows 10／11（64 ビット）で動きます。公開後は Releases から次のどちらかをダウンロードします。
-
-- **インストーラー**（`Track-<版>-setup.exe`）：管理者の権限なしで `%LOCALAPPDATA%\Programs\Track` に入ります。スタートメニューに Track ができ、`track-cli` を PATH に足せます
-- **zip**（`Track-<版>-windows-x64.zip`）：好きな場所に展開して `Track.exe` を開きます
+Windows 10／11（64 ビット）で動きます。公開後は Releases からインストーラー（`Track-setup.exe`）をダウンロードして開きます。管理者の権限なしで `%LOCALAPPDATA%\Programs\Track` に入ります。スタートメニューに Track ができ、`track-cli` を PATH に足せます。
 
 Track は署名をしていないため、初回は Windows の SmartScreen（知らないアプリを止める画面）が「Windows によって PC が保護されました」と出します。「詳細情報」を押し、「実行」を押すと起動できます。
 
@@ -66,7 +63,7 @@ Windows 版の違い：
 - 記録は `%APPDATA%\Track` に保存します
 - ウインドウを閉じると終了します
 - AI での生成は Codex かカスタムコマンドを選びます（Apple Intelligence はありません）
-- アップデートは「…」メニュー →「アップデートを確認…」から。インストーラーで入れた Track は、その場で新しい版をダウンロードし、「再起動」を押すと入れ替えて開き直します。zip で入れた Track は、リリースのページから新しい zip をダウンロードして入れ替えます。どちらも記録と設定はそのまま引き継ぎます
+- アップデートは「…」メニュー →「アップデートを確認…」から。その場で新しい版をダウンロードし、「再起動」を押すと入れ替えて開き直します。記録と設定はそのまま引き継ぎます
 - アンインストールは Windows の「設定 → アプリ → インストールされているアプリ」から。記録（`%APPDATA%\Track`）は残ります
 
 ## はじめに
@@ -136,16 +133,18 @@ Track を開いているあいだ、Claude Code と Codex の会話ログ（`~/.
 
 右上の「…」メニュー →「アップデートを確認…」で、新しい版があればその場で新しい版に入れ替わります。Track が書き込めない場所に置いてあるときなどは、窓が手順を案内します。
 
-### 0.8.2 から上げる方へ
+### 0.9.0 以前から上げる方へ
 
-0.8.2 にはまだこの仕組みがないため、0.9.0 へは次のどちらかで上げます。記録と設定はそのまま引き継ぎます。
+0.9.1 からは、更新に使うファイルが変わりました（`Track.dmg`）。0.9.0 以前の Track は「アップデートを確認…」から上げられないので、一度だけ手で入れ直してください。記録と設定はそのまま引き継ぎます。
 
-- **DMG で入れた方**：上の「インストール」と同じく [Track.dmg](https://github.com/nemooon/track/releases/latest/download/Track.dmg) をダウンロードして Track.app を入れ替え、開く前に隔離属性を外してください
-- **Homebrew で入れた方**：「アップデートを確認…」の「アップデート」で 0.9.0 になります。「Homebrew にはまだバージョン…が反映されていません」と出たときは、少し待ってからもう一度お試しください
+1. 上の「インストール」と同じく [Track.dmg](https://github.com/nemooon/track/releases/latest/download/Track.dmg) をダウンロードし、Track.app をアプリケーションフォルダで入れ替えます
+2. 開く前に隔離属性を外します（`xattr -dr com.apple.quarantine /Applications/Track.app`）
+
+次からは「アップデートを確認…」だけで更新できます。
 
 ### Homebrew で入れた方へ
 
-- そのまま使い続けられます。0.9.0 からの更新は、アプリの中の「アップデートを確認…」で行います
+- Homebrew の Track（cask）は 0.9.0 で更新を止めました。上の手順で入れ直すと、次からはアプリの中の「アップデートを確認…」で更新できます
 - `brew uninstall --cask track` は Track.app ごと消します
 
 ### 0.7 以前（Tauri 版）から上げた方へ

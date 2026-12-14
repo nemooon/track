@@ -52,8 +52,8 @@ CLI はアプリを起動していなくても使えるので、終了時にも�
 ## パッケージとリリース
 
 ```bash
-scripts/package.sh    # target/package/Track.app と Track_<版>.dmg を作る（その場の署名。この Mac 用）
-scripts/release.sh notes.md   # Windows 版を Actions で作らせ、Mac 版と合わせて GitHub Release v<版> を 1 回で公開（Mac の zip と DMG。DMG は Track.dmg の名前でも載せる。Windows の zip とインストーラー。cask は bump-cask.yml が更新）
+scripts/package.sh    # target/package/Track.app と Track.dmg を作る（その場の署名。この Mac 用。DMG のボリューム名は「Track <版>」）
+scripts/release.sh notes.md   # Windows 版を Actions で作らせ、Track.dmg と Track-setup.exe の 2 つを GitHub Release v<版> に 1 回で公開（ファイル名はどの版も同じ）
 scripts/release.sh --dry-run  # 公開の手前まで通す（5 つのファイルがそろうかを確かめる。同じ版の Release があっても警告だけで続ける）
 ```
 
@@ -63,24 +63,23 @@ scripts/release.sh --dry-run  # 公開の手前まで通す（5 つのファイ�
 - `Contents/Resources/THIRD_PARTY_LICENSES.html` に、同梱するクレートのライセンス文を入れる。`cargo-about` が `packaging/about.toml`（受け入れるライセンス）と `packaging/about.hbs`（ひな形。Lucide アイコンの分は手で載せている）から作る。先に `cargo install --locked cargo-about --features cli` が要る。受け入れていないライセンスの依存が増えると止まるので、中身を見てから `about.toml` に足す
 - 初回起動で本物の DB に移行 0016（AI の操作履歴）・0017（休暇・直行直帰）が当たる。Tauri 版は知らない移行を無視するので、戻しても開ける
 - 「スキルのインストール…」は本来の `track` の名前で入れる
-- Mac のアップデート（`track-core/src/self_update.rs`）：「アップデート」でリリースの `Track-<版>.zip` を一時フォルダにダウンロードし、リリースの JSON の `assets[].digest`（GitHub が出す SHA-256）と照らす。ハッシュが無いリリースはダウンロードしない。合えば `ditto` で `Track.app` の隣の `.Track-update/` に展開し、署名（`codesign --verify --deep --strict`）・版・ID（`com.nemooon.track`）を確かめる（`download_and_prepare`）。「再起動」で今の `Track.app` を `.Track-update/old/Track.app`（別の名前のコピーならその名前）に、用意した新しいものを `Track.app` に名前を変えて（`swap`。コピーはしない）開き直す。次の起動で `.Track-update` を消す（`clean_up`。`main.rs` から）。途中で失敗したら今のアプリはそのまま。戻せなかった古いアプリは、次の準備か起動で元の場所へ戻し、元の場所が空のあいだは消さない。準備したプロセスは `.Track-update` を `flock` で終了まで押さえ、別の Track（`open -n` や同じフォルダの別名のコピー）はその間アップデートの準備も片付けもしない
+- Mac のアップデート（`track-core/src/self_update.rs`）：「アップデート」でリリースの `Track.dmg` を一時フォルダにダウンロードし、リリースの JSON の `assets[].digest`（GitHub が出す SHA-256）と照らす。ハッシュが無いリリースはダウンロードしない。合えば `.Track-update/mnt` に `hdiutil attach -nobrowse -readonly` でマウントし、中の `Track.app` を `ditto` で `.Track-update/Track.app` に写して必ず外す（外れなければ `-force`）。署名（`codesign --verify --deep --strict`）・版・ID（`com.nemooon.track`）を確かめる（`download_and_prepare`）。「再起動」で今の `Track.app` を `.Track-update/old/Track.app`（別の名前のコピーならその名前）に、用意した新しいものを `Track.app` に名前を変えて（`swap`。コピーはしない）開き直す。次の起動で `.Track-update` を消す（`clean_up`。`main.rs` から。途中で落ちてマウントが残っていたら、先に外す）。途中で失敗したら今のアプリはそのまま。戻せなかった古いアプリは、次の準備か起動で元の場所へ戻し、元の場所が空のあいだは消さない。準備したプロセスは `.Track-update` を `flock` で終了まで押さえ、別の Track（`open -n` や同じフォルダの別名のコピー）はその間アップデートの準備も片付けもしない
 - 自分で入れ替えられないとき（`self_update::blocked`）は、リリースのページと隔離属性を外すコマンドを案内する。パスワードは聞かない。`.app` から動いていない（開発版）、DMG の中（`/Volumes/`）や Gatekeeper の隔離コピー（`AppTranslocation`）から開いた（「アプリケーションフォルダに移してから…」）、`Track.app` のあるフォルダに書き込めない、の 3 つ
 
 ### アプリからの更新を手元で試す（Mac）
 
 GitHub にリリースを出さずに、パッケージ版で通しで確かめられる。本物の `/Applications/Track.app` と `~/.track` は使わず、`/Applications/TrackSpike/` に置いたコピーを `~/.track-gpui` で開く。
 
-1. `Cargo.toml` と `Cargo.lock` を控えてから、`Cargo.toml` の版を一時的に上げて（例 0.8.3）`scripts/package.sh` を回す。できた `Track.app` を zip にして別のフォルダに移す
-2. 版を元に戻し（`Cargo.lock` も。`git status` で確かめる）、今の版で `package.sh` を回して `/Applications/TrackSpike/` に置く。DMG（今の版）も同じフォルダに写す
+1. `Cargo.toml` と `Cargo.lock` を控えてから、`Cargo.toml` の版を一時的に上げて（例 0.9.9）`scripts/package.sh` を回す。できた `Track.dmg` を別のフォルダに移す
+2. 版を元に戻し（`Cargo.lock` も。`git status` で確かめる）、今の版で `package.sh` を回して `Track.app` を `/Applications/TrackSpike/` に置く
 3. 同じフォルダに `latest.json` を置き、データの場所・問い合わせ先・ダウンロード元を `launchctl setenv` でログイン中のユーザー全体に付けてから起動する。「再起動」は Track を `open "<Track.app>"` で開き直し、起動したときの `open --env` は付かないことがある。`launchctl setenv` の値は `open`・Finder・Dock・「再起動」で開くアプリすべてが受け取るので、開き直したコピーもコピー DB とこのフォルダを使う。本物の Track が開いていても別に開くよう `open -n` を使う
 
 ```bash
 DIR="$PWD/target/update-rig"; mkdir -p "$DIR"
-ditto -c -k --sequesterRsrc --keepParent target/package/Track.app "$DIR/Track-0.8.3.zip"
-shasum -a 256 "$DIR/Track-0.8.3.zip"     # 前半の 16 進を latest.json の digest に使う
+mv target/package/Track.dmg "$DIR/Track.dmg"
+shasum -a 256 "$DIR/Track.dmg"     # 前半の 16 進を latest.json の digest に使う
 # 版を戻して package.sh を回したあと
 mkdir -p /Applications/TrackSpike && ditto target/package/Track.app /Applications/TrackSpike/Track.app
-cp target/package/Track_0.8.2.dmg "$DIR/"
 launchctl setenv TRACK_DATA_DIR "$HOME/.track-gpui"
 launchctl setenv TRACK_UPDATE_LATEST_URL "file://$DIR/latest.json"
 launchctl setenv TRACK_UPDATE_DOWNLOAD_BASE "file://$DIR"
@@ -90,8 +89,8 @@ open -n /Applications/TrackSpike/Track.app
 `latest.json`：
 
 ```json
-{"tag_name":"v0.8.3","html_url":"https://github.com/nemooon/track/releases","body":"手元で試すためのリリース",
- "assets":[{"name":"Track-0.8.3.zip","digest":"sha256:<shasum -a 256 の値>"}]}
+{"tag_name":"v0.9.9","html_url":"https://github.com/nemooon/track/releases","body":"手元で試すためのリリース",
+ "assets":[{"name":"Track.dmg","digest":"sha256:<shasum -a 256 の値>"}]}
 ```
 
 `digest` は `sha256:` に続けて `shasum -a 256` が出す 16 進の部分だけを書く（ファイル名は入れない）。
@@ -110,31 +109,32 @@ launchctl getenv TRACK_DATA_DIR   # 何も出なければ外れている
 ```bash
 plutil -extract CFBundleShortVersionString raw -o - /Applications/TrackSpike/Track.app/Contents/Info.plist   # 新しい版
 ls -a /Applications/TrackSpike   # .Track-update が無い
+hdiutil info | grep TrackSpike   # 何も出ない（マウントが残っていない）
 ```
 
 - `digest` を 1 文字変えると「アップデートできませんでした」とハッシュが合わない旨が出て、アプリは元の版のまま
-- DMG を開き、中の Track を `open -n "/Volumes/Track 0.8.2/Track.app"` で起動すると、「アプリケーションフォルダに移してから…」の案内が出る
+- 今の版の `target/package/Track.dmg` を開き、中の Track を `open -n "/Volumes/Track <今の版>/Track.app"` で起動すると、「アプリケーションフォルダに移してから…」の案内が出る
 - 終わったら上の `launchctl unsetenv` で値を外し、`/Applications/TrackSpike` とそのフォルダを消す
 
 ### Windows
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts/package-windows.ps1   # -SkipInstaller で zip だけ
+powershell -ExecutionPolicy Bypass -File scripts/package-windows.ps1   # -SkipInstaller でインストーラーを作らない（入れる中身だけ）
 ```
 
-- `target\package\` に `Track-<版>-windows-x64.zip`（`Track.exe`・`track-cli.exe`・ライセンス文）と、インストーラー `Track-<版>-setup.exe` を作る。署名はしない
+- `target\package\` にインストーラー `Track-setup.exe`（`Track.exe`・`track-cli.exe`・ライセンス文を入れる。名前はどの版も同じ）を作る。署名はしない。zip は作らない
 - インストーラーは Inno Setup 6（`winget install JRSoftware.InnoSetup`）の `packaging/windows/track.iss`。管理者の権限なしで `%LOCALAPPDATA%\Programs\Track` に入れ、ユーザーの PATH に足す。`AppId` は変えない（更新とアンインストールの目印）。日本語を含むので UTF-8（BOM 付き）で保存する
 - exe のアイコンと版の情報は `packaging/windows/track.rc` を `crates/track-app/build.rs` が埋め込む（`embed-resource`。Windows SDK の `rc.exe` を使う）。アイコンは `scripts/build-ico.ps1` が `packaging/icon.icns` の 1024px の画像から時計だけを丸く切り出して `packaging/windows/icon.ico` を作る（macOS の暗いタイルは暗いタスクバーに溶けて、時計が小さく見えるため）
-- `scripts/release.sh` が `.github/workflows/windows-release.yml` を呼び、そのコミットから zip とインストーラーを作らせて artifact（`windows-<版>`）で受け取り、Mac 版と一緒に 1 回で公開する（公開した Release にはあとからファイルを足せない。Windows のアップデートは最新の Release の `Track-<版>-setup.exe` を取るので、公開した時点でそろっている必要がある）
-- Windows のアップデート：インストーラーで入れた Track（隣に `unins000.exe` がある）は、「アップデート」でリリースの `Track-<版>-setup.exe` をダウンロードし、「再起動」でそれを `/SILENT /relaunch=1` で起動して終わる。インストーラーは Track を入れ替え、最後（`ssDone`）に開き直す。zip から入れたものはリリースのページへ案内する
+- `scripts/release.sh` が `.github/workflows/windows-release.yml` を呼び、そのコミットからインストーラーを作らせて artifact（`windows-<版>`）で受け取り、Mac 版と一緒に 1 回で公開する（公開した Release にはあとからファイルを足せない。Windows のアップデートは最新の Release の `Track-setup.exe` を取るので、公開した時点でそろっている必要がある）
+- Windows のアップデート：インストーラーで入れた Track（隣に `unins000.exe` がある）は、「アップデート」でリリースの `Track-setup.exe` をダウンロードし、「再起動」でそれを `/SILENT /relaunch=1` で起動して終わる。インストーラーは Track を入れ替え、最後（`ssDone`）に開き直す。インストーラーで入れていないもの（以前の zip など）はインストーラーで入れ直すよう案内する
 
 #### アプリからの更新を手元で試す
 
 GitHub にリリースを出さずに、通しで確かめられる。
 
-1. `Cargo.toml` の版を一時的に上げて（例 0.8.3）`scripts/package-windows.ps1` を回し、できた `Track-0.8.3-setup.exe` を別のフォルダに移す。版は元に戻す（`Cargo.lock` も）
+1. `Cargo.toml` の版を一時的に上げて（例 0.9.9）`scripts/package-windows.ps1` を回し、できた `Track-setup.exe` を別のフォルダに移す。版は元に戻す（`Cargo.lock` も）
 2. 今の版で `package-windows.ps1` を回してインストールする
-3. 同じフォルダに `latest.json`（`{"tag_name":"v0.8.3","html_url":"…","body":"…"}`）を置き、問い合わせ先とダウンロード元をそのフォルダに向けて起動する
+3. 同じフォルダに `latest.json`（`{"tag_name":"v0.9.9","html_url":"…","body":"…"}`）を置き、問い合わせ先とダウンロード元をそのフォルダに向けて起動する
 
 ```powershell
 $dir = 'file:///C:/path/to/folder'
