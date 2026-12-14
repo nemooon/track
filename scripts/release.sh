@@ -40,6 +40,17 @@ if [[ -n "$NOTES_FILE" && ! -f "$NOTES_FILE" ]]; then
   echo "エラー: リリースノートが見つかりません: ${NOTES_FILE}" >&2
   exit 1
 fi
+# A tag already on another commit would be used as is (--target is ignored), and v* tags cannot be
+# deleted, so check it before anything else.
+REMOTE_TAG_SHA=$(git ls-remote origin "refs/tags/${TAG}^{}" "refs/tags/${TAG}" | sort -k2 | tail -1 | cut -f1)
+if [[ -n "$REMOTE_TAG_SHA" && "$REMOTE_TAG_SHA" != "$(git rev-parse HEAD)" ]]; then
+  if [[ $DRY_RUN -eq 1 ]]; then
+    echo "警告: タグ ${TAG} は別のコミット（${REMOTE_TAG_SHA:0:7}）に既にあります（dry-run なので続けます）。" >&2
+  else
+    echo "エラー: タグ ${TAG} は別のコミット（${REMOTE_TAG_SHA:0:7}）に既にあります。版を上げてください。" >&2
+    exit 1
+  fi
+fi
 if gh release view "$TAG" >/dev/null 2>&1; then
   if [[ $DRY_RUN -eq 1 ]]; then
     echo "警告: GitHub Release ${TAG} は既に存在します（dry-run なので続けます）。" >&2
