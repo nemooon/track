@@ -201,6 +201,39 @@ impl DataClient {
         self.call("delete_entry", move |db| db.delete_entry(&id))
     }
 
+    /// Saves the groups that have closed and returns the candidates of `days`, earliest first.
+    /// The logs were read elsewhere (`LogScanner`): nothing here touches a file.
+    /// `folders` (every conversation's work folder, once per run) first teaches the folders their
+    /// projects from earlier registrations.
+    /// `cuts` are the midnights of the computer's clock: no candidate runs across one.
+    pub fn sync_candidates(&self, days: Vec<(String, Vec<track_core::prepare::DailySession>)>, folders: Option<Vec<(String, String, String)>>, now: i64, cuts: Vec<i64>) -> impl Future<Output = DataResult<Vec<track_core::model::Candidate>>> + Send + 'static {
+        self.call("sync_candidates", move |db| {
+            if let Some(folders) = &folders {
+                db.learn_folder_projects(folders)?;
+            }
+            let mut out = Vec::new();
+            for (day, sessions) in &days {
+                out.extend(track_core::candidates::sync_day_cut(db, sessions, day, now, crate::candidates::IDLE_MINUTES, &cuts)?);
+            }
+            out.sort_by_key(|c| c.start);
+            Ok(out)
+        })
+    }
+
+    /// `ids`: the candidate's slice and the ones merged into it.
+    pub fn register_candidate(&self, ids: Vec<String>, body: NewEntry) -> impl Future<Output = DataResult<TimeEntry>> + Send + 'static {
+        self.call("register_candidate", move |db| db.register_candidate(&ids, body))
+    }
+
+    /// Registers part of a conversation that is still going (see `Db::register_open_candidate`).
+    pub fn register_open_candidate(&self, source: String, session_id: String, more: Vec<(String, String)>, folder: Option<String>, body: NewEntry) -> impl Future<Output = DataResult<TimeEntry>> + Send + 'static {
+        self.call("register_open_candidate", move |db| db.register_open_candidate(&source, &session_id, &more, folder.as_deref(), body))
+    }
+
+    pub fn discard_candidate(&self, ids: Vec<String>) -> impl Future<Output = DataResult<()>> + Send + 'static {
+        self.call("discard_candidate", move |db| db.discard_candidates(&ids))
+    }
+
     pub fn projects(&self) -> impl Future<Output = DataResult<Vec<Project>>> + Send + 'static {
         self.call("projects", |db| db.projects(false))
     }

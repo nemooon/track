@@ -10,7 +10,7 @@ fn fresh_db_applies_all_17_migrations() {
     let dir = tmp();
     let db = Db::open(dir.path()).unwrap();
     let n: i64 = db.conn().query_row("SELECT COUNT(*) FROM _local_migrations", [], |r| r.get(0)).unwrap();
-    assert_eq!(n, 17);
+    assert_eq!(n, 18);
     for t in ["TimeEntry", "AiRegistration", "Settings", "Project", "Client", "Tag", "TagOnEntry", "TagOnProject", "Leave"] {
         let c: i64 = db.conn().query_row("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?", [t], |r| r.get(0)).unwrap();
         assert_eq!(c, 1, "{t}");
