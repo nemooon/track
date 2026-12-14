@@ -1,4 +1,4 @@
-use crate::update::{Release, is_newer, parse_release, zip_digest, zip_name};
+use crate::update::{DMG_NAME, Release, dmg_digest, is_newer, parse_release};
 use std::fs;
 
 #[test]
@@ -25,7 +25,7 @@ fn reads_the_latest_release() {
 
 #[test]
 fn the_windows_installer_comes_from_the_release() {
-    assert_eq!(crate::update::installer_url("0.9.0"), "https://github.com/nemooon/track/releases/download/v0.9.0/Track-0.9.0-setup.exe");
+    assert_eq!(crate::update::installer_url("0.9.0"), "https://github.com/nemooon/track/releases/download/v0.9.0/Track-setup.exe");
     assert!(crate::update::installer_download_path("0.9.0").ends_with("Track-0.9.0-setup.exe"));
     assert!(crate::update::INSTALLER_UPDATE_ARGS.contains(&"/relaunch=1"));
 }
@@ -58,21 +58,27 @@ fn a_downloaded_installer_must_be_a_windows_program() {
 
 #[test]
 fn reads_the_assets_and_their_digests() {
-    let json = r#"{"tag_name":"v0.9.0","assets":[{"name":"Track-0.9.0.zip","digest":"sha256:ABCD"},{"name":"Track.dmg"}]}"#;
+    let json = r#"{"tag_name":"v0.9.0","assets":[{"name":"Track.dmg","digest":"sha256:ABCD"},{"name":"Track-0.9.0.zip","digest":"sha256:EF01"}]}"#;
     let release = parse_release(json).unwrap();
     assert_eq!(release.assets.len(), 2);
-    assert_eq!(zip_digest(&release), Some("abcd"));
+    assert_eq!(dmg_digest(&release), Some("abcd"));
+
+    let zip_only = parse_release(r#"{"tag_name":"v0.9.0","assets":[{"name":"Track-0.9.0.zip","digest":"sha256:EF01"}]}"#).unwrap();
+    assert_eq!(dmg_digest(&zip_only), None, "only Track.dmg counts");
+
+    let undigested = parse_release(r#"{"tag_name":"v0.9.0","assets":[{"name":"Track.dmg"}]}"#).unwrap();
+    assert_eq!(dmg_digest(&undigested), None);
 
     let none = parse_release(r#"{"tag_name":"v0.9.0"}"#).unwrap();
     assert!(none.assets.is_empty());
-    assert_eq!(zip_digest(&none), None);
+    assert_eq!(dmg_digest(&none), None);
 
-    let other = parse_release(r#"{"tag_name":"v0.9.0","assets":[{"name":"Track-0.9.0.zip","digest":"md5:abcd"}]}"#).unwrap();
-    assert_eq!(zip_digest(&other), None);
+    let other = parse_release(r#"{"tag_name":"v0.9.0","assets":[{"name":"Track.dmg","digest":"md5:abcd"}]}"#).unwrap();
+    assert_eq!(dmg_digest(&other), None);
 }
 
 #[test]
-fn the_zip_comes_from_the_release() {
-    assert_eq!(zip_name("0.9.0"), "Track-0.9.0.zip");
-    assert_eq!(crate::update::zip_url("0.9.0"), "https://github.com/nemooon/track/releases/download/v0.9.0/Track-0.9.0.zip");
+fn the_dmg_comes_from_the_release() {
+    assert_eq!(DMG_NAME, "Track.dmg");
+    assert_eq!(crate::update::dmg_url("0.9.0"), "https://github.com/nemooon/track/releases/download/v0.9.0/Track.dmg");
 }

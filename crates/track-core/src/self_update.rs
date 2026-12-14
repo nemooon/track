@@ -1,8 +1,9 @@
 //! Updating the Mac app by replacing Track.app itself: whether Track may do that where it is
-//! installed, and fetching the release zip into a staging folder beside the app, verified, so
+//! installed, and copying Track.app out of the release's disk image into a staging folder beside
+//! the app, verified, so
 //! the swap that follows is only a rename. The staging folder is on the same volume as the
 //! app because a rename cannot cross volumes. Nothing here launches the downloaded app.
-use crate::update::{Release, command_error, download_zip, zip_digest};
+use crate::update::{Release, command_error, dmg_digest, download_dmg};
 use sha2::{Digest, Sha256};
 use std::fs::{File, TryLockError as FileLockError};
 use std::path::{Path, PathBuf};
@@ -10,6 +11,7 @@ use std::process::Command;
 use std::sync::{Mutex, MutexGuard, TryLockError};
 
 const DITTO: &str = "/usr/bin/ditto";
+const HDIUTIL: &str = "/usr/bin/hdiutil";
 const CODESIGN: &str = "/usr/bin/codesign";
 const PLUTIL: &str = "/usr/bin/plutil";
 const BUNDLE_ID: &str = "com.nemooon.track";
@@ -52,9 +54,35 @@ pub fn staging_dir(app: &Path) -> PathBuf {
     app.parent().unwrap_or_else(|| Path::new("/")).join(".Track-update")
 }
 
-/// The unpacked new Track.app.
+/// The new Track.app, copied out of the disk image.
 pub fn staged_app(app: &Path) -> PathBuf {
     staging_dir(app).join("Track.app")
+}
+
+/// Where the downloaded disk image is mounted while Track.app is copied out of it: inside the
+/// staging folder, never under /Volumes, so it is cleaned up with the folder and never shows in
+/// the Finder.
+pub fn mount_point(app: &Path) -> PathBuf {
+    staging_dir(app).join("mnt")
+}
+
+/// Whether a volume is mounted at `mount`: it lies on another device than the folder holding it.
+fn mounted(mount: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (mount.symlink_metadata(), mount.parent().map(Path::symlink_metadata)) {
+        (Ok(m), Some(Ok(parent))) => m.is_dir() && m.dev() != parent.dev(),
+        _ => false,
+    }
+}
+
+/// Unmounts the disk image at `mount`, forcing it if a plain detach fails (something still has a
+/// file open in it). What is left is for `clear_staging`, which never deletes into a mounted
+/// volume.
+fn detach(mount: &Path) {
+    let plain = Command::new(HDIUTIL).args(["detach", "-quiet"]).arg(mount).output();
+    if !plain.is_ok_and(|o| o.status.success()) {
+        let _ = Command::new(HDIUTIL).args(["detach", "-quiet", "-force"]).arg(mount).output();
+    }
 }
 
 /// The SHA-256 of the file as lowercase hex.
@@ -235,6 +263,15 @@ fn put_back_strays(app: &Path) -> Result<(), String> {
 /// old copy whose place is taken.
 fn clear_staging(app: &Path) -> Result<(), String> {
     put_back_strays(app)?;
+    // A disk image left mounted by a Track that quit while preparing: deleting into it would fail
+    // (it is read-only) or, worse, recurse into another volume.
+    let mount = mount_point(app);
+    if mounted(&mount) {
+        detach(&mount);
+        if mounted(&mount) {
+            return Err(format!("ダウンロードしたファイルを取り外せませんでした（{}）。", mount.display()));
+        }
+    }
     let staging = staging_dir(app);
     let entries = match std::fs::read_dir(&staging) {
         Ok(entries) => entries,
@@ -256,35 +293,61 @@ fn begin(app: &Path) -> Result<(), String> {
     put_back_strays(app).inspect_err(|_| end_session())
 }
 
-/// Verifies `zip` against `digest`, unpacks it into the staging folder beside `app`, and
-/// checks the bundle, holding the update session (taken here if not yet). The zip is always
-/// deleted. On failure the staging folder is emptied and removed (except an old app that
+/// Verifies the disk image `dmg` against `digest`, copies its Track.app into the staging folder
+/// beside `app`, and checks the bundle, holding the update session (taken here if not yet). The
+/// disk image is always unmounted and deleted. On failure the staging folder is emptied and removed (except an old app that
 /// cannot go back to its place) and the session released; while another Track holds the
 /// folder, nothing in it is touched.
-pub fn prepare(app: &Path, version: &str, digest: &str, zip: &Path) -> Result<(), String> {
-    let result = begin(app).and_then(|()| unpack(app, version, digest, zip));
+pub fn prepare(app: &Path, version: &str, digest: &str, dmg: &Path) -> Result<(), String> {
+    let result = begin(app).and_then(|()| unpack(app, version, digest, dmg));
     if result.is_err() && holds_session(app) {
         if clear_staging(app).is_ok() {
             let _ = std::fs::remove_dir(staging_dir(app));
         }
         end_session();
     }
-    let _ = std::fs::remove_file(zip);
+    let _ = std::fs::remove_file(dmg);
     result
 }
 
-fn unpack(app: &Path, version: &str, digest: &str, zip: &Path) -> Result<(), String> {
-    if !sha256_hex(zip)?.eq_ignore_ascii_case(digest) {
+fn unpack(app: &Path, version: &str, digest: &str, dmg: &Path) -> Result<(), String> {
+    if !sha256_hex(dmg)?.eq_ignore_ascii_case(digest) {
         return Err("ダウンロードしたファイルが壊れています（ハッシュが合いません）。".to_string());
     }
-    let staging = staging_dir(app);
     // Leftovers of an earlier attempt must not mix into this one.
     clear_staging(app)?;
-    let output = Command::new(DITTO).args(["-x", "-k"]).arg(zip).arg(&staging).output().map_err(|e| format!("ダウンロードしたファイルを展開できませんでした: {e}"))?;
+    let mount = mount_point(app);
+    std::fs::create_dir_all(&mount).map_err(|e| format!("作業用のフォルダを作れませんでした: {e}"))?;
+    let output = Command::new(HDIUTIL)
+        .args(["attach", "-quiet", "-nobrowse", "-readonly", "-noautoopen", "-mountpoint"])
+        .arg(&mount)
+        .arg(dmg)
+        .output()
+        .map_err(|e| format!("ダウンロードしたファイルを開けませんでした: {e}"))?;
     if !output.status.success() {
-        return Err(format!("ダウンロードしたファイルを展開できませんでした。\n\n{}", command_error(&output)));
+        let _ = std::fs::remove_dir(&mount);
+        return Err(format!("ダウンロードしたファイルを開けませんでした。\n\n{}", command_error(&output)));
     }
+    let copied = copy_app_out(&mount, &staged_app(app));
+    detach(&mount);
+    if !mounted(&mount) {
+        let _ = std::fs::remove_dir(&mount);
+    }
+    copied?;
     check_bundle(&staged_app(app), version)
+}
+
+/// Copies the Track.app at the top of the mounted disk image to `to`.
+fn copy_app_out(mount: &Path, to: &Path) -> Result<(), String> {
+    let from = mount.join("Track.app");
+    if !from.is_dir() {
+        return Err("ダウンロードしたファイルに Track.app がありません。".to_string());
+    }
+    let output = Command::new(DITTO).arg(&from).arg(to).output().map_err(|e| format!("Track.app を写せませんでした: {e}"))?;
+    if !output.status.success() {
+        return Err(format!("Track.app を写せませんでした。\n\n{}", command_error(&output)));
+    }
+    Ok(())
 }
 
 /// Held while an update is prepared or swapped in, so the two never overlap whatever the window
@@ -302,16 +365,16 @@ pub(crate) fn busy() -> Option<MutexGuard<'static, ()>> {
     }
 }
 
-/// Downloads the release's zip and prepares it beside `app`. Without a hash from GitHub there
+/// Downloads the release's disk image and prepares it beside `app`. Without a hash from GitHub there
 /// is nothing to check the download against, so nothing is downloaded. While another preparation
 /// runs, here or in another Track, it refuses at once rather than share its download and
 /// staging folder.
 pub fn download_and_prepare(release: &Release, app: &Path) -> Result<(), String> {
-    let digest = zip_digest(release).ok_or_else(|| "リリースにハッシュがないため、アップデートできません。".to_string())?;
+    let digest = dmg_digest(release).ok_or_else(|| "リリースにハッシュがないため、アップデートできません。".to_string())?;
     let _busy = busy().ok_or_else(|| "アップデートの準備中です。".to_string())?;
     begin(app)?;
-    let zip = download_zip(&release.version).inspect_err(|_| end_session())?;
-    prepare(app, &release.version, digest, &zip)
+    let dmg = download_dmg(&release.version).inspect_err(|_| end_session())?;
+    prepare(app, &release.version, digest, &dmg)
 }
 
 /// Where the old app waits during the swap: inside the staging folder under its own name, so it

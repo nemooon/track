@@ -1,6 +1,6 @@
-//! 「アップデートを確認…」: the newest release on GitHub and its files (the Mac zip, the Windows
-//! installer), downloaded with the system's curl; nothing of the user's data is sent. Putting the
-//! Mac zip in place of Track.app is `self_update`.
+//! 「アップデートを確認…」: the newest release on GitHub and its files (the Mac disk image, the
+//! Windows installer), downloaded with the system's curl; nothing of the user's data is sent.
+//! Putting the Track.app from the disk image in place is `self_update`.
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -46,15 +46,16 @@ fn parse_asset(v: &serde_json::Value) -> Option<Asset> {
     Some(Asset { name, digest })
 }
 
-/// The name of the release's zip of the Mac app.
-pub fn zip_name(version: &str) -> String {
-    format!("Track-{version}.zip")
-}
+/// The release's disk image of the Mac app (the same name in every release, so
+/// `releases/latest/download/Track.dmg` is always the newest).
+pub const DMG_NAME: &str = "Track.dmg";
 
-/// The SHA-256 (lowercase hex) GitHub reports for the release's zip, if it reports one.
-pub fn zip_digest(release: &Release) -> Option<&str> {
-    let name = zip_name(&release.version);
-    release.assets.iter().find(|a| a.name == name)?.digest.as_deref()
+/// The release's Windows installer, named the same way.
+pub const INSTALLER_NAME: &str = "Track-setup.exe";
+
+/// The SHA-256 (lowercase hex) GitHub reports for the release's disk image, if it reports one.
+pub fn dmg_digest(release: &Release) -> Option<&str> {
+    release.assets.iter().find(|a| a.name == DMG_NAME)?.digest.as_deref()
 }
 
 /// Whether `candidate` is a later version than `current`: numbers compared as numbers, and a
@@ -126,12 +127,12 @@ pub fn current_app_bundle() -> Option<PathBuf> {
 /// `TRACK_UPDATE_DOWNLOAD_BASE` (a folder URL, `file:///…` too) replaces GitHub, to try an
 /// update with a locally built installer (docs/DEVELOPMENT.md).
 pub fn installer_url(version: &str) -> String {
-    release_file_url(version, &format!("Track-{version}-setup.exe"))
+    release_file_url(version, INSTALLER_NAME)
 }
 
-/// The release's zip of the Mac app; `TRACK_UPDATE_DOWNLOAD_BASE` replaces GitHub as above.
-pub fn zip_url(version: &str) -> String {
-    release_file_url(version, &zip_name(version))
+/// The release's disk image of the Mac app; `TRACK_UPDATE_DOWNLOAD_BASE` replaces GitHub as above.
+pub fn dmg_url(version: &str) -> String {
+    release_file_url(version, DMG_NAME)
 }
 
 /// `file` in the release's download folder (or in `TRACK_UPDATE_DOWNLOAD_BASE`).
@@ -142,23 +143,23 @@ fn release_file_url(version: &str, file: &str) -> String {
     }
 }
 
-/// Where this process downloads the zip for `version`: in the temp folder, under a name with
-/// the process id, so two Tracks updating to the same version at once (copies in different
+/// Where this process downloads the disk image for `version`: in the temp folder, under a name
+/// with the process id, so two Tracks updating to the same version at once (copies in different
 /// folders) never share a download.
-pub(crate) fn zip_download_path(version: &str) -> PathBuf {
-    std::env::temp_dir().join(format!("Track-{version}-{}.zip", std::process::id()))
+pub(crate) fn dmg_download_path(version: &str) -> PathBuf {
+    std::env::temp_dir().join(format!("Track-{version}-{}.dmg", std::process::id()))
 }
 
-/// Downloads the zip for `version` to the temp folder (`zip_download_path`). What it holds is
-/// not checked here.
-pub fn download_zip(version: &str) -> Result<PathBuf, String> {
-    let path = zip_download_path(version);
-    let partial = path.with_extension("zip.part");
+/// Downloads the disk image for `version` to the temp folder (`dmg_download_path`). What it
+/// holds is not checked here.
+pub fn download_dmg(version: &str) -> Result<PathBuf, String> {
+    let path = dmg_download_path(version);
+    let partial = path.with_extension("dmg.part");
     let _ = std::fs::remove_file(&partial);
     let output = crate::fsx::no_console(&mut Command::new(CURL))
         .args(["-fsSL", "--max-time", "600", "-o"])
         .arg(&partial)
-        .arg(zip_url(version))
+        .arg(dmg_url(version))
         .output()
         .map_err(|e| format!("アップデートをダウンロードできませんでした: {e}"))?;
     if !output.status.success() {
