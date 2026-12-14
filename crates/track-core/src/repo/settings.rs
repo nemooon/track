@@ -24,6 +24,11 @@ pub fn parse_report_copy_formats(raw: &str) -> Vec<ReportCopyFormat> {
     if agg.is_empty() { default_report_copy_formats() } else { agg }
 }
 
+/// The sample wording a new DB starts with for candidate titles.
+pub const DEFAULT_TITLE_GUIDE: &str = "社外の人が読んで分かる言葉で書く。社内の略語や作業中の呼び名は使わない。「〇〇の実装」「〇〇の調査」のように、何をしたかで終える。30文字以内。";
+/// The sample wording a new DB starts with for candidate memos.
+pub const DEFAULT_MEMO_GUIDE: &str = "あとで自分が思い出せるように、やったことと決めたことを箇条書きで2〜4行。1行は40文字まで。課題番号やファイル名は残す。";
+
 fn invalid(message: &str) -> CoreError {
     CoreError::code_msg("invalid_input", message)
 }
@@ -107,6 +112,29 @@ impl Db {
             }
             None => None,
         };
+        let title_guide = match &patch.candidate_title_guide {
+            Some(t) => {
+                let t = t.trim().to_string();
+                if t.is_empty() {
+                    return Err(invalid("タイトルの書き方を入力してください。"));
+                }
+                if len16(&t) > 2_000 {
+                    return Err(invalid("タイトルの書き方は2,000文字以内にしてください。"));
+                }
+                Some(t)
+            }
+            None => None,
+        };
+        let memo_guide = match &patch.candidate_memo_guide {
+            Some(t) => {
+                let t = t.trim().to_string();
+                if len16(&t) > 2_000 {
+                    return Err(invalid("メモの書き方は2,000文字以内にしてください。"));
+                }
+                Some(t)
+            }
+            None => None,
+        };
         let formats = match &patch.report_copy_formats {
             Some(fs) => {
                 if fs.is_empty() || fs.len() > 20 {
@@ -140,13 +168,19 @@ impl Db {
         if let Some(v) = &formats {
             tx.execute(r#"UPDATE "Settings" SET reportCopyFormats = ?1"#, [serde_json::to_string(v).unwrap()])?;
         }
+        if let Some(v) = &title_guide {
+            tx.execute(r#"UPDATE "Settings" SET candidateTitleGuide = ?1"#, [v])?;
+        }
+        if let Some(v) = &memo_guide {
+            tx.execute(r#"UPDATE "Settings" SET candidateMemoGuide = ?1"#, [v])?;
+        }
         tx.commit()?;
         self.settings()
     }
 
     pub fn settings(&self) -> Result<Settings> {
         Ok(self.conn().query_row(
-            r#"SELECT workStart, workEnd, workDays, weeklyReportTemplate, reportCopyFormats FROM "Settings" LIMIT 1"#,
+            r#"SELECT workStart, workEnd, workDays, weeklyReportTemplate, reportCopyFormats, candidateTitleGuide, candidateMemoGuide FROM "Settings" LIMIT 1"#,
             [],
             |r| {
                 let days: String = r.get(2)?;
@@ -157,6 +191,8 @@ impl Db {
                     work_days: days.split(',').filter_map(|d| d.trim().parse().ok()).collect(),
                     weekly_report_template: r.get(3)?,
                     report_copy_formats: parse_report_copy_formats(&formats),
+                    candidate_title_guide: r.get(5)?,
+                    candidate_memo_guide: r.get(6)?,
                 })
             },
         )?)

@@ -1,7 +1,8 @@
 //! Saved candidates and the folder → project memory.
 use crate::ai_registration::AiRegistrationInput;
 use crate::error::{CoreError, Result};
-use crate::model::{Candidate, NewEntry, TimeEntry};
+use crate::candidates::Name;
+use crate::model::{Candidate, CandidateName, NewEntry, TimeEntry};
 use crate::prepare::{Interval, QUARTER_MS, subtract_coverage};
 use crate::{Db, ids, time};
 use chrono::{DateTime, Utc};
@@ -16,6 +17,15 @@ pub struct NewCandidateWindow {
     pub folder: Option<String>,
     pub provisional_title: Option<String>,
     pub slices: Vec<(DateTime<Utc>, DateTime<Utc>)>,
+}
+
+/// One conversation's stretch that a candidate draws on.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NamingWindow {
+    pub source: String,
+    pub session_id: String,
+    pub start: DateTime<Utc>,
+    pub end: DateTime<Utc>,
 }
 
 /// The folder a project is remembered under: without a trailing separator, and with a Claude
@@ -40,8 +50,8 @@ pub fn folder_label(folder: &str) -> String {
 
 /// Joins neighbours into one candidate: slices that touch, come from the same folder and are
 /// both saved (or both still open). One piece of work spread over several conversations in a
-/// repository reads as one block. It keeps the first one's conversation; the titles are listed
-/// once each. `candidates` come earliest first.
+/// repository reads as one block. It keeps the first one's conversation and lists the others in
+/// `more_sessions`, each once; the titles are listed once each. `candidates` come earliest first.
 pub fn merge_neighbours(candidates: Vec<Candidate>) -> Vec<Candidate> {
     merge_neighbours_within(candidates, &[])
 }
@@ -71,6 +81,36 @@ pub fn merge_neighbours_within(candidates: Vec<Candidate>, cuts: &[i64]) -> Vec<
     out
 }
 
+/// The key a candidate's name is stored under: its slice ids, sorted and joined by `,`. `None`
+/// while the candidate is still open (nothing is saved to key it by).
+pub fn name_key(c: &Candidate) -> Option<String> {
+    let first = c.id.as_ref()?;
+    let mut ids: Vec<&str> = std::iter::once(first).chain(&c.more_ids).map(String::as_str).collect();
+    ids.sort_unstable();
+    Some(ids.join(","))
+}
+
+/// The project a candidate is registered to in bulk, and whether it is the AI's guess: its
+/// folder's project, else the project the AI guessed when `live` (in the list, not archived) says
+/// it is still there.
+pub fn bulk_project(c: &Candidate, live: impl Fn(&str) -> bool) -> Option<(String, bool)> {
+    if let Some(p) = &c.project_id {
+        return Some((p.clone(), false));
+    }
+    let guess = c.name.as_ref()?.guessed_project_id.as_ref()?;
+    live(guess).then(|| (guess.clone(), true))
+}
+
+/// Ready to be registered in bulk: saved, named, not flagged, and with a project (`bulk_project`:
+/// the folder's, or the AI's guess of a live project).
+pub fn bulk_ready(c: &Candidate, live: impl Fn(&str) -> bool) -> bool {
+    c.id.is_some() && c.name.as_ref().is_some_and(|n| !n.flagged) && bulk_project(c, live).is_some()
+}
+
+/// What `Db::register_ready_candidates` did: the entries made, and (title, reason) for each
+/// candidate that could not be registered.
+pub type BulkRegistration = (Vec<TimeEntry>, Vec<(String, String)>);
+
 fn gone() -> CoreError {
     CoreError::code_msg("candidate_gone", "この候補はもうありません。")
 }
@@ -84,6 +124,14 @@ impl Db {
     pub fn folder_project(&self, folder: &str) -> Result<Option<String>> {
         let row: Option<Option<String>> = self.conn().query_row(r#"SELECT projectId FROM "FolderProject" WHERE folder = ?1"#, [folder], |r| r.get(0)).optional()?;
         Ok(row.flatten())
+    }
+
+    /// The project a candidate from `folder` gets: `folder_project`, unless that project is
+    /// archived (then none, as the projects shown for a candidate leave archived ones out).
+    pub fn candidate_project(&self, folder: &str) -> Result<Option<String>> {
+        let Some(id) = self.folder_project(folder)? else { return Ok(None) };
+        let live: Option<i64> = self.conn().query_row(r#"SELECT 1 FROM "Project" WHERE id = ?1 AND archived = 0"#, [&id], |r| r.get(0)).optional()?;
+        Ok(live.map(|_| id))
     }
 
     pub fn set_folder_project(&mut self, folder: &str, project_id: &str) -> Result<()> {
@@ -130,6 +178,27 @@ impl Db {
         Ok(learnt)
     }
 
+    /// The windows the given slices belong to, each once, earliest first.
+    pub fn candidate_windows(&self, slice_ids: &[String]) -> Result<Vec<NamingWindow>> {
+        let mut st = self.conn().prepare(
+            r#"SELECT w.source, w.sessionId, w.windowStart, w.windowEnd FROM "CandidateSlice" s JOIN "CandidateWindow" w ON w.id = s.windowId WHERE s.id = ?1"#,
+        )?;
+        let mut out: Vec<NamingWindow> = Vec::new();
+        for id in slice_ids {
+            let row: Option<(String, String, String, String)> = st.query_row([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).optional()?;
+            if let Some((source, session_id, a, b)) = row
+                && let (Some(start), Some(end)) = (time::from_db(&a), time::from_db(&b))
+            {
+                let w = NamingWindow { source, session_id, start, end };
+                if !out.contains(&w) {
+                    out.push(w);
+                }
+            }
+        }
+        out.sort_by(|a, b| (a.start, &a.source, &a.session_id).cmp(&(b.start, &b.source, &b.session_id)));
+        Ok(out)
+    }
+
     /// Keys of the windows already saved that start inside [from, to): (source, sessionId, windowStart).
     pub fn saved_windows(&self, from: DateTime<Utc>, to: DateTime<Utc>) -> Result<Vec<(String, String, DateTime<Utc>)>> {
         let mut st = self.conn().prepare(r#"SELECT source, sessionId, windowStart FROM "CandidateWindow" WHERE windowStart >= ?1 AND windowStart < ?2 ORDER BY windowStart"#)?;
@@ -142,6 +211,44 @@ impl Db {
         let mut st = self.conn().prepare(r#"SELECT start, "end" FROM "CandidateSlice" WHERE start < ?1 AND "end" > ?2 ORDER BY start"#)?;
         let rows: Vec<(String, String)> = st.query_map([time::to_db(to), time::to_db(from)], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<std::result::Result<_, _>>()?;
         Ok(rows.into_iter().filter_map(|(s, e)| both(s, e)).collect())
+    }
+
+    /// Stores the name for `key`, replacing any earlier one and clearing the failure count.
+    pub fn save_candidate_name(&mut self, key: &str, name: &Name) -> Result<()> {
+        self.ensure_writable()?;
+        self.conn().execute(
+            r#"INSERT INTO "CandidateName"(key, title, memo, guessedProjectId, flagged, failures, updatedAt) VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6)
+               ON CONFLICT(key) DO UPDATE SET title = excluded.title, memo = excluded.memo, guessedProjectId = excluded.guessedProjectId,
+                 flagged = excluded.flagged, failures = 0, updatedAt = excluded.updatedAt"#,
+            params![key, name.title, name.memo, name.project_id, name.flagged, time::to_db(Utc::now())],
+        )?;
+        Ok(())
+    }
+
+    /// Counts one failed naming request for `key`.
+    pub fn note_naming_failure(&mut self, key: &str) -> Result<()> {
+        self.ensure_writable()?;
+        self.conn().execute(
+            r#"INSERT INTO "CandidateName"(key, failures, updatedAt) VALUES (?1, 1, ?2)
+               ON CONFLICT(key) DO UPDATE SET failures = failures + 1, updatedAt = excluded.updatedAt"#,
+            params![key, time::to_db(Utc::now())],
+        )?;
+        Ok(())
+    }
+
+    /// Puts the stored name and failure count on each saved candidate that has them.
+    pub fn attach_names(&self, candidates: &mut [Candidate]) -> Result<()> {
+        let mut st = self.conn().prepare(r#"SELECT title, memo, guessedProjectId, flagged, failures FROM "CandidateName" WHERE key = ?1"#)?;
+        for c in candidates {
+            let Some(key) = name_key(c) else { continue };
+            type Row = (Option<String>, Option<String>, Option<String>, bool, u32);
+            let row: Option<Row> = st.query_row([&key], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).optional()?;
+            if let Some((title, memo, guessed_project_id, flagged, failures)) = row {
+                c.name = title.map(|title| CandidateName { title, memo, guessed_project_id, flagged });
+                c.naming_failures = failures;
+            }
+        }
+        Ok(())
     }
 
     /// What is taken of [start, end) for a slice of this conversation: the entries there now,
@@ -243,7 +350,8 @@ impl Db {
         Ok(())
     }
 
-    /// The slices still waiting in [from, to), earliest first, with the folder's project filled in.
+    /// The slices still waiting in [from, to), earliest first, with the folder's project filled in
+    /// (`candidate_project`).
     /// Time an entry now covers, or that was registered for the slice's conversation, is cut
     /// away; a slice that splits in two shows its first part.
     pub fn saved_candidates(&self, from: DateTime<Utc>, to: DateTime<Utc>) -> Result<Vec<Candidate>> {
@@ -264,10 +372,10 @@ impl Db {
             let Some(first) = free.first() else { continue };
             let (Some(start), Some(end)) = (DateTime::from_timestamp_millis(first.start), DateTime::from_timestamp_millis(first.end)) else { continue };
             let project = match &folder {
-                Some(f) => self.folder_project(f)?,
+                Some(f) => self.candidate_project(f)?,
                 None => None,
             };
-            out.push(Candidate { id: Some(id), more_ids: vec![], more_sessions: vec![], source, session_id, start, end, folder, provisional_title, project_id: project });
+            out.push(Candidate { id: Some(id), more_ids: vec![], more_sessions: vec![], source, session_id, start, end, folder, provisional_title, project_id: project, name: None, naming_failures: 0 });
         }
         out.sort_by_key(|c| c.start);
         Ok(out)
@@ -277,9 +385,15 @@ impl Db {
     /// `input` as edited, and remembers its project for their folder. An entry already on that
     /// time refuses it; so does a slice that is no longer waiting. Either way nothing changes.
     pub fn register_candidate(&mut self, ids: &[String], input: NewEntry) -> Result<TimeEntry> {
+        self.register_candidate_as(ids, input, true)
+    }
+
+    /// `register_candidate`; with `teach` false the folder does not learn the project (a guess
+    /// of the AI registered in bulk, which nobody looked at).
+    pub fn register_candidate_as(&mut self, ids: &[String], input: NewEntry, teach: bool) -> Result<TimeEntry> {
         self.ensure_writable()?;
         self.conn().execute_batch("BEGIN IMMEDIATE")?;
-        let result = self.register_candidate_locked(ids, input);
+        let result = self.register_candidate_locked(ids, input, teach);
         let end = if result.is_ok() { "COMMIT" } else { "ROLLBACK" };
         if let Err(e) = self.conn().execute_batch(end) {
             let _ = self.conn().execute_batch("ROLLBACK");
@@ -288,7 +402,7 @@ impl Db {
         result
     }
 
-    fn register_candidate_locked(&mut self, ids: &[String], input: NewEntry) -> Result<TimeEntry> {
+    fn register_candidate_locked(&mut self, ids: &[String], input: NewEntry, teach: bool) -> Result<TimeEntry> {
         let mut first: Option<(String, String, Option<String>)> = None;
         for id in ids {
             let row: Option<(String, String, Option<String>)> = self
@@ -311,10 +425,31 @@ impl Db {
             self.conn().execute(r#"UPDATE "CandidateSlice" SET state = 'registered', entryId = ?1 WHERE id = ?2"#, params![entry.id, id])?;
         }
         // Registered without a project teaches nothing: the folder keeps what it knew.
-        if let (Some(folder), Some(project)) = (folder, project_id) {
+        if let (true, Some(folder), Some(project)) = (teach, folder, project_id) {
             self.set_folder_project(&folder, &project)?;
         }
         Ok(entry)
+    }
+
+    /// Registers every `bulk_ready` candidate as it stands: the AI's title and memo, the folder's
+    /// project (else the AI's guess, which the folder does not learn), the candidate's time. Each
+    /// one is its own registration, so one that fails (an entry already on its time, a slice
+    /// gone) leaves the others; those come back as (its title, the reason). Candidates that are
+    /// not ready are passed over.
+    pub fn register_ready_candidates(&mut self, candidates: &[Candidate]) -> Result<BulkRegistration> {
+        let live: std::collections::HashSet<String> = self.projects(false)?.into_iter().map(|p| p.id).collect();
+        let is_live = |id: &str| live.contains(id);
+        let (mut made, mut failed) = (Vec::new(), Vec::new());
+        for c in candidates.iter().filter(|c| bulk_ready(c, is_live)) {
+            let (Some(name), Some((project, guessed))) = (&c.name, bulk_project(c, is_live)) else { continue };
+            let ids: Vec<String> = c.id.iter().chain(&c.more_ids).cloned().collect();
+            let input = NewEntry { project_id: Some(project), start: c.start, end: c.end, title: Some(name.title.clone()), note: name.memo.clone(), ..Default::default() };
+            match self.register_candidate_as(&ids, input, !guessed) {
+                Ok(entry) => made.push(entry),
+                Err(e) => failed.push((name.title.clone(), e.to_string())),
+            }
+        }
+        Ok((made, failed))
     }
 
     /// Registers part of a conversation that is still going (nothing of it is saved yet): the

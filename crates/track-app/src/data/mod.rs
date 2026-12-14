@@ -7,7 +7,23 @@ use std::sync::{Arc, Mutex, mpsc};
 use track_core::guard::{data_dir_from_env, dev_guard};
 use track_core::model::*;
 use track_core::ai::{AiMode, provider_from_config};
+use track_core::candidates::{EXCERPT_CHARS, EXCERPT_MESSAGES, Name, NamingRequest};
+use track_core::repo::candidates::NamingWindow;
 use track_core::{CoreError, Db};
+
+/// `name_candidate`: no AI is chosen or it cannot run. Nothing was asked or saved.
+pub const AI_UNAVAILABLE: &str = "ai_unavailable";
+/// `name_candidate`: the settings could not be read, or the name (or the failure) could not be written.
+pub const NOT_SAVED: &str = "naming_not_saved";
+/// `name_candidate`: the conversation had nothing said in the candidate's time. Counted as a failure.
+pub const NOTHING_SAID: &str = "nothing_said";
+
+/// The failures that are the candidate's own (asking again would end the same way): counted, and
+/// given up after two. An AI that could not be asked or did not answer (not logged in, timed out,
+/// offline) is not: the candidate is tried again on a later read.
+fn counts_as_failure(e: &DataError) -> bool {
+    e.code == NOTHING_SAID || e.code == track_core::candidates::UNREADABLE
+}
 
 /// What an AI generation reports while it runs.
 #[derive(Debug, Clone, PartialEq)]
@@ -225,6 +241,18 @@ impl DataClient {
         self.call("register_candidate", move |db| db.register_candidate(&ids, body))
     }
 
+    /// `register_candidate`; with `teach` false the folder does not learn the project (see
+    /// `Db::register_candidate_as`).
+    pub fn register_candidate_as(&self, ids: Vec<String>, body: NewEntry, teach: bool) -> impl Future<Output = DataResult<TimeEntry>> + Send + 'static {
+        self.call("register_candidate", move |db| db.register_candidate_as(&ids, body, teach))
+    }
+
+    /// Registers the named candidates with a known project in one go (see
+    /// `Db::register_ready_candidates`): the entries made, and (title, reason) for each that failed.
+    pub fn register_ready_candidates(&self, candidates: Vec<Candidate>) -> impl Future<Output = DataResult<track_core::repo::candidates::BulkRegistration>> + Send + 'static {
+        self.call("register_ready_candidates", move |db| db.register_ready_candidates(&candidates))
+    }
+
     /// Registers part of a conversation that is still going (see `Db::register_open_candidate`).
     pub fn register_open_candidate(&self, source: String, session_id: String, more: Vec<(String, String)>, folder: Option<String>, body: NewEntry) -> impl Future<Output = DataResult<TimeEntry>> + Send + 'static {
         self.call("register_open_candidate", move |db| db.register_open_candidate(&source, &session_id, &more, folder.as_deref(), body))
@@ -408,6 +436,62 @@ impl DataClient {
         self.call("data_version", |db| db.data_version())
     }
 
+    /// The conversation windows the given slices draw on (what `name_candidate` reads the logs for).
+    pub fn naming_inputs(&self, slice_ids: Vec<String>) -> impl Future<Output = DataResult<Vec<NamingWindow>>> + Send + 'static {
+        self.call("naming_inputs", move |db| db.candidate_windows(&slice_ids))
+    }
+
+    /// Asks the naming AI (`naming_config`) for the candidate's title and memo, on an AI thread
+    /// that reads the excerpt from `files`. The projects to pick from are offered only when the
+    /// candidate's folder has none. With `save`, the name, or one more failure, is stored under
+    /// the candidate's key; only a failure of the candidate's own is counted (`counts_as_failure`).
+    pub fn name_candidate(&self, c: Candidate, files: Vec<(NamingWindow, Vec<PathBuf>)>, save: bool) -> impl Future<Output = DataResult<Name>> + Send + 'static {
+        let config = track_core::config::naming_config(&self.config());
+        // The file is what the settings saved last (the app's state follows it a moment later):
+        // once it says naming is off, nothing is read or sent (and nothing counted).
+        let switched_off = !(config.candidates_enabled && config.candidate_naming);
+        let want_projects = c.project_id.is_none();
+        let inputs = (!switched_off).then(|| {
+            self.call("naming_settings", move |db| {
+                let settings = db.settings()?;
+                let projects = if want_projects { Some(db.projects(false)?.into_iter().map(|p| (p.id, format!("{} / {}", p.client.name, p.name))).collect::<Vec<_>>()) } else { None };
+                Ok((settings, projects))
+            })
+        });
+        let this = self.clone();
+        // The whole request counts as one piece of work in flight (the AI thread included).
+        let pending = crate::pending::Pending::begin();
+        async move {
+            let _pending = pending;
+            let Some(inputs) = inputs else {
+                return Err(DataError { code: AI_UNAVAILABLE.into(), message: "候補の名前付けは切られています。".into() });
+            };
+            // Nothing read means nothing saved either: the caller stops rather than asking again.
+            let (settings, projects) = inputs.await.map_err(|e| DataError { code: NOT_SAVED.into(), message: e.message })?;
+            let (tx, rx) = async_channel::bounded(1);
+            let spawned = std::thread::Builder::new().name("track-ai".into()).spawn(move || {
+                let _ = tx.send_blocking(run_naming(&config, &settings, projects.as_deref(), &files));
+            });
+            let result = match spawned {
+                Ok(_) => rx.recv().await.unwrap_or_else(|_| Err(DataError { code: "generation_failed".into(), message: "AI のスレッドが終了しました。".into() })),
+                Err(e) => Err(DataError { code: "generation_failed".into(), message: e.to_string() }),
+            };
+            let key = track_core::repo::candidates::name_key(&c);
+            let Some(key) = key.filter(|_| save && result.as_ref().map_or_else(counts_as_failure, |_| true)) else { return result };
+            let outcome = result.clone();
+            let saved = this
+                .call("save_candidate_name", move |db| match &outcome {
+                    Ok(name) => db.save_candidate_name(&key, name),
+                    Err(_) => db.note_naming_failure(&key),
+                })
+                .await;
+            match saved {
+                Ok(()) => result,
+                Err(e) => Err(DataError { code: NOT_SAVED.into(), message: e.message }),
+            }
+        }
+    }
+
     /// Runs the configured AI provider on its own thread, streaming progress then one result or error.
     pub fn generate_stream(&self, mode: AiMode, input: String) -> async_channel::Receiver<AiStreamEvent> {
         let (tx, rx) = async_channel::unbounded();
@@ -429,6 +513,22 @@ impl DataClient {
             .expect("ai thread");
         rx
     }
+}
+
+/// One naming request on the AI thread: refuses an AI that cannot run, and an excerpt with
+/// nothing said in it (a failure: the AI is not asked about nothing).
+fn run_naming(config: &AppConfig, settings: &Settings, projects: Option<&[(String, String)]>, files: &[(NamingWindow, Vec<PathBuf>)]) -> DataResult<Name> {
+    let provider = provider_from_config(config);
+    let status = provider.status();
+    if !status.available {
+        return Err(DataError { code: AI_UNAVAILABLE.into(), message: status.detail });
+    }
+    let messages = track_core::candidates::excerpt(files, EXCERPT_MESSAGES, EXCERPT_CHARS);
+    if messages.is_empty() {
+        return Err(DataError { code: NOTHING_SAID.into(), message: "会話の発言が見つかりませんでした。".into() });
+    }
+    let req = NamingRequest { messages: &messages, title_guide: &settings.candidate_title_guide, memo_guide: &settings.candidate_memo_guide, projects };
+    track_core::candidates::name_candidate(provider.as_ref(), &req).map_err(DataError::from)
 }
 
 #[cfg(test)]

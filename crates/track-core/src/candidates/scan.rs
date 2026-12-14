@@ -21,6 +21,13 @@ pub struct LogScanner {
 }
 
 impl LogScanner {
+    /// The log files read so far for a conversation, in path order.
+    pub fn files_of(&self, source: Source, session_id: &str) -> Vec<PathBuf> {
+        let mut out: Vec<PathBuf> = self.files.iter().filter(|(_, c)| c.source == source && c.facts.as_ref().is_some_and(|f| f.id == session_id)).map(|(p, _)| p.clone()).collect();
+        out.sort();
+        out
+    }
+
     /// (source, conversation id, work folder) of every log there is, whatever its age: what the
     /// folders' projects are learnt from (`Db::learn_folder_projects`). Answered the first time
     /// only (`None` after that): the past does not change while the app runs.

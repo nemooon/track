@@ -110,7 +110,7 @@ pub(crate) fn walk(dir: &Path) -> Vec<PathBuf> {
     out
 }
 
-fn timestamp_ms(item: &Value) -> Option<i64> {
+pub(crate) fn timestamp_ms(item: &Value) -> Option<i64> {
     item.get("timestamp").and_then(Value::as_str).and_then(parse_ms)
 }
 
@@ -130,7 +130,7 @@ pub fn is_automated(source: Source, records: &[Value]) -> bool {
 }
 
 /// The text parts of a message's content (a string, or parts carrying `text`).
-fn content_text(content: Option<&Value>) -> String {
+pub(crate) fn content_text(content: Option<&Value>) -> String {
     match content {
         Some(Value::String(s)) => s.clone(),
         Some(Value::Array(parts)) => parts.iter().filter_map(|p| p.get("text").and_then(Value::as_str)).collect::<Vec<_>>().join("\n"),
@@ -141,6 +141,11 @@ fn content_text(content: Option<&Value>) -> String {
 /// Something the user typed: not a tool result, and not text the tool put in for them
 /// (commands, reminders and context blocks start with `<`).
 pub fn is_user_utterance(source: Source, item: &Value) -> bool {
+    user_utterance_text(source, item).is_some()
+}
+
+/// What the user typed in this record (trimmed), by the rule of `is_user_utterance`.
+pub(crate) fn user_utterance_text(source: Source, item: &Value) -> Option<String> {
     let ty = item.get("type").and_then(Value::as_str);
     let payload = item.get("payload");
     let ptype = payload.and_then(|p| p.get("type")).and_then(Value::as_str);
@@ -153,10 +158,27 @@ pub fn is_user_utterance(source: Source, item: &Value) -> bool {
         Source::Claude if ty == Some("user") && item.get("isMeta") != Some(&Value::Bool(true)) && item.get("isSidechain") != Some(&Value::Bool(true)) => {
             content_text(item.get("message").and_then(|m| m.get("content")))
         }
-        _ => return false,
+        _ => return None,
     };
     let text = text.trim();
-    !text.is_empty() && !text.starts_with('<') && !text.starts_with("Caveat:")
+    (!text.is_empty() && !text.starts_with('<') && !text.starts_with("Caveat:")).then(|| text.to_string())
+}
+
+/// What the AI said in this record: its text parts (trimmed), without tool calls.
+pub(crate) fn assistant_text(source: Source, item: &Value) -> Option<String> {
+    let ty = item.get("type").and_then(Value::as_str);
+    let payload = item.get("payload");
+    let ptype = payload.and_then(|p| p.get("type")).and_then(Value::as_str);
+    let text = match source {
+        Source::Codex if ty == Some("event_msg") && ptype == Some("agent_message") => content_text(payload.and_then(|p| p.get("message"))),
+        Source::Codex if ty == Some("response_item") && ptype == Some("message") && payload.and_then(|p| p.get("role")).and_then(Value::as_str) == Some("assistant") => {
+            content_text(payload.and_then(|p| p.get("content")))
+        }
+        Source::Claude if ty == Some("assistant") && item.get("isSidechain") != Some(&Value::Bool(true)) => content_text(item.get("message").and_then(|m| m.get("content"))),
+        _ => return None,
+    };
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.to_string())
 }
 
 /// The conversation's title as Claude Code's app shows it (the last one set).

@@ -23,6 +23,7 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
     ("0016_ai_operation.sql", include_str!("../../../database/migrations/0016_ai_operation.sql")),
     ("0017_leave_and_direct.sql", include_str!("../../../database/migrations/0017_leave_and_direct.sql")),
     ("0018_candidates.sql", include_str!("../../../database/migrations/0018_candidates.sql")),
+    ("0019_candidate_naming.sql", include_str!("../../../database/migrations/0019_candidate_naming.sql")),
 ];
 
 pub struct MigrationState {
