@@ -38,7 +38,7 @@ Mac のための稼働記録アプリです。空いた時間に予定のよう�
 
 ## インストール
 
-1. [Track.dmg をダウンロード](https://github.com/nemooon/track/releases/latest/download/Track.dmg)します
+1. [Track_0.8.2.dmg をダウンロード](https://github.com/nemooon/track/releases/download/v0.8.2/Track_0.8.2.dmg)します
 2. ダウンロードした DMG を開き、Track をアプリケーションフォルダへドラッグします
 3. アプリケーションフォルダの Track を開きます
 
