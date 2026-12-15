@@ -51,9 +51,9 @@ xattr -dr com.apple.quarantine /Applications/Track.app
 
 ### Windows（β版）
 
-> **配布準備中です。** Windows 用のインストーラーは、まだ [Releases](https://github.com/nemooon/track/releases) にありません（今あるのは Mac 用だけです）。以下は公開後の手順です。
+> **β版です。** 気づいたことがあれば [Issues](https://github.com/nemooon/track/issues) で教えてください。
 
-Windows 10／11（64 ビット）で動きます。公開後は Releases からインストーラー（`Track-setup.exe`）をダウンロードして開きます。管理者の権限なしで `%LOCALAPPDATA%\Programs\Track` に入ります。スタートメニューに Track ができ、`track-cli` を PATH に足せます。
+Windows 10／11（64 ビット）で動きます。[Track-setup.exe をダウンロード](https://github.com/nemooon/track/releases/latest/download/Track-setup.exe)して開きます。管理者の権限なしで `%LOCALAPPDATA%\Programs\Track` に入ります。スタートメニューに Track ができ、`track-cli` を PATH に足せます。
 
 Track は署名をしていないため、初回は Windows の SmartScreen（知らないアプリを止める画面）が「Windows によって PC が保護されました」と出します。「詳細情報」を押し、「実行」を押すと起動できます。
 
