@@ -353,7 +353,7 @@ fn the_background_dots_leave_room_for_the_days_and_labels() {
     assert!(dot(-2, 3) && dot(53, 3), "beside the graph");
     assert!(!dot(4, -1), "a month name");
     assert!(dot(3, -1) && dot(5, -1) && dot(-1, -1), "beside a month name");
-    assert!(dot(4, -2) && dot(4, 7), "above and below");
+    assert!(dot(4, 7), "below the days");
     assert!(!has_backdrop_dot(5, -1, 53, &[4], 9., 0.), "a name covers its neighbours in a narrow window");
 }
 

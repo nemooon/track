@@ -22,6 +22,8 @@ const WEEKDAYS: [&str; 7] = ["日", "月", "火", "水", "木", "金", "土"];
 const GAP: f32 = 3.;
 /// The room left and right of the graph (`px_3`).
 const PADDING: f32 = 12.;
+/// The room above the month names. Below the days it is a whole row of background dots.
+const PADDING_TOP: f32 = 4.;
 /// The largest a cell grows (without its gap), so the graph stays low in a wide window, which
 /// shows more weeks instead.
 pub const MAX_SIDE: f32 = 14.;
@@ -132,7 +134,7 @@ fn backdrop(slot: f32, weeks: i32, months: std::rc::Rc<[i32]>, color: gpui::Hsla
             let d = snap(slot * EMPTY_DOT);
             let right = f32::from(window.viewport_size().width);
             for col in (-x0 / slot).floor() as i32..=((right - x0) / slot).ceil() as i32 {
-                for row in (-2..=7).filter(|row| has_backdrop_dot(col, *row, weeks, &months, slot, moved)) {
+                for row in (-1..=7).filter(|row| has_backdrop_dot(col, *row, weeks, &months, slot, moved)) {
                     let at = |start: f32, i: i32| px(snap(start + (i as f32 + 0.5) * slot - d / 2.));
                     let dot = gpui::Bounds::new(gpui::point(at(x0, col), at(y0, row)), gpui::size(px(d), px(d)));
                     window.paint_quad(gpui::fill(dot, color).corner_radii(px(d / 2.)));
@@ -362,7 +364,8 @@ impl ReportsView {
                 .flex_shrink_0()
                 .overflow_hidden()
                 .px_3()
-                .py(px(slot))
+                .pt(px(PADDING_TOP))
+                .pb(px(slot))
                 .border_b_1()
                 .border_color(p.border)
                 .child(div().w(px(slot)).flex_none().flex().flex_col().pt(px(slot)).children(WEEKDAYS.iter().map(|w| label(w))))
