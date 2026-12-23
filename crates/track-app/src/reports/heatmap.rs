@@ -1,10 +1,9 @@
 //! The activity heatmap between the filters and the table: GitHub's contributions graph, one
 //! column per Sunday-start week and one row per weekday, across the full width: 53 weeks, their
 //! dots growing with the window up to a largest size, then more weeks. The period's week is in the
-//! middle; a band behind
-//! the dots marks the report's period. A day is a dot: its size is its hours (with the filters),
-//! its colour a mix of the two projects (clients, tags) it went to most. Clicking a day moves the
-//! report to the period that holds it.
+//! middle; a band behind the dots marks the report's period. A day is a dot: its size is its hours
+//! (with the filters), its colour the project's (client's, tag's) it went to most. Clicking a day
+//! moves the report to the period that holds it.
 //!
 //! Everything sits on one grid of slots: the weekday names take the column left of the days and the
 //! month names the row above them, each centred on a grid point. The dot of an empty day repeats
@@ -145,6 +144,15 @@ fn backdrop(slot: f32, weeks: i32, months: std::rc::Rc<[i32]>, color: gpui::Hsla
     .size_full()
 }
 
+/// A day's colour: that of what it went to most, in the heatmap's tone. Time without a share (a
+/// filter for 「タグなし」 by tag) is grey, like its missing row.
+pub fn dot_color(day: &HeatDay, p: &Palette) -> gpui::Hsla {
+    if day.minutes <= 0 {
+        return p.heat_empty;
+    }
+    in_tone(hex(day.shares.first().map_or(NO_PROJECT, |s| s.color.as_str())), p.heat_tone).into()
+}
+
 /// How many weeks fill a window `width` wide: 53, or as many of the largest slots as fit beside
 /// the weekday names.
 pub fn weeks_for_width(width: f32) -> i64 {
@@ -263,13 +271,7 @@ impl ReportsView {
                 let date = d.format(if d.year() == today.year() { "%-m/%-d" } else { "%Y/%-m/%-d" });
                 let title = format!("{date}（{}） {}", WEEKDAYS[wd], crate::core::time::format_duration(day.minutes, style));
                 let lines = share_lines(day);
-                let parts: Vec<_> = day.shares.iter().map(|s| (hex(&s.color), s.minutes)).collect();
-                // Time without a share (a filter for 「タグなし」 by tag) is grey, like its missing row.
-                let color = match day.minutes {
-                    m if m <= 0 => p.heat_empty,
-                    m => blend(&parts, p.heat_tone).or_else(|| blend(&[(hex(NO_PROJECT), m)], p.heat_tone)).map_or(p.heat_empty, Into::into),
-                };
-                let dot = div().debug_selector(move || sel.clone()).size(px(slot * dot_ratio(day.minutes))).rounded_full().bg(color);
+                let dot = div().debug_selector(move || sel.clone()).size(px(slot * dot_ratio(day.minutes))).rounded_full().bg(dot_color(day, &p));
                 let target = band_opacity(active, picked);
                 // The band is one piece per day: pieces touch, and only its outer corners are round.
                 let shape = if active {

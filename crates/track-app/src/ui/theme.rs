@@ -40,10 +40,8 @@ pub struct Tone {
 /// How much of a colour's own distance from the tone's lightness is kept: orange and brown share a
 /// hue, and would become the same colour without it.
 const KEEP_LIGHTNESS: f32 = 1. / 3.;
-/// The least chroma a mix keeps, as a share of its colours' own.
-const MIN_MIX_CHROMA: f32 = 0.72;
 
-/// sRGB to OKLab (`[L, a, b]`), where mixing and measuring colours follow the eye.
+/// sRGB to OKLab (`[L, a, b]`), where measuring colours follows the eye.
 fn to_oklab(c: Rgba) -> [f32; 3] {
     let lin = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
     let (r, g, b) = (lin(c.r), lin(c.g), lin(c.b));
@@ -73,36 +71,13 @@ fn from_oklab([l, a, b]: [f32; 3]) -> Rgba {
     }
 }
 
-/// Scales `a` / `b` so the chroma is `to` (greys have no hue to scale and stay as they are).
-fn with_chroma([l, a, b]: [f32; 3], to: f32) -> [f32; 3] {
-    let c = a.hypot(b);
-    if c < 1e-4 { [l, a, b] } else { [l, a / c * to, b / c * to] }
-}
-
-fn toned(c: Rgba, tone: Tone) -> [f32; 3] {
+/// `c` in the tone: its own hue, with its lightness drawn toward the tone's and its chroma no
+/// higher than it was (greys stay grey).
+pub fn in_tone(c: Rgba, tone: Tone) -> Rgba {
     let [l, a, b] = to_oklab(c);
-    let l = tone.lightness + (l - tone.lightness) * KEEP_LIGHTNESS;
-    with_chroma([l, a, b], a.hypot(b).min(tone.chroma))
-}
-
-/// One colour for a day: the first two of `parts` (colour and weight, most first) in the tone,
-/// mixed by weight. More than two turn muddy, so the rest are left out. None without any weight.
-pub fn blend(parts: &[(Rgba, i64)], tone: Tone) -> Option<Rgba> {
-    let parts = &parts[..parts.len().min(2)];
-    let total: i64 = parts.iter().map(|(_, w)| w).sum();
-    if total <= 0 {
-        return None;
-    }
-    let (mut mix, mut chroma) = ([0f32; 3], 0f32);
-    for (c, w) in parts {
-        let (c, w) = (toned(*c, tone), *w as f32 / total as f32);
-        for (m, v) in mix.iter_mut().zip(c) {
-            *m += v * w;
-        }
-        chroma += c[1].hypot(c[2]) * w;
-    }
-    let least = chroma * MIN_MIX_CHROMA;
-    Some(from_oklab(if mix[1].hypot(mix[2]) < least { with_chroma(mix, least) } else { mix }))
+    let chroma = a.hypot(b);
+    let scale = if chroma > tone.chroma { tone.chroma / chroma } else { 1. };
+    from_oklab([tone.lightness + (l - tone.lightness) * KEEP_LIGHTNESS, a * scale, b * scale])
 }
 
 pub const NO_PROJECT: &str = "#9ca3af";
@@ -482,20 +457,8 @@ mod tests {
     }
 
     #[test]
-    fn blend_mixes_two_colours_by_weight_and_ignores_the_third() {
-        let (blue, orange, green) = (hex("#3b82f6"), hex("#f97316"), hex("#22c55e"));
-        let one = |c| blend(&[(c, 60)], TONE).unwrap();
-        assert_eq!(one(blue), blend(&[(blue, 480)], TONE).unwrap(), "the hours do not change the colour");
-        let mostly_blue = blend(&[(blue, 180), (orange, 60)], TONE).unwrap();
-        assert!(distance(mostly_blue, one(blue)) < distance(mostly_blue, one(orange)));
-        assert_ne!(mostly_blue, one(blue));
-        assert_eq!(mostly_blue, blend(&[(blue, 180), (orange, 60), (green, 60)], TONE).unwrap());
-        assert_eq!(blend(&[], TONE), None);
-    }
-
-    #[test]
-    fn blend_keeps_greys_grey() {
-        let grey = to_oklab(blend(&[(hex(NO_PROJECT), 60)], TONE).unwrap());
+    fn in_tone_keeps_greys_grey() {
+        let grey = to_oklab(in_tone(hex(NO_PROJECT), TONE));
         assert!(grey[1].hypot(grey[2]) < 0.03, "{grey:?}");
     }
 
@@ -503,7 +466,7 @@ mod tests {
     #[test]
     fn toned_project_colours_stay_apart() {
         for tone in [Palette::light().heat_tone, Palette::dark().heat_tone] {
-            let all: Vec<_> = track_core::edit::PROJECT_COLORS.iter().map(|c| (c, blend(&[(hex(c), 1)], tone).unwrap())).collect();
+            let all: Vec<_> = track_core::edit::PROJECT_COLORS.iter().map(|c| (c, in_tone(hex(c), tone))).collect();
             for (i, (a, x)) in all.iter().enumerate() {
                 for (b, y) in &all[i + 1..] {
                     assert!(distance(*x, *y) > 1.5, "{a} and {b}: {}", distance(*x, *y));

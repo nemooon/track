@@ -277,6 +277,21 @@ fn a_day_with_time_has_a_larger_dot(cx: &mut TestAppContext) {
 }
 
 #[test]
+fn a_dot_takes_the_colour_of_what_the_day_went_to_most() {
+    use crate::reports::heatmap::dot_color;
+    use crate::ui::theme::Palette;
+    use track_core::reports::{HeatDay, HeatShare};
+    let share = |color: &str, minutes| HeatShare { key: color.into(), label: color.into(), color: color.into(), minutes };
+    let day = |minutes, shares| HeatDay { date: Local::now().date_naive(), minutes, shares };
+    let p = Palette::light();
+    let blue = dot_color(&day(60, vec![share("#3b82f6", 60)]), &p);
+    assert_eq!(dot_color(&day(240, vec![share("#3b82f6", 130), share("#f97316", 110)]), &p), blue, "the second is not mixed in");
+    assert_ne!(dot_color(&day(60, vec![share("#f97316", 60)]), &p), blue);
+    assert_eq!(dot_color(&day(0, vec![]), &p), p.heat_empty);
+    assert_ne!(dot_color(&day(60, vec![]), &p), p.heat_empty, "time without a share still shows");
+}
+
+#[test]
 fn the_band_rounds_only_its_outer_corners() {
     use crate::reports::heatmap::band_corners;
     let d = |m, day| chrono::NaiveDate::from_ymd_opt(2026, m, day).unwrap();
