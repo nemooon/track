@@ -291,6 +291,48 @@ fn the_band_rounds_only_its_outer_corners() {
     assert_eq!(band_corners(d(12, 31), month), [false, false, true, false]);
 }
 
+#[gpui::test]
+fn heatmap_labels_sit_on_the_grid(cx: &mut TestAppContext) {
+    use crate::reports::heatmap::month_label;
+    let (app, cx, _f) = setup(cx);
+    let days = app.read_with(cx, |a, cx| a.reports.read(cx).heatmap.clone()).unwrap();
+    let center = |cx: &mut gpui::VisualTestContext, sel: String| cx.debug_bounds(leak(sel.clone())).unwrap_or_else(|| panic!("{sel}")).center();
+    let near = |a: gpui::Pixels, b: gpui::Pixels| (a - b).abs() <= gpui::px(1.);
+    let (first, below) = (center(cx, format!("heat-{}", days[0].date)), center(cx, format!("heat-{}", days[1].date)));
+    let slot = below.y - first.y;
+    for (day, name) in days.iter().zip(["日", "月", "火", "水", "木", "金", "土"]) {
+        let (label, dot) = (center(cx, format!("heat-weekday-{name}")), center(cx, format!("heat-{}", day.date)));
+        assert!(near(label.y, dot.y) && near(label.x, dot.x - slot), "{name}: {label:?} / {dot:?}");
+    }
+    let named: Vec<_> = days.chunks(7).map(|w| w[0].date).filter(|d| month_label(*d).is_some()).collect();
+    assert!(named.len() >= 12);
+    for d in named {
+        let (label, dot) = (center(cx, format!("heat-month-{d}")), center(cx, format!("heat-{d}")));
+        assert!(near(label.x, dot.x) && near(label.y, dot.y - slot), "{d}: {label:?} / {dot:?}");
+    }
+}
+
+#[gpui::test]
+fn a_narrow_window_keeps_the_weekday_names(cx: &mut TestAppContext) {
+    let (_app, cx, _f) = setup(cx);
+    cx.simulate_resize(gpui::size(gpui::px(360.), gpui::px(480.)));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("heat-weekday-日").expect("weekday").left() >= gpui::px(0.));
+}
+
+#[test]
+fn the_background_dots_leave_room_for_the_days_and_labels() {
+    use crate::reports::heatmap::has_backdrop_dot;
+    let dot = |col, row| has_backdrop_dot(col, row, 53, &[4], 17.);
+    assert!(!dot(0, 0) && !dot(52, 6), "the days draw their own");
+    assert!(!dot(-1, 3), "a weekday name");
+    assert!(dot(-2, 3) && dot(53, 3), "beside the graph");
+    assert!(!dot(4, -1), "a month name");
+    assert!(dot(3, -1) && dot(5, -1) && dot(-1, -1), "beside a month name");
+    assert!(dot(4, -2) && dot(4, 7), "above and below");
+    assert!(!has_backdrop_dot(5, -1, 53, &[4], 9.), "a name covers its neighbours in a narrow window");
+}
+
 #[test]
 fn a_heatmap_tooltip_names_three_shares() {
     use track_core::reports::{HeatDay, HeatShare};

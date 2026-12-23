@@ -4,6 +4,10 @@
 //! the dots marks the report's period. A day is a dot: its size is its hours (with the filters),
 //! its colour a mix of the two projects (clients, tags) it went to most. Clicking a day moves the
 //! report to the period that holds it.
+//!
+//! Everything sits on one grid of slots: the weekday names take the column left of the days and the
+//! month names the row above them, each centred on a grid point. The dot of an empty day repeats
+//! over the rest of the area as its background (`backdrop`).
 use super::ReportsView;
 use track_core::model::ReportRange;
 use track_core::reports::HeatDay;
@@ -26,6 +30,11 @@ const GROW_DOT: f32 = 0.61;
 const FULL_DAY: f32 = 480.;
 /// How strong the band is behind the days under the pointer (what a click would pick).
 const HOVERED: f32 = 0.5;
+/// Half the room a month name takes around its grid point: background dots closer than this are
+/// left out.
+const MONTH_HALF: f32 = 13.;
+/// How far a month name may stick out of its slot (「12月」 in the first and last weeks).
+const MONTH_OVERHANG: f32 = 3.;
 /// How many of a day's shares its tooltip names.
 const NAMED: usize = 3;
 /// How long a cell takes to fade in or out when the period moves.
@@ -87,6 +96,42 @@ pub fn band_corners(day: NaiveDate, (from, to): (NaiveDate, NaiveDate)) -> [bool
     [!up && !left, !up && !right, !down && !right, !down && !left]
 }
 
+/// Whether the background has a dot at grid point (`col`, `row`), counted from the first week's
+/// Sunday: everywhere but the days (they draw their own), the weekday names beside them and the
+/// month names above them (`months`: the columns that have one).
+pub fn has_backdrop_dot(col: i32, row: i32, weeks: i32, months: &[i32], slot: f32) -> bool {
+    match row {
+        0..7 => !(-1..weeks).contains(&col),
+        -1 => months.iter().all(|m| (m - col).abs() as f32 * slot >= MONTH_HALF),
+        _ => true,
+    }
+}
+
+/// The empty days' dot repeated over the whole area behind the graph. Placed over the days' grid
+/// (month row included), so both share the same points; the area clips it.
+fn backdrop(slot: f32, weeks: i32, months: Vec<i32>, color: gpui::Hsla) -> impl IntoElement {
+    gpui::canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            // Whole device pixels, as the days' own dots get from the layout.
+            let scale = window.scale_factor();
+            let snap = |v: f32| (v * scale).round() / scale;
+            let (x0, y0) = (f32::from(bounds.left()), f32::from(bounds.top()) + slot);
+            let d = snap(slot * EMPTY_DOT);
+            let right = f32::from(window.viewport_size().width);
+            for col in -((x0 / slot).ceil() as i32)..=((right - x0) / slot).ceil() as i32 {
+                for row in (-2..=7).filter(|row| has_backdrop_dot(col, *row, weeks, &months, slot)) {
+                    let at = |start: f32, i: i32| px(snap(start + (i as f32 + 0.5) * slot - d / 2.));
+                    let dot = gpui::Bounds::new(gpui::point(at(x0, col), at(y0, row)), gpui::size(px(d), px(d)));
+                    window.paint_quad(gpui::fill(dot, color).corner_radii(px(d / 2.)));
+                }
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
+}
+
 impl ReportsView {
     /// The period the band marks (local dates). When it moves, the old one is kept to fade from.
     fn heat_period(&self) -> (NaiveDate, NaiveDate) {
@@ -117,23 +162,27 @@ impl ReportsView {
         let style = self.style(cx);
         let weeks: Vec<&[HeatDay]> = days.chunks(7).collect();
         // Square slots across the full width: the page spans the window, so the side is the
-        // window's width less the padding and the weekday labels, shared by the weeks. In a wide
+        // window's width less the padding, shared by the weeks and the column of weekday names. In a wide
         // window the side stops at MAX_SIDE and the graph sits in the middle.
         let n = weeks.len() as f32;
-        let side = ((f32::from(window.viewport_size().width) - 24. - 18.) / n - GAP).floor().clamp(6., MAX_SIDE);
+        let side = ((f32::from(window.viewport_size().width) - 24.) / (n + 1.) - GAP).floor().clamp(6., MAX_SIDE);
         // A day's hit area is its whole slot, so the space around its dot clicks too.
         let slot = side + GAP;
-        let label = |text: &'static str| div().h(px(slot)).flex().items_center().text_size(px(10.)).text_color(p.text_faint).child(text);
-        // Month names over the weeks that hold a 1st (they may run over the next columns).
+        let label = |text: &'static str| div().debug_selector(move || format!("heat-weekday-{text}")).size(px(slot)).flex().items_center().justify_center().text_size(px(10.)).text_color(p.text_faint).child(text);
+        // Month names over the weeks that hold a 1st, centred on the grid point above the week.
         // The months of the report's period are darker.
-        let months = div().flex().h(px(14.)).children(weeks.iter().map(|w| {
+        let months = div().flex().h(px(slot)).children(weeks.iter().map(|w| {
             let first = w.iter().map(|d| d.date).find(|d| d.day() == 1);
             let shown = first.is_some_and(|d| {
                 let (from, to) = track_core::dates::month_range(d);
                 from < active_to && active_from < to
             });
             let color = if shown { p.text } else { p.text_faint };
-            div().w(px(slot)).flex_none().pl(px(GAP / 2.)).text_size(px(10.)).text_color(color).whitespace_nowrap().children(month_label(w[0].date))
+            let name = month_label(w[0].date).map(|m| {
+                let sel = format!("heat-month-{}", w[0].date);
+                div().debug_selector(move || sel.clone()).flex_none().child(m)
+            });
+            div().size(px(slot)).flex_none().flex().items_center().justify_center().text_size(px(10.)).text_color(color).whitespace_nowrap().children(name)
         }));
         // One row per weekday; the hit areas touch, so the rows line up with the labels.
         let rows = (0..7).map(|wd| {
@@ -228,18 +277,28 @@ impl ReportsView {
         } else {
             grid.into_any_element()
         };
+        let named = (0..).zip(&weeks).filter(|(_, w)| month_label(w[0].date).is_some()).map(|(i, _)| i).collect();
+        let backdrop = backdrop(slot, weeks.len() as i32, named, p.heat_empty);
+        // Clips the sliding grid, with room for a month name over the first or last week.
+        let grid = div()
+            .mx(px(-MONTH_OVERHANG))
+            .px(px(MONTH_OVERHANG))
+            .overflow_hidden()
+            .child(div().debug_selector(|| "report-heatmap-grid".into()).w(px(n * slot)).child(grid));
         Some(
             div()
                 .debug_selector(|| "report-heatmap".into())
                 .flex()
                 .justify_center()
                 .flex_shrink_0()
+                .overflow_hidden()
                 .px_3()
-                .py_3()
+                .py(px(slot))
                 .border_b_1()
                 .border_color(p.border)
-                .child(div().w(px(18.)).flex_none().flex().flex_col().pt(px(14.)).children(WEEKDAYS.iter().map(|w| label(w))))
-                .child(div().debug_selector(|| "report-heatmap-grid".into()).w(px(n * slot)).flex_shrink(1.).min_w_0().overflow_hidden().child(grid))
+                .child(div().w(px(slot)).flex_none().flex().flex_col().pt(px(slot)).children(WEEKDAYS.iter().map(|w| label(w))))
+                // In a window too narrow for the smallest slots, the last weeks are cut off.
+                .child(div().relative().w(px(n * slot)).flex_shrink(1.).min_w_0().child(backdrop).child(grid))
                 .into_any_element(),
         )
     }
