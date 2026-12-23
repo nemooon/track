@@ -1,12 +1,13 @@
 """Fills an empty demo home with made-up clients, projects, tags and entries, for the README's
-screenshots: the week of 2026-11-16 to 19 by hand, and a year before it (from 2025-11-17) made up
+screenshots: the week of 2026-11-16 to 19 by hand, and the 81 weeks before it (from 2025-04-28) made up
 with a fixed random seed so the report's heatmap is filled. No real data.
 
     cargo build --workspace
     python3 scripts/seed-demo.py /tmp/demohome
     HOME=/tmp/demohome TRACK_DATA_DIR=/tmp/demohome/.track-gpui TRACK_GPUI_WINDOW=1440x900 \
       TRACK_GPUI_APPEARANCE=light ./target/debug/track-gpui        # then scripts/winshot.sh
-For the report, go back 26 weeks (the \"<\" button) so the heatmap's 53 weeks are all in the past.
+For the report, go back to the week of 2026-02-08 (the \"<\" button): at 1440 wide the heatmap has 82
+weeks, and from there all of them are filled.
 """
 import json, os, subprocess, sys
 D = sys.argv[1]
@@ -64,7 +65,8 @@ for day, s, e, p, title, tag in E:
     args = ["create", "--start", f"2026-11-{day}T{s}:00+09:00", "--end", f"2026-11-{day}T{e}:00+09:00", "--title", title, "--project-id", projects[p], "--confirmed"]
     if tag: args += ["--tag-id", tags[tag]]
     cli(*args)
-# A year of made-up weekdays before that week, so the heatmap is filled.
+# Made-up weekdays before that week, so the heatmap is filled. One project leads for a few weeks at
+# a time, as work does.
 import datetime, random
 rng = random.Random(7)
 TITLES = {
@@ -73,7 +75,9 @@ TITLES = {
     "rec": [("ページのデザイン", "デザイン"), ("原稿の確認", "打合せ")],
     "in": [("社内定例", "打合せ"), ("経費精算", "事務")],
 }
-day = datetime.date(2025, 11, 17)
+FIRST = datetime.date(2025, 4, 28)
+LEADS = ["web", "sys", "rec", "web", "in", "sys"]
+day = FIRST
 while day < datetime.date(2026, 11, 16):
     weekend = day.weekday() >= 5
     if weekend:
@@ -83,7 +87,8 @@ while day < datetime.date(2026, 11, 16):
     t = 10 * 60
     while minutes > 0:
         length = min(minutes, rng.choice([60, 90, 120, 150]))
-        p = rng.choices(["web", "sys", "rec", "in"], [4, 4, 2, 1])[0]
+        lead = LEADS[(day - FIRST).days // 7 // 5 % len(LEADS)]
+        p = lead if rng.random() < 0.6 else rng.choices(["web", "sys", "rec", "in"], [4, 4, 2, 1])[0]
         title, tag = rng.choice(TITLES[p])
         if t == 12 * 60:
             t += 60  # lunch

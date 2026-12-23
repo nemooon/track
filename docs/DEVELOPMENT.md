@@ -234,7 +234,7 @@ AI との会話ログから見つけた未登録の時間を、カレンダー�
 ## 開発用
 
 - `scripts/winshot.sh out.png` — アプリのウインドウだけをスクリーンショットする
-- `scripts/seed-demo.py <空のフォルダ>` — README のスクリーンショット用に、架空のクライアント・プロジェクト・1 週間分の稼働を入れる（本物のデータは写さない。`docs/images/` は 1440px 幅に縮めて置く）
+- `scripts/seed-demo.py <空のフォルダ>` — README のスクリーンショット用に、架空のクライアント・プロジェクト・約 1 年半分の稼働を入れる（本物のデータは写さない。`docs/images/` は 1440px 幅に縮めて置く）
 - `TRACK_GPUI_PAGE=reports cargo run` — レポート画面から起動する
 - `TRACK_GPUI_WINDOW=1440x900` — 起動時のウインドウサイズ
 - `TRACK_GPUI_APPEARANCE=light|dark` — 外観の設定と macOS の外観より優先して明暗を決める（撮影用）

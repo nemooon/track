@@ -405,10 +405,10 @@ impl DataClient {
         track_core::config::load_config(&self.data_dir).app_config()
     }
 
-    /// Minutes per day around the query's period (`track_core::reports::heatmap_range`).
-    pub fn heatmap(&self, q: &ReportQuery) -> impl Future<Output = DataResult<Vec<(chrono::NaiveDate, i64)>>> + Send + 'static {
+    /// Each day's time and what it went to, over `weeks` weeks around the query's period (`track_core::reports::heatmap_range`).
+    pub fn heatmap(&self, q: &ReportQuery, weeks: i64) -> impl Future<Output = DataResult<Vec<track_core::reports::HeatDay>>> + Send + 'static {
         let q = q.clone();
-        self.call("heatmap", move |db| db.heatmap(&q))
+        self.call("heatmap", move |db| db.heatmap(&q, weeks))
     }
 
     pub fn report(&self, q: &ReportQuery) -> impl Future<Output = DataResult<ReportResponse>> + Send + 'static {
