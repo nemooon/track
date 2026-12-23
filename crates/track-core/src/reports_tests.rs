@@ -148,7 +148,7 @@ fn day(y: i32, m: u32, d: u32) -> NaiveDate {
 #[test]
 fn heatmap_range_is_53_weeks_centred_on_the_week() {
     // 11/11 is a Wednesday; its week starts on Sunday 11/8: 26 weeks before it, 26 after.
-    let (from, to) = crate::reports::heatmap_range(&q(ReportRange::Week, GroupBy::Project, 11));
+    let (from, to) = crate::reports::heatmap_range(&q(ReportRange::Week, GroupBy::Project, 11), 53);
     assert_eq!((from, to), (day(2026, 5, 10), day(2027, 5, 16)));
     assert_eq!((to - from).num_days(), 53 * 7);
 }
@@ -156,7 +156,14 @@ fn heatmap_range_is_53_weeks_centred_on_the_week() {
 #[test]
 fn heatmap_range_centres_the_months_first_week() {
     // November 2026 starts on Sunday 11/1.
-    assert_eq!(crate::reports::heatmap_range(&q(ReportRange::Month, GroupBy::Project, 20)), (day(2026, 5, 3), day(2027, 5, 9)));
+    assert_eq!(crate::reports::heatmap_range(&q(ReportRange::Month, GroupBy::Project, 20), 53), (day(2026, 5, 3), day(2027, 5, 9)));
+}
+
+#[test]
+fn a_wider_heatmap_adds_weeks_on_both_sides() {
+    let query = q(ReportRange::Week, GroupBy::Project, 11);
+    let (from, to) = crate::reports::heatmap_range(&query, 70);
+    assert_eq!((from, to), (day(2026, 3, 8), day(2027, 7, 11)), "35 weeks before 11/8, 34 after its week");
 }
 
 #[test]
@@ -167,7 +174,7 @@ fn heatmap_sums_each_day_with_the_filters() {
     add(&mut db, (10, 13, 0), (10, 14, 0), None, &[], 0); // filtered out
     add(&mut db, (20, 10, 0), (20, 10, 30), Some(&p), &[], 0);
     let query = ReportQuery { project_ids: vec![p.clone()], ..q(ReportRange::Week, GroupBy::Project, 11) };
-    let days = db.heatmap(&query).unwrap();
+    let days = db.heatmap(&query, 53).unwrap();
     assert_eq!(days.len(), 53 * 7, "one cell per day of the 53 weeks");
     let get = |d: NaiveDate| days.iter().find(|x| x.date == d).map(|x| x.minutes);
     assert_eq!(get(day(2026, 11, 10)), Some(120));
@@ -176,7 +183,7 @@ fn heatmap_sums_each_day_with_the_filters() {
 }
 
 fn shares(db: &Db, q: &ReportQuery, d: NaiveDate) -> Vec<(String, i64)> {
-    db.heatmap(q).unwrap().into_iter().find(|x| x.date == d).unwrap().shares.into_iter().map(|s| (s.label, s.minutes)).collect()
+    db.heatmap(q, 53).unwrap().into_iter().find(|x| x.date == d).unwrap().shares.into_iter().map(|s| (s.label, s.minutes)).collect()
 }
 
 #[test]
@@ -197,7 +204,7 @@ fn heatmap_by_tag_counts_the_day_once() {
     let (p, _red, blue) = seed(&mut db);
     add(&mut db, (10, 9, 0), (10, 10, 0), Some(&p), &[&blue], 0); // red (project) + blue (entry)
     let query = q(ReportRange::Week, GroupBy::Tag, 11);
-    let d = db.heatmap(&query).unwrap().into_iter().find(|x| x.date == day(2026, 11, 10)).unwrap();
+    let d = db.heatmap(&query, 53).unwrap().into_iter().find(|x| x.date == day(2026, 11, 10)).unwrap();
     assert_eq!(d.minutes, 60);
     assert_eq!(d.shares.iter().map(|s| s.minutes).collect::<Vec<_>>(), vec![60, 60]);
 }
@@ -217,7 +224,7 @@ fn a_client_keeps_its_colour_whatever_the_period_shows() {
     };
     assert_eq!(color(11, "Acme"), color(18, "Acme"), "second row one week, first the next");
     assert_ne!(color(11, "Acme"), color(11, "Zeta"));
-    let d = db.heatmap(&q(ReportRange::Week, GroupBy::Client, 11)).unwrap().into_iter().find(|x| x.date == day(2026, 11, 10)).unwrap();
+    let d = db.heatmap(&q(ReportRange::Week, GroupBy::Client, 11), 53).unwrap().into_iter().find(|x| x.date == day(2026, 11, 10)).unwrap();
     assert_eq!(Some(d.shares[0].color.clone()), color(11, "Zeta"), "the dots match the table");
 }
 
@@ -262,7 +269,7 @@ fn heatmap_adds_leave_when_asked() {
     let (p, _, _) = seed(&mut db);
     let d = day(2026, 11, 12);
     db.set_leave(d, Some(LeaveKind::Full)).unwrap();
-    let get = |q: &ReportQuery, db: &Db| db.heatmap(q).unwrap().into_iter().find(|x| x.date == d).map(|x| x.minutes);
+    let get = |q: &ReportQuery, db: &Db| db.heatmap(q, 53).unwrap().into_iter().find(|x| x.date == d).map(|x| x.minutes);
     assert_eq!(get(&with_leave(false), &db), Some(0));
     assert_eq!(get(&with_leave(true), &db), Some(450));
     assert_eq!(get(&ReportQuery { project_ids: vec![p], ..with_leave(true) }, &db), Some(0), "not with a filter");

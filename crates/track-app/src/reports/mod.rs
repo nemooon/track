@@ -98,6 +98,9 @@ pub struct ReportsView {
     pub include_leave: bool,
     /// The days of the activity heatmap (around the period, same filters and grouping).
     pub heatmap: Option<Vec<track_core::reports::HeatDay>>,
+    /// How many weeks the heatmap fits in the window, and the load of the days for a new count.
+    pub heat_weeks: i64,
+    heat_task: Option<Task<()>>,
     /// The heatmap day under the pointer: its week (or month) is marked as what a click picks.
     pub heat_hover: Option<NaiveDate>,
     /// The period the heatmap shows strong, and the one before it: cells whose state changed fade
@@ -143,6 +146,8 @@ impl ReportsView {
             nav: DateNav::default(),
             data: None,
             heatmap: None,
+            heat_weeks: track_core::reports::HEATMAP_WEEKS,
+            heat_task: None,
             include_leave,
             heat_hover: None,
             heat_shown: None,
@@ -187,7 +192,7 @@ impl ReportsView {
         self.loading = self.data.is_none();
         let api = self.state.read(cx).api.clone();
         let fut = api.report(&q);
-        let heat = api.heatmap(&q);
+        let heat = api.heatmap(&q, self.heat_weeks);
         let (group_by, expanded, expand_all) = (self.group_by, self.expanded.clone(), self.expand_all);
         self.load_task = Some(cx.spawn(async move |this, cx| {
             let result = fut.await;
@@ -209,14 +214,7 @@ impl ReportsView {
                 this.loading = false;
                 // The heatmap is extra: keep the last one if it fails.
                 if let Ok(days) = heat {
-                    let old = this.heatmap.as_ref().and_then(|d| d.first()).map(|d| d.date);
-                    if let (Some(old), Some(new)) = (old, days.first().map(|d| d.date))
-                        && old != new
-                    {
-                        this.heat_shift = (new - old).num_weeks();
-                        this.heat_slide_gen += 1;
-                    }
-                    this.heatmap = Some(days);
+                    this.set_heatmap(days);
                 }
                 match result {
                     Ok(data) => {
@@ -982,6 +980,7 @@ pub fn shift_month(d: NaiveDate, delta: i32) -> NaiveDate {
 impl Render for ReportsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
+        self.fit_heatmap(window, cx);
         self.ensure_loaded(cx);
         self.track_heat_period();
         let error_banner = self.error.clone().map(|msg| controls::error_banner(&p, "reports-retry", &msg).on_click(cx.listener(|this, _, _, cx| this.reload(cx))));

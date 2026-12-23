@@ -1,6 +1,7 @@
 //! The activity heatmap between the filters and the table: GitHub's contributions graph, one
-//! column per Sunday-start week and one row per weekday, across the full width (up to a largest
-//! size, then centered). It covers 53 weeks with the period's week in the middle; a band behind
+//! column per Sunday-start week and one row per weekday, across the full width: 53 weeks, their
+//! dots growing with the window up to a largest size, then more weeks. The period's week is in the
+//! middle; a band behind
 //! the dots marks the report's period. A day is a dot: its size is its hours (with the filters),
 //! its colour a mix of the two projects (clients, tags) it went to most. Clicking a day moves the
 //! report to the period that holds it.
@@ -19,8 +20,10 @@ use gpui::{AnyElement, Context, InteractiveElement, IntoElement, ParentElement, 
 
 const WEEKDAYS: [&str; 7] = ["日", "月", "火", "水", "木", "金", "土"];
 const GAP: f32 = 3.;
-/// The largest a cell grows in a wide window: about half the height the graph had on a
-/// 1920-wide window before there was a limit. Below that the cells fill the width.
+/// The room left and right of the graph (`px_3`).
+const PADDING: f32 = 12.;
+/// The largest a cell grows (without its gap), so the graph stays low in a wide window, which
+/// shows more weeks instead.
 pub const MAX_SIDE: f32 = 14.;
 /// A dot's diameter as a share of its slot (cell and gap): a day without entries, the least a day
 /// with entries gets, and what is added up to `FULL_DAY` minutes.
@@ -132,7 +135,60 @@ fn backdrop(slot: f32, weeks: i32, months: Vec<i32>, color: gpui::Hsla) -> impl 
     .inset_0()
 }
 
+/// How many weeks fill a window `width` wide: 53, or as many of the largest slots as fit beside
+/// the weekday names.
+pub fn weeks_for_width(width: f32) -> i64 {
+    (((width - PADDING * 2.) / (MAX_SIDE + GAP)).floor() as i64 - 1).max(track_core::reports::HEATMAP_WEEKS)
+}
+
+/// The middle `weeks` weeks of `days`: what is drawn while the days for a narrower window load.
+fn middle(days: &[HeatDay], weeks: i64) -> &[HeatDay] {
+    let extra = (days.len() as i64 / 7 / 2 - weeks / 2).max(0) as usize * 7;
+    let end = (extra + weeks as usize * 7).min(days.len());
+    &days[extra..end]
+}
+
+/// The first day of the week in the middle.
+fn centre(days: &[HeatDay]) -> Option<NaiveDate> {
+    days.get(days.len() / 7 / 2 * 7).map(|d| d.date)
+}
+
 impl ReportsView {
+    /// Matches the number of weeks to the window, loading the heatmap's days again when it changed.
+    pub(super) fn fit_heatmap(&mut self, window: &gpui::Window, cx: &mut Context<Self>) {
+        let weeks = weeks_for_width(window.viewport_size().width.into());
+        if weeks == self.heat_weeks {
+            return;
+        }
+        self.heat_weeks = weeks;
+        let Some(q) = self.requested.clone() else { return };
+        let days = self.state.read(cx).api.heatmap(&q, weeks);
+        self.heat_task = Some(cx.spawn(async move |this, cx| {
+            let Ok(days) = days.await else { return };
+            let _ = this.update(cx, |this, cx| {
+                if this.requested.as_ref() == Some(&q) {
+                    this.set_heatmap(days);
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    /// Takes new days, sliding the grid when the period's week moved. Days for another number of
+    /// weeks are dropped: `fit_heatmap` has asked for the right ones.
+    pub(super) fn set_heatmap(&mut self, days: Vec<HeatDay>) {
+        if days.len() as i64 != self.heat_weeks * 7 {
+            return;
+        }
+        if let (Some(old), Some(new)) = (self.heatmap.as_deref().and_then(centre), centre(&days))
+            && old != new
+        {
+            self.heat_shift = (new - old).num_weeks();
+            self.heat_slide_gen += 1;
+        }
+        self.heatmap = Some(days);
+    }
+
     /// The period the band marks (local dates). When it moves, the old one is kept to fade from.
     fn heat_period(&self) -> (NaiveDate, NaiveDate) {
         let (from, to) = track_core::reports::query_range(&self.current_query());
@@ -160,12 +216,12 @@ impl ReportsView {
         let today = Local::now().date_naive();
         let pick = self.heat_hover.map(|d| pick_range(self.range, d));
         let style = self.style(cx);
-        let weeks: Vec<&[HeatDay]> = days.chunks(7).collect();
+        let weeks: Vec<&[HeatDay]> = middle(&days, self.heat_weeks).chunks(7).collect();
         // Square slots across the full width: the page spans the window, so the side is the
         // window's width less the padding, shared by the weeks and the column of weekday names. In a wide
-        // window the side stops at MAX_SIDE and the graph sits in the middle.
+        // window the side stops at MAX_SIDE and `heat_weeks` grows instead.
         let n = weeks.len() as f32;
-        let side = ((f32::from(window.viewport_size().width) - 24.) / (n + 1.) - GAP).floor().clamp(6., MAX_SIDE);
+        let side = ((f32::from(window.viewport_size().width) - PADDING * 2.) / (n + 1.) - GAP).floor().clamp(6., MAX_SIDE);
         // A day's hit area is its whole slot, so the space around its dot clicks too.
         let slot = side + GAP;
         let label = |text: &'static str| div().debug_selector(move || format!("heat-weekday-{text}")).size(px(slot)).flex().items_center().justify_center().text_size(px(10.)).text_color(p.text_faint).child(text);
@@ -193,7 +249,9 @@ impl ReportsView {
                 let picked = pick.is_some_and(|(f, t)| d >= f && d < t);
                 let was = before.map(|(f, t)| d >= f && d < t);
                 let sel = format!("heat-{d}");
-                let title = format!("{}（{}） {}", d.format("%-m/%-d"), WEEKDAYS[wd], crate::core::time::format_duration(day.minutes, style));
+                // Other years say so: a wide graph has the same month twice.
+                let date = d.format(if d.year() == today.year() { "%-m/%-d" } else { "%Y/%-m/%-d" });
+                let title = format!("{date}（{}） {}", WEEKDAYS[wd], crate::core::time::format_duration(day.minutes, style));
                 let lines = share_lines(day);
                 let parts: Vec<_> = day.shares.iter().map(|s| (hex(&s.color), s.minutes)).collect();
                 // Time without a share (a filter for 「タグなし」 by tag) is grey, like its missing row.

@@ -240,7 +240,7 @@ fn leak(s: String) -> &'static str {
 fn heatmap_shows_a_year_between_the_filters_and_the_table(cx: &mut TestAppContext) {
     let (app, cx, _f) = setup(cx);
     let days = app.read_with(cx, |a, cx| a.reports.read(cx).heatmap.clone()).expect("heatmap loaded");
-    assert_eq!(days.len(), 53 * 7, "53 weeks, like GitHub's year");
+    assert!(days.len() >= 53 * 7, "at least 53 weeks, like GitHub's year");
     let today = Local::now().date_naive();
     assert_eq!(days.iter().find(|d| d.date == today).map(|d| d.minutes), Some(120), "today's 2h");
     assert!(cx.debug_bounds(leak(format!("heat-{today}"))).is_some());
@@ -310,6 +310,30 @@ fn heatmap_labels_sit_on_the_grid(cx: &mut TestAppContext) {
         let (label, dot) = (center(cx, format!("heat-month-{d}")), center(cx, format!("heat-{d}")));
         assert!(near(label.x, dot.x) && near(label.y, dot.y - slot), "{d}: {label:?} / {dot:?}");
     }
+}
+
+#[test]
+fn a_wide_window_fits_more_weeks() {
+    use crate::reports::heatmap::weeks_for_width;
+    assert_eq!([weeks_for_width(360.), weeks_for_width(940.)], [53, 53]);
+    assert_eq!(weeks_for_width(1200.), 68, "68 weeks and the weekday names, 17px each, in 1176px");
+}
+
+#[gpui::test]
+fn the_heatmap_fills_the_window_as_it_is_resized(cx: &mut TestAppContext) {
+    let (app, cx, _f) = setup(cx);
+    let centre = |cx: &mut gpui::VisualTestContext| {
+        app.read_with(cx, |a, cx| a.reports.read(cx).heatmap.as_ref().map(|d| (d[d.len() / 7 / 2 * 7].date, d.len() as i64 / 7))).unwrap()
+    };
+    let (week, _) = centre(cx);
+    for width in [2560., 1300., 1900.] {
+        cx.simulate_resize(gpui::size(gpui::px(width), gpui::px(900.)));
+        wait_io(cx);
+        assert_eq!(centre(cx), (week, crate::reports::heatmap::weeks_for_width(width)), "the period stays in the middle");
+        let (heat, grid) = (cx.debug_bounds("report-heatmap").unwrap(), cx.debug_bounds("report-heatmap-grid").unwrap());
+        assert!(heat.right() - grid.right() < gpui::px(12. + 17.), "{width}: {grid:?} in {heat:?}");
+    }
+    assert_eq!(app.read_with(cx, |a, cx| a.reports.read(cx).heat_shift), 0, "resizing does not slide");
 }
 
 #[gpui::test]
@@ -425,10 +449,11 @@ fn the_heatmap_slides_by_the_weeks_it_moved(cx: &mut TestAppContext) {
     let first = app.read_with(cx, |a, cx| a.reports.read(cx).heatmap.clone()).unwrap()[0].date;
     click(cx, leak(format!("heat-{first}")));
     wait_io(cx);
-    // The first column's week is now the middle one: the range moved 26 weeks back.
-    assert_eq!(app.read_with(cx, |a, cx| a.reports.read(cx).heat_shift), -26);
+    // The first column's week is now the middle one: the range moved half its weeks back.
+    let half = app.read_with(cx, |a, cx| a.reports.read(cx).heat_weeks) / 2;
+    assert_eq!(app.read_with(cx, |a, cx| a.reports.read(cx).heat_shift), -half);
     let now_first = app.read_with(cx, |a, cx| a.reports.read(cx).heatmap.clone()).unwrap()[0].date;
-    assert_eq!((first - now_first).num_weeks(), 26);
+    assert_eq!((first - now_first).num_weeks(), half);
 }
 
 #[test]

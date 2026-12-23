@@ -21,18 +21,18 @@ pub fn query_range(q: &ReportQuery) -> (DateTime<Utc>, DateTime<Utc>) {
     (local_midnight(f), local_midnight(t))
 }
 
-/// Weeks in the activity heatmap (about a year, like GitHub's).
+/// The fewest weeks in the activity heatmap (about a year, like GitHub's); a wide window shows more.
 pub const HEATMAP_WEEKS: i64 = 53;
 
-/// The days the activity heatmap shows, `[from, to)`: `HEATMAP_WEEKS` Sunday-start weeks with the
-/// week of the period's first day in the middle (26 weeks before it, 26 after).
-pub fn heatmap_range(q: &ReportQuery) -> (chrono::NaiveDate, chrono::NaiveDate) {
+/// The days the activity heatmap shows, `[from, to)`: `weeks` Sunday-start weeks with the
+/// week of the period's first day in the middle (for 53, 26 weeks before it and 26 after).
+pub fn heatmap_range(q: &ReportQuery, weeks: i64) -> (chrono::NaiveDate, chrono::NaiveDate) {
     use crate::dates::week_start;
     use chrono::Duration;
     let first = query_range(q).0.with_timezone(&Local).date_naive();
     let centre = week_start(first);
-    let before = HEATMAP_WEEKS / 2;
-    (centre - Duration::weeks(before), centre + Duration::weeks(HEATMAP_WEEKS - before))
+    let before = weeks / 2;
+    (centre - Duration::weeks(before), centre + Duration::weeks(weeks - before))
 }
 
 /// Leave is added only when asked for and no filter is set.
@@ -225,9 +225,9 @@ impl Db {
 
     /// Time per local day over `heatmap_range` and what it went to, with the query's filters and
     /// grouping (every day listed, in order; days without entries are 0).
-    pub fn heatmap(&self, q: &ReportQuery) -> Result<Vec<HeatDay>> {
+    pub fn heatmap(&self, q: &ReportQuery, weeks: i64) -> Result<Vec<HeatDay>> {
         use chrono::Duration;
-        let (from, to) = heatmap_range(q);
+        let (from, to) = heatmap_range(q, weeks);
         let colors = self.client_colors(q)?;
         let mut days: Vec<HeatDay> = from.iter_days().take_while(|d| *d < to).map(|date| HeatDay { date, minutes: 0, shares: Vec::new() }).collect();
         for e in self.entries(local_midnight(from), local_midnight(to))?.into_iter().filter(|e| matches(e, q)) {
