@@ -101,29 +101,38 @@ pub fn band_corners(day: NaiveDate, (from, to): (NaiveDate, NaiveDate)) -> [bool
 
 /// Whether the background has a dot at grid point (`col`, `row`), counted from the first week's
 /// Sunday: everywhere but the days (they draw their own), the weekday names beside them and the
-/// month names above them (`months`: the columns that have one).
-pub fn has_backdrop_dot(col: i32, row: i32, weeks: i32, months: &[i32], slot: f32) -> bool {
+/// month names above them (`months`: the columns that have one). `moved` is how many slots the
+/// grid is from its place while it slides: the days and month names move with it, the weekday
+/// names and the edges that clip the days stay.
+pub fn has_backdrop_dot(col: i32, row: i32, weeks: i32, months: &[i32], slot: f32, moved: f32) -> bool {
+    // Where the dot's centre is now, in slots from the first week's place.
+    let x = col as f32 + 0.5 + moved;
     match row {
-        0..7 => !(-1..weeks).contains(&col),
+        0..7 => {
+            let weekday = x > -1. && x < 0.;
+            let day = (0..weeks).contains(&col) && x >= 0. && x <= weeks as f32;
+            !weekday && !day
+        }
         -1 => months.iter().all(|m| (m - col).abs() as f32 * slot >= MONTH_HALF),
         _ => true,
     }
 }
 
-/// The empty days' dot repeated over the whole area behind the graph. Placed over the days' grid
-/// (month row included), so both share the same points; the area clips it.
-fn backdrop(slot: f32, weeks: i32, months: Vec<i32>, color: gpui::Hsla) -> impl IntoElement {
+/// The empty days' dot repeated over the whole area behind the graph, `moved` slots from its
+/// place. Placed over the days' grid (month row included), so both share the same points; the
+/// area clips it.
+fn backdrop(slot: f32, weeks: i32, months: std::rc::Rc<[i32]>, color: gpui::Hsla, moved: f32) -> impl IntoElement {
     gpui::canvas(
         |_, _, _| (),
         move |bounds, _, window, _| {
             // Whole device pixels, as the days' own dots get from the layout.
             let scale = window.scale_factor();
             let snap = |v: f32| (v * scale).round() / scale;
-            let (x0, y0) = (f32::from(bounds.left()), f32::from(bounds.top()) + slot);
+            let (x0, y0) = (f32::from(bounds.left()) + moved * slot, f32::from(bounds.top()) + slot);
             let d = snap(slot * EMPTY_DOT);
             let right = f32::from(window.viewport_size().width);
-            for col in -((x0 / slot).ceil() as i32)..=((right - x0) / slot).ceil() as i32 {
-                for row in (-2..=7).filter(|row| has_backdrop_dot(col, *row, weeks, &months, slot)) {
+            for col in (-x0 / slot).floor() as i32..=((right - x0) / slot).ceil() as i32 {
+                for row in (-2..=7).filter(|row| has_backdrop_dot(col, *row, weeks, &months, slot, moved)) {
                     let at = |start: f32, i: i32| px(snap(start + (i as f32 + 0.5) * slot - d / 2.));
                     let dot = gpui::Bounds::new(gpui::point(at(x0, col), at(y0, row)), gpui::size(px(d), px(d)));
                     window.paint_quad(gpui::fill(dot, color).corner_radii(px(d / 2.)));
@@ -131,8 +140,7 @@ fn backdrop(slot: f32, weeks: i32, months: Vec<i32>, color: gpui::Hsla) -> impl 
             }
         },
     )
-    .absolute()
-    .inset_0()
+    .size_full()
 }
 
 /// How many weeks fill a window `width` wide: 53, or as many of the largest slots as fit beside
@@ -323,20 +331,23 @@ impl ReportsView {
             }))
         });
         let grid = div().flex().flex_col().child(months).children(rows);
-        // When the range moved, the grid slides from where its days were (labels stay put).
+        let named: std::rc::Rc<[i32]> = (0..).zip(&weeks).filter(|(_, w)| month_label(w[0].date).is_some()).map(|(i, _)| i).collect();
+        let (count, empty) = (weeks.len() as i32, p.heat_empty);
+        let behind = div().absolute().inset_0();
+        // When the range moved, the grid slides from where its days were, the background with it
+        // (the weekday names stay put).
         let shift = self.heat_shift;
-        let grid = if shift != 0 && shift.abs() < weeks.len() as i64 {
-            let from = shift as f32 * slot;
-            grid.relative()
-                .with_animation(SharedString::from(format!("heat-slide-{}", self.heat_slide_gen)), Animation::new(SLIDE).with_easing(gpui::ease_out_quint()), move |g, t| {
-                    g.left(px(from * (1. - t)))
-                })
-                .into_any_element()
+        let (grid, behind) = if shift != 0 && shift.abs() < weeks.len() as i64 {
+            let slide = || Animation::new(SLIDE).with_easing(gpui::ease_out_quint());
+            let (from, generation) = (shift as f32, self.heat_slide_gen);
+            let grid = grid.relative().with_animation(SharedString::from(format!("heat-slide-{generation}")), slide(), move |g, t| g.left(px(from * slot * (1. - t))));
+            let behind = behind.with_animation(SharedString::from(format!("heat-slide-behind-{generation}")), slide(), move |b, t| {
+                b.child(backdrop(slot, count, named.clone(), empty, from * (1. - t)))
+            });
+            (grid.into_any_element(), behind.into_any_element())
         } else {
-            grid.into_any_element()
+            (grid.into_any_element(), behind.child(backdrop(slot, count, named, empty, 0.)).into_any_element())
         };
-        let named = (0..).zip(&weeks).filter(|(_, w)| month_label(w[0].date).is_some()).map(|(i, _)| i).collect();
-        let backdrop = backdrop(slot, weeks.len() as i32, named, p.heat_empty);
         // Clips the sliding grid, with room for a month name over the first or last week.
         let grid = div()
             .mx(px(-MONTH_OVERHANG))
@@ -356,7 +367,7 @@ impl ReportsView {
                 .border_color(p.border)
                 .child(div().w(px(slot)).flex_none().flex().flex_col().pt(px(slot)).children(WEEKDAYS.iter().map(|w| label(w))))
                 // In a window too narrow for the smallest slots, the last weeks are cut off.
-                .child(div().relative().w(px(n * slot)).flex_shrink(1.).min_w_0().child(backdrop).child(grid))
+                .child(div().relative().w(px(n * slot)).flex_shrink(1.).min_w_0().child(behind).child(grid))
                 .into_any_element(),
         )
     }

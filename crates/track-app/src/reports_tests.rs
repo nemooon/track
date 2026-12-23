@@ -347,14 +347,26 @@ fn a_narrow_window_keeps_the_weekday_names(cx: &mut TestAppContext) {
 #[test]
 fn the_background_dots_leave_room_for_the_days_and_labels() {
     use crate::reports::heatmap::has_backdrop_dot;
-    let dot = |col, row| has_backdrop_dot(col, row, 53, &[4], 17.);
+    let dot = |col, row| has_backdrop_dot(col, row, 53, &[4], 17., 0.);
     assert!(!dot(0, 0) && !dot(52, 6), "the days draw their own");
     assert!(!dot(-1, 3), "a weekday name");
     assert!(dot(-2, 3) && dot(53, 3), "beside the graph");
     assert!(!dot(4, -1), "a month name");
     assert!(dot(3, -1) && dot(5, -1) && dot(-1, -1), "beside a month name");
     assert!(dot(4, -2) && dot(4, 7), "above and below");
-    assert!(!has_backdrop_dot(5, -1, 53, &[4], 9.), "a name covers its neighbours in a narrow window");
+    assert!(!has_backdrop_dot(5, -1, 53, &[4], 9., 0.), "a name covers its neighbours in a narrow window");
+}
+
+#[test]
+fn the_background_moves_with_the_sliding_days() {
+    use crate::reports::heatmap::has_backdrop_dot;
+    // Three weeks right of its place: the days left a gap of three weeks behind them.
+    let dot = |col, row| has_backdrop_dot(col, row, 53, &[4], 17., 3.);
+    assert!(dot(-1, 3) && dot(-3, 3), "the gap is filled");
+    assert!(!dot(-4, 3), "the weekday names stay where they are");
+    assert!(!dot(0, 3) && !dot(49, 3), "the days on screen");
+    assert!(dot(50, 3), "days past the edge are cut off, so the background goes on there");
+    assert!(!dot(4, -1), "month names take their room along");
 }
 
 #[test]
