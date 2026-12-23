@@ -29,6 +29,82 @@ pub fn with_alpha(c: impl Into<Rgba>, a: f32) -> Hsla {
     Rgba { a, ..c.into() }.into()
 }
 
+/// The lightness and chroma (OKLab) the heatmap's dots are drawn toward, whatever shades the
+/// projects have, so a year of them reads as one set.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Tone {
+    pub lightness: f32,
+    pub chroma: f32,
+}
+
+/// How much of a colour's own distance from the tone's lightness is kept: orange and brown share a
+/// hue, and would become the same colour without it.
+const KEEP_LIGHTNESS: f32 = 1. / 3.;
+/// The least chroma a mix keeps, as a share of its colours' own.
+const MIN_MIX_CHROMA: f32 = 0.72;
+
+/// sRGB to OKLab (`[L, a, b]`), where mixing and measuring colours follow the eye.
+fn to_oklab(c: Rgba) -> [f32; 3] {
+    let lin = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+    let (r, g, b) = (lin(c.r), lin(c.g), lin(c.b));
+    let l = (0.41222146 * r + 0.53633255 * g + 0.051445995 * b).cbrt();
+    let m = (0.2119035 * r + 0.6806995 * g + 0.10739696 * b).cbrt();
+    let s = (0.08830246 * r + 0.28171885 * g + 0.6299787 * b).cbrt();
+    [
+        0.21045426 * l + 0.7936178 * m - 0.004072047 * s,
+        1.9779985 * l - 2.4285922 * m + 0.4505937 * s,
+        0.025904037 * l + 0.78277177 * m - 0.80867577 * s,
+    ]
+}
+
+fn from_oklab([l, a, b]: [f32; 3]) -> Rgba {
+    let x = (l + 0.39633778 * a + 0.21580376 * b).powi(3);
+    let y = (l - 0.105561346 * a - 0.06385417 * b).powi(3);
+    let z = (l - 0.08948418 * a - 1.2914855 * b).powi(3);
+    let gamma = |v: f32| {
+        let v = v.clamp(0., 1.);
+        if v <= 0.0031308 { v * 12.92 } else { 1.055 * v.powf(1. / 2.4) - 0.055 }
+    };
+    Rgba {
+        r: gamma(4.0767417 * x - 3.3077116 * y + 0.23096994 * z),
+        g: gamma(-1.268438 * x + 2.6097574 * y - 0.34131938 * z),
+        b: gamma(-0.0041960863 * x - 0.7034186 * y + 1.7076147 * z),
+        a: 1.,
+    }
+}
+
+/// Scales `a` / `b` so the chroma is `to` (greys have no hue to scale and stay as they are).
+fn with_chroma([l, a, b]: [f32; 3], to: f32) -> [f32; 3] {
+    let c = a.hypot(b);
+    if c < 1e-4 { [l, a, b] } else { [l, a / c * to, b / c * to] }
+}
+
+fn toned(c: Rgba, tone: Tone) -> [f32; 3] {
+    let [l, a, b] = to_oklab(c);
+    let l = tone.lightness + (l - tone.lightness) * KEEP_LIGHTNESS;
+    with_chroma([l, a, b], a.hypot(b).min(tone.chroma))
+}
+
+/// One colour for a day: the first two of `parts` (colour and weight, most first) in the tone,
+/// mixed by weight. More than two turn muddy, so the rest are left out. None without any weight.
+pub fn blend(parts: &[(Rgba, i64)], tone: Tone) -> Option<Rgba> {
+    let parts = &parts[..parts.len().min(2)];
+    let total: i64 = parts.iter().map(|(_, w)| w).sum();
+    if total <= 0 {
+        return None;
+    }
+    let (mut mix, mut chroma) = ([0f32; 3], 0f32);
+    for (c, w) in parts {
+        let (c, w) = (toned(*c, tone), *w as f32 / total as f32);
+        for (m, v) in mix.iter_mut().zip(c) {
+            *m += v * w;
+        }
+        chroma += c[1].hypot(c[2]) * w;
+    }
+    let least = chroma * MIN_MIX_CHROMA;
+    Some(from_oklab(if mix[1].hypot(mix[2]) < least { with_chroma(mix, least) } else { mix }))
+}
+
 pub const NO_PROJECT: &str = "#9ca3af";
 
 /// Zed's title bar (also gpui-component's `TITLE_BAR_HEIGHT`), which the settings window follows.
@@ -107,8 +183,13 @@ pub struct Palette {
     pub warning_border: Hsla,
     /// Success / ready (AI available, latest backup, weekly report).
     pub success: Hsla,
-    /// The activity heatmap's green (GitHub's contributions graph), shaded by alpha.
+    /// The leave badge's green in the calendar's day menu, shaded by alpha.
     pub heat: Hsla,
+    /// The tone of the activity heatmap's dots, the dot of a day without entries, and the band
+    /// behind the report's period.
+    pub heat_tone: Tone,
+    pub heat_empty: Hsla,
+    pub heat_band: Hsla,
     pub success_bg: Hsla,
     pub success_border: Hsla,
     pub success_hover: Hsla,
@@ -175,6 +256,9 @@ impl Palette {
             warning_border: c(0x5a4b2c),
             success: c(0x98c379),
             heat: c(0x39d353),
+            heat_tone: Tone { lightness: 0.79, chroma: 0.125 },
+            heat_empty: c(0x4a505c),
+            heat_band: c(0x343944),
             success_bg: c(0x2a3428),
             success_border: c(0x3f5236),
             success_hover: c(0x33402f),
@@ -229,6 +313,9 @@ impl Palette {
             warning_border: c(0xfde68a),
             success: c(0x047857),
             heat: c(0x216e39),
+            heat_tone: Tone { lightness: 0.70, chroma: 0.145 },
+            heat_empty: c(0xd4d6da),
+            heat_band: c(0xeeeff2),
             success_bg: c(0xecfdf5),
             success_border: c(0xa7f3d0),
             success_hover: c(0xd1fae5),
@@ -378,6 +465,51 @@ mod tests {
         let p = Palette::light();
         assert_ne!(p.primary, p.primary_hover);
         assert!(contrast(p.on_color, p.primary) >= 7.0);
+    }
+
+    fn distance(a: Rgba, b: Rgba) -> f32 {
+        let (a, b) = (to_oklab(a), to_oklab(b));
+        a.iter().zip(b).map(|(x, y)| (x - y).powi(2)).sum::<f32>().sqrt() * 100.
+    }
+
+    const TONE: Tone = Tone { lightness: 0.70, chroma: 0.145 };
+
+    #[test]
+    fn oklab_round_trips() {
+        for c in ["#ef4444", "#3b82f6", "#78716c", "#ffffff", "#000000"] {
+            assert_eq!(to_hex(from_oklab(to_oklab(hex(c)))), c);
+        }
+    }
+
+    #[test]
+    fn blend_mixes_two_colours_by_weight_and_ignores_the_third() {
+        let (blue, orange, green) = (hex("#3b82f6"), hex("#f97316"), hex("#22c55e"));
+        let one = |c| blend(&[(c, 60)], TONE).unwrap();
+        assert_eq!(one(blue), blend(&[(blue, 480)], TONE).unwrap(), "the hours do not change the colour");
+        let mostly_blue = blend(&[(blue, 180), (orange, 60)], TONE).unwrap();
+        assert!(distance(mostly_blue, one(blue)) < distance(mostly_blue, one(orange)));
+        assert_ne!(mostly_blue, one(blue));
+        assert_eq!(mostly_blue, blend(&[(blue, 180), (orange, 60), (green, 60)], TONE).unwrap());
+        assert_eq!(blend(&[], TONE), None);
+    }
+
+    #[test]
+    fn blend_keeps_greys_grey() {
+        let grey = to_oklab(blend(&[(hex(NO_PROJECT), 60)], TONE).unwrap());
+        assert!(grey[1].hypot(grey[2]) < 0.03, "{grey:?}");
+    }
+
+    /// Bringing the project colours to one tone must not make two of them look the same.
+    #[test]
+    fn toned_project_colours_stay_apart() {
+        for tone in [Palette::light().heat_tone, Palette::dark().heat_tone] {
+            let all: Vec<_> = track_core::edit::PROJECT_COLORS.iter().map(|c| (c, blend(&[(hex(c), 1)], tone).unwrap())).collect();
+            for (i, (a, x)) in all.iter().enumerate() {
+                for (b, y) in &all[i + 1..] {
+                    assert!(distance(*x, *y) > 1.5, "{a} and {b}: {}", distance(*x, *y));
+                }
+            }
+        }
     }
 
     /// Every colour on screen comes from `Palette`, so a dark palette only needs new values.

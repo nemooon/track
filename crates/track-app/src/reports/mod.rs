@@ -96,8 +96,8 @@ pub struct ReportsView {
     pub data: Option<ReportResponse>,
     /// 「休暇を含める」 (kept in the persist file).
     pub include_leave: bool,
-    /// Minutes per day for the activity heatmap (around the period, same filters).
-    pub heatmap: Option<Vec<(NaiveDate, i64)>>,
+    /// The days of the activity heatmap (around the period, same filters and grouping).
+    pub heatmap: Option<Vec<track_core::reports::HeatDay>>,
     /// The heatmap day under the pointer: its week (or month) is marked as what a click picks.
     pub heat_hover: Option<NaiveDate>,
     /// The period the heatmap shows strong, and the one before it: cells whose state changed fade
@@ -209,8 +209,8 @@ impl ReportsView {
                 this.loading = false;
                 // The heatmap is extra: keep the last one if it fails.
                 if let Ok(days) = heat {
-                    let old = this.heatmap.as_ref().and_then(|d| d.first()).map(|d| d.0);
-                    if let (Some(old), Some(new)) = (old, days.first().map(|d| d.0))
+                    let old = this.heatmap.as_ref().and_then(|d| d.first()).map(|d| d.date);
+                    if let (Some(old), Some(new)) = (old, days.first().map(|d| d.date))
                         && old != new
                     {
                         this.heat_shift = (new - old).num_weeks();
@@ -705,8 +705,7 @@ impl ReportsView {
             }
         };
         let mut body: Vec<AnyElement> = Vec::new();
-        let colours = colour_indexes(&data.rows);
-        for (i, r) in data.rows.iter().enumerate() {
+        for r in data.rows.iter() {
             let path = row_path(self.group_by, &r.key);
             let open = self.expanded.contains(&path);
             let (p2, k2) = (path.clone(), r.key.clone());
@@ -727,7 +726,7 @@ impl ReportsView {
                             .items_center()
                             .gap_2()
                             .child(div().size_4().flex_shrink_0().flex().items_center().justify_center().text_color(p.text_faint).child(Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }).size_3()))
-                            .child(div().size_3().flex_shrink_0().rounded(RADIUS_SM).bg(hex(&row_color(r.color.as_deref(), colours[i]))))
+                            .child(div().size_3().flex_shrink_0().rounded(RADIUS_SM).bg(hex(r.color.as_deref().unwrap_or(NO_PROJECT))))
                             .child(div().min_w_0().truncate().child(r.label.clone()))
                             .into_any_element(),
                         e(),
@@ -763,7 +762,7 @@ impl ReportsView {
                 Some(Children::Failed(msg)) => body.push(div().py_2().pl(px(32.)).px_3().text_xs().text_color(p.danger).child(format!("読み込みに失敗しました（{msg}）")).into_any_element()),
                 Some(Children::Loaded(es)) if es.is_empty() => body.push(note_row("エントリがありません")),
                 Some(Children::Leave(days)) => {
-                    let leave_dot = || div().size_2().flex_shrink_0().rounded_full().bg(hex(&row_color(r.color.as_deref(), colours[i])));
+                    let leave_dot = || div().size_2().flex_shrink_0().rounded_full().bg(hex(r.color.as_deref().unwrap_or(NO_PROJECT)));
                     let dash = || div().text_xs().text_color(p.text_faint).child("—").into_any_element();
                     if group_same {
                         for g in group_leave_days(days) {
@@ -971,21 +970,6 @@ impl HasDateNav for ReportsView {
         };
         cx.notify();
     }
-}
-
-/// The palette slot of each row's colour, counting only real rows, so toggling the 休暇 row does
-/// not shift the colours of the rows below it.
-pub fn colour_indexes(rows: &[track_core::model::ReportRow]) -> Vec<usize> {
-    let mut next = 0;
-    rows.iter()
-        .map(|r| {
-            let i = next;
-            if r.key != track_core::reports::LEAVE_KEY {
-                next += 1;
-            }
-            i
-        })
-        .collect()
 }
 
 pub fn shift_month(d: NaiveDate, delta: i32) -> NaiveDate {

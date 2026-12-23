@@ -1,6 +1,7 @@
 //! Pure helpers behind the Reports screen (ReportsPage.tsx, ReportRow.tsx, FilterMultiSelect.tsx).
 use crate::model::{GroupBy, Project, ReportQuery, ReportRow};
 
+/// The clients' colours, in the order they were added.
 pub const PALETTE: [&str; 10] = ["#3b82f6", "#ef4444", "#10b981", "#f59e0b", "#8b5cf6", "#ec4899", "#06b6d4", "#84cc16", "#f97316", "#6366f1"];
 
 #[derive(Debug, Clone, PartialEq)]
@@ -65,10 +66,6 @@ pub fn group_key(g: GroupBy) -> &'static str {
 
 pub fn row_path(g: GroupBy, key: &str) -> String {
     format!("{}:{key}", group_key(g))
-}
-
-pub fn row_color(color: Option<&str>, index: usize) -> String {
-    color.map(str::to_string).unwrap_or_else(|| PALETTE[index % PALETTE.len()].to_string())
 }
 
 pub fn percent(part: i64, total: i64) -> i64 {
@@ -158,8 +155,6 @@ mod tests {
         assert_eq!(display_label(GroupBy::Project, "Acme · Alpha"), "Alpha");
         assert_eq!(display_label(GroupBy::Client, "Acme · X"), "Acme · X");
         assert_eq!(row_path(GroupBy::Tag, "t1"), "tag:t1");
-        assert_eq!(row_color(None, 11), "#ef4444");
-        assert_eq!(row_color(Some("#123456"), 0), "#123456");
         assert_eq!(percent(30, 90), 33);
         assert_eq!(percent(1, 0), 0);
     }

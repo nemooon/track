@@ -92,7 +92,81 @@ fn visible_minutes(e: &TimeEntry, from: DateTime<Utc>, to: DateTime<Utc>) -> i64
     (gross - brk).max(0)
 }
 
+/// The row an entry's time goes to (a report row, or a share of a heatmap day).
+struct Group {
+    key: String,
+    label: String,
+    color: String,
+}
+
+/// The rows `e` counts toward with the query's grouping. By tag an entry counts once for each of
+/// its tags (its own and its project's), so the rows can add up to more than the total.
+fn entry_groups(e: &TimeEntry, q: &ReportQuery, client_colors: &HashMap<String, String>) -> Vec<Group> {
+    let none = |label: &str| Group { key: NONE.into(), label: label.into(), color: NONE_COLOR.into() };
+    match (q.group_by, &e.project) {
+        (GroupBy::Tag, _) => {
+            let mut tags: Vec<Group> = Vec::new();
+            for t in e.tags.iter().chain(e.project.iter().flat_map(|p| p.tags.iter())) {
+                if !tags.iter().any(|g| g.key == t.tag_id) {
+                    tags.push(Group { key: t.tag_id.clone(), label: t.tag.name.clone(), color: t.tag.color.clone() });
+                }
+            }
+            if q.tag_ids.is_empty() {
+                if tags.is_empty() {
+                    tags.push(none("タグなし"));
+                }
+            } else {
+                tags.retain(|g| q.tag_ids.contains(&g.key));
+            }
+            tags
+        }
+        (_, None) => vec![none("プロジェクトなし")],
+        (GroupBy::Client, Some(p)) => {
+            let color = client_colors.get(&p.client_id).cloned().unwrap_or_else(|| NONE_COLOR.into());
+            vec![Group { key: p.client_id.clone(), label: p.client.name.clone(), color }]
+        }
+        (GroupBy::Project, Some(p)) => vec![Group { key: p.id.clone(), label: format!("{} · {}", p.client.name, p.name), color: p.color.clone() }],
+    }
+}
+
+/// One day of the activity heatmap.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HeatDay {
+    pub date: chrono::NaiveDate,
+    /// The day's time, each entry counted once.
+    pub minutes: i64,
+    /// What the time went to with the query's grouping, most first (ties keep first-seen order).
+    pub shares: Vec<HeatShare>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct HeatShare {
+    pub key: String,
+    pub label: String,
+    pub color: String,
+    pub minutes: i64,
+}
+
+impl HeatDay {
+    fn add(&mut self, g: Group, minutes: i64) {
+        match self.shares.iter_mut().find(|s| s.key == g.key) {
+            Some(s) => s.minutes += minutes,
+            None => self.shares.push(HeatShare { key: g.key, label: g.label, color: g.color, minutes }),
+        }
+    }
+}
+
 impl Db {
+    /// Clients have no colour of their own: each gets one by the order it was added, so it keeps
+    /// the same colour whatever the period shows. Empty unless grouping by client.
+    fn client_colors(&self, q: &ReportQuery) -> Result<HashMap<String, String>> {
+        use crate::report::view::PALETTE;
+        if q.group_by != GroupBy::Client {
+            return Ok(HashMap::new());
+        }
+        Ok(self.clients()?.into_iter().enumerate().map(|(i, c)| (c.id, PALETTE[i % PALETTE.len()].to_string())).collect())
+    }
+
     fn report_source(&self, q: &ReportQuery) -> Result<(DateTime<Utc>, DateTime<Utc>, Vec<TimeEntry>)> {
         let (from, to) = query_range(q);
         let entries = self.entries(from, to)?.into_iter().filter(|e| matches(e, q)).collect();
@@ -103,43 +177,21 @@ impl Db {
         let (from, to, entries) = self.report_source(q)?;
         let mut order: Vec<String> = Vec::new();
         let mut rows: HashMap<String, ReportRow> = HashMap::new();
-        let mut add = |key: String, label: String, color: Option<String>, mins: i64, order: &mut Vec<String>| {
+        let colors = self.client_colors(q)?;
+        let mut add = |Group { key, label, color }: Group, mins: i64, order: &mut Vec<String>| {
             rows.entry(key.clone())
                 .and_modify(|r| r.total_minutes += mins)
                 .or_insert_with(|| {
                     order.push(key.clone());
-                    ReportRow { key, label, color, total_minutes: mins }
+                    ReportRow { key, label, color: Some(color), total_minutes: mins }
                 });
         };
         let mut total = 0;
         for e in &entries {
             let mins = visible_minutes(e, from, to);
             total += mins;
-            match q.group_by {
-                GroupBy::Tag => {
-                    let mut tags: Vec<(String, String, String)> = Vec::new();
-                    for t in e.tags.iter().chain(e.project.iter().flat_map(|p| p.tags.iter())) {
-                        if !tags.iter().any(|(id, ..)| *id == t.tag_id) {
-                            tags.push((t.tag_id.clone(), t.tag.name.clone(), t.tag.color.clone()));
-                        }
-                    }
-                    let include_all = q.tag_ids.is_empty();
-                    let visible: Vec<_> = tags.into_iter().filter(|(id, ..)| include_all || q.tag_ids.contains(id)).collect();
-                    if visible.is_empty() {
-                        if include_all {
-                            add(NONE.into(), "タグなし".into(), Some(NONE_COLOR.into()), mins, &mut order);
-                        }
-                    } else {
-                        for (id, name, color) in visible {
-                            add(id, name, Some(color), mins, &mut order);
-                        }
-                    }
-                }
-                _ => match (&e.project, q.group_by) {
-                    (None, _) => add(NONE.into(), "プロジェクトなし".into(), Some(NONE_COLOR.into()), mins, &mut order),
-                    (Some(p), GroupBy::Client) => add(p.client_id.clone(), p.client.name.clone(), None, mins, &mut order),
-                    (Some(p), _) => add(p.id.clone(), format!("{} · {}", p.client.name, p.name), Some(p.color.clone()), mins, &mut order),
-                },
+            for g in entry_groups(e, q, &colors) {
+                add(g, mins, &mut order);
             }
         }
         // stable sort by minutes, ties keep first-seen order
@@ -171,27 +223,39 @@ impl Db {
         self.leave_days(from.with_timezone(&Local).date_naive(), to.with_timezone(&Local).date_naive())
     }
 
-    /// Minutes per local day over `heatmap_range`, with the query's filters (every day listed,
-    /// in order; days without entries are 0).
-    pub fn heatmap(&self, q: &ReportQuery) -> Result<Vec<(chrono::NaiveDate, i64)>> {
+    /// Time per local day over `heatmap_range` and what it went to, with the query's filters and
+    /// grouping (every day listed, in order; days without entries are 0).
+    pub fn heatmap(&self, q: &ReportQuery) -> Result<Vec<HeatDay>> {
         use chrono::Duration;
         let (from, to) = heatmap_range(q);
-        let mut days: Vec<(chrono::NaiveDate, i64)> = from.iter_days().take_while(|d| *d < to).map(|d| (d, 0)).collect();
+        let colors = self.client_colors(q)?;
+        let mut days: Vec<HeatDay> = from.iter_days().take_while(|d| *d < to).map(|date| HeatDay { date, minutes: 0, shares: Vec::new() }).collect();
         for e in self.entries(local_midnight(from), local_midnight(to))?.into_iter().filter(|e| matches(e, q)) {
             let mut d = e.start.with_timezone(&Local).date_naive().max(from);
             let last = e.end.with_timezone(&Local).date_naive();
             while d <= last && d < to {
                 let mins = visible_minutes(&e, local_midnight(d), local_midnight(d + Duration::days(1)));
-                if let Some(slot) = days.get_mut((d - from).num_days() as usize) {
-                    slot.1 += mins;
+                if mins > 0
+                    && let Some(day) = days.get_mut((d - from).num_days() as usize)
+                {
+                    day.minutes += mins;
+                    for g in entry_groups(&e, q, &colors) {
+                        day.add(g, mins);
+                    }
                 }
                 d += Duration::days(1);
             }
         }
         if leave_applies(q) {
-            for ((_, m), (_, leave)) in days.iter_mut().zip(self.leave_minutes(from, to)?) {
-                *m += leave;
+            for (day, (_, leave)) in days.iter_mut().zip(self.leave_minutes(from, to)?) {
+                if leave > 0 {
+                    day.minutes += leave;
+                    day.add(Group { key: LEAVE_KEY.into(), label: "休暇".into(), color: LEAVE_COLOR.into() }, leave);
+                }
             }
+        }
+        for day in &mut days {
+            day.shares.sort_by_key(|s| std::cmp::Reverse(s.minutes));
         }
         Ok(days)
     }

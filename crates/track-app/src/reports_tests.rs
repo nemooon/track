@@ -242,7 +242,7 @@ fn heatmap_shows_a_year_between_the_filters_and_the_table(cx: &mut TestAppContex
     let days = app.read_with(cx, |a, cx| a.reports.read(cx).heatmap.clone()).expect("heatmap loaded");
     assert_eq!(days.len(), 53 * 7, "53 weeks, like GitHub's year");
     let today = Local::now().date_naive();
-    assert_eq!(days.iter().find(|(d, _)| *d == today).map(|(_, m)| *m), Some(120), "today's 2h");
+    assert_eq!(days.iter().find(|d| d.date == today).map(|d| d.minutes), Some(120), "today's 2h");
     assert!(cx.debug_bounds(leak(format!("heat-{today}"))).is_some());
     let heat = cx.debug_bounds("report-heatmap").expect("heatmap");
     assert!(heat.bottom() <= cx.debug_bounds("row-p1").expect("table row").top(), "above the table");
@@ -252,20 +252,57 @@ fn heatmap_shows_a_year_between_the_filters_and_the_table(cx: &mut TestAppContex
 #[gpui::test]
 fn clicking_a_heatmap_day_moves_to_its_period(cx: &mut TestAppContext) {
     let (app, cx, _f) = setup(cx);
-    let first = app.read_with(cx, |a, cx| a.reports.read(cx).heatmap.clone()).unwrap()[0].0;
+    let first = app.read_with(cx, |a, cx| a.reports.read(cx).heatmap.clone()).unwrap()[0].date;
     click(cx, leak(format!("heat-{first}")));
     wait_io(cx);
     assert_eq!(app.read_with(cx, |a, cx| a.reports.read(cx).anchor), first);
 }
 
 #[test]
-fn heatmap_levels_by_hours() {
-    use crate::reports::heatmap::level;
-    assert_eq!([level(0), level(1), level(119), level(120), level(239), level(240), level(359), level(360), level(600)], [0, 1, 1, 2, 2, 3, 3, 4, 4]);
+fn heatmap_dots_grow_with_the_hours() {
+    use crate::reports::heatmap::dot_ratio;
+    let sizes = [dot_ratio(0), dot_ratio(1), dot_ratio(120), dot_ratio(240), dot_ratio(480)];
+    assert!(sizes.windows(2).all(|w| w[0] < w[1]), "{sizes:?}");
+    assert_eq!(dot_ratio(480), dot_ratio(900), "full at 8h");
+    assert!(dot_ratio(480) < 1., "dots never touch");
 }
 
 #[gpui::test]
-fn heatmap_cells_are_square(cx: &mut TestAppContext) {
+fn a_day_with_time_has_a_larger_dot(cx: &mut TestAppContext) {
+    let (app, cx, _f) = setup(cx);
+    let first = app.read_with(cx, |a, cx| a.reports.read(cx).heatmap.clone()).unwrap()[0].date;
+    let width = |cx: &mut gpui::VisualTestContext, d| cx.debug_bounds(leak(format!("heat-{d}"))).expect("dot").size.width;
+    let (today, empty) = (width(cx, Local::now().date_naive()), width(cx, first));
+    assert!(today > empty * 2., "{today:?} / {empty:?}");
+}
+
+#[test]
+fn the_band_rounds_only_its_outer_corners() {
+    use crate::reports::heatmap::band_corners;
+    let d = |m, day| chrono::NaiveDate::from_ymd_opt(2026, m, day).unwrap();
+    let week = (d(11, 8), d(11, 15));
+    assert_eq!(band_corners(d(11, 8), week), [true, true, false, false], "Sunday, the top");
+    assert_eq!(band_corners(d(11, 11), week), [false; 4]);
+    assert_eq!(band_corners(d(11, 14), week), [false, false, true, true], "Saturday, the bottom");
+    // December 2026 starts on a Tuesday: a step at each end.
+    let month = (d(12, 1), chrono::NaiveDate::from_ymd_opt(2027, 1, 1).unwrap());
+    assert_eq!(band_corners(d(12, 1), month), [true, false, false, false]);
+    assert_eq!(band_corners(d(12, 6), month), [true, false, false, false], "the 1st is not beside the 6th");
+    assert_eq!(band_corners(d(12, 31), month), [false, false, true, false]);
+}
+
+#[test]
+fn a_heatmap_tooltip_names_three_shares() {
+    use track_core::reports::{HeatDay, HeatShare};
+    let share = |label: &str, minutes| HeatShare { key: label.into(), label: label.into(), color: "#3b82f6".into(), minutes };
+    let mut day = HeatDay { date: Local::now().date_naive(), minutes: 240, shares: vec![share("A", 180), share("B", 60)] };
+    assert_eq!(crate::reports::heatmap::share_lines(&day), vec!["A 75%", "B 25%"]);
+    day.shares.extend([share("C", 30), share("D", 20), share("E", 10)]);
+    assert_eq!(crate::reports::heatmap::share_lines(&day).last().unwrap(), "ほか2件");
+}
+
+#[gpui::test]
+fn heatmap_dots_are_round(cx: &mut TestAppContext) {
     let (_app, cx, _f) = setup(cx);
     let today = Local::now().date_naive();
     let cell = cx.debug_bounds(leak(format!("heat-{today}"))).expect("today's cell").size;
@@ -308,7 +345,7 @@ fn a_heatmap_day_picks_its_week_or_month() {
 #[gpui::test]
 fn hovering_a_heatmap_day_marks_what_a_click_would_pick(cx: &mut TestAppContext) {
     let (app, cx, _f) = setup(cx);
-    let first = app.read_with(cx, |a, cx| a.reports.read(cx).heatmap.clone()).unwrap()[0].0;
+    let first = app.read_with(cx, |a, cx| a.reports.read(cx).heatmap.clone()).unwrap()[0].date;
     let b = cx.debug_bounds(leak(format!("heat-{first}"))).expect("cell");
     cx.simulate_mouse_move(b.center(), None, Modifiers::none());
     assert_eq!(app.read_with(cx, |a, cx| a.reports.read(cx).heat_hover), Some(first));
@@ -319,7 +356,7 @@ fn hovering_a_heatmap_day_marks_what_a_click_would_pick(cx: &mut TestAppContext)
 #[gpui::test]
 fn the_gap_beside_a_heatmap_cell_clicks_that_cell(cx: &mut TestAppContext) {
     let (app, cx, _f) = setup(cx);
-    let first = app.read_with(cx, |a, cx| a.reports.read(cx).heatmap.clone()).unwrap()[0].0;
+    let first = app.read_with(cx, |a, cx| a.reports.read(cx).heatmap.clone()).unwrap()[0].date;
     let cell = cx.debug_bounds(leak(format!("heat-{first}"))).expect("cell");
     // Just right of the square, in the gap before the next week's cell.
     let gap = gpui::point(cell.right() + gpui::px(1.), cell.center().y);
@@ -333,7 +370,7 @@ fn moving_period_remembers_the_one_to_fade_from(cx: &mut TestAppContext) {
     let (app, cx, _f) = setup(cx);
     let shown = app.read_with(cx, |a, cx| a.reports.read(cx).heat_shown);
     assert!(shown.is_some(), "the shown period is remembered");
-    let first = app.read_with(cx, |a, cx| a.reports.read(cx).heatmap.clone()).unwrap()[0].0;
+    let first = app.read_with(cx, |a, cx| a.reports.read(cx).heatmap.clone()).unwrap()[0].date;
     click(cx, leak(format!("heat-{first}")));
     wait_io(cx);
     assert_eq!(app.read_with(cx, |a, cx| a.reports.read(cx).heat_from), shown, "cells fade from the previous period");
@@ -343,22 +380,23 @@ fn moving_period_remembers_the_one_to_fade_from(cx: &mut TestAppContext) {
 fn the_heatmap_slides_by_the_weeks_it_moved(cx: &mut TestAppContext) {
     let (app, cx, _f) = setup(cx);
     assert_eq!(app.read_with(cx, |a, cx| a.reports.read(cx).heat_shift), 0, "nothing to slide at first");
-    let first = app.read_with(cx, |a, cx| a.reports.read(cx).heatmap.clone()).unwrap()[0].0;
+    let first = app.read_with(cx, |a, cx| a.reports.read(cx).heatmap.clone()).unwrap()[0].date;
     click(cx, leak(format!("heat-{first}")));
     wait_io(cx);
     // The first column's week is now the middle one: the range moved 26 weeks back.
     assert_eq!(app.read_with(cx, |a, cx| a.reports.read(cx).heat_shift), -26);
-    let now_first = app.read_with(cx, |a, cx| a.reports.read(cx).heatmap.clone()).unwrap()[0].0;
+    let now_first = app.read_with(cx, |a, cx| a.reports.read(cx).heatmap.clone()).unwrap()[0].date;
     assert_eq!((first - now_first).num_weeks(), 26);
 }
 
 #[test]
-fn the_period_is_strong_and_the_hovered_range_in_between() {
-    use crate::reports::heatmap::cell_opacity;
-    assert_eq!(cell_opacity(true, false), 1.0, "the report's period");
-    assert_eq!(cell_opacity(true, true), 1.0, "hovering the period changes nothing");
-    let (hover, faded) = (cell_opacity(false, true), cell_opacity(false, false));
-    assert!(faded < hover && hover < 1.0, "hover {hover} sits between faded {faded} and the period");
+fn the_band_marks_the_period_and_the_hovered_range() {
+    use crate::reports::heatmap::band_opacity;
+    assert_eq!(band_opacity(true, false), 1.0, "the report's period");
+    assert_eq!(band_opacity(true, true), 1.0, "hovering the period changes nothing");
+    assert_eq!(band_opacity(false, false), 0., "nothing elsewhere");
+    let hover = band_opacity(false, true);
+    assert!(hover > 0. && hover < 1., "{hover}");
 }
 
 #[gpui::test]
@@ -477,15 +515,6 @@ fn grouped_leave_days_count_by_kind() {
     let groups = crate::reports::group_leave_days(&days);
     let got: Vec<(&str, usize, i64)> = groups.iter().map(|g| (g.label.as_str(), g.count, g.minutes)).collect();
     assert_eq!(got, vec![("祝日", 2, 900), ("前半休", 2, 450), ("休暇", 1, 450)]);
-}
-
-#[test]
-fn row_colours_skip_the_leave_row() {
-    use track_core::model::ReportRow;
-    let row = |key: &str| ReportRow { key: key.into(), label: key.into(), color: None, total_minutes: 1 };
-    let rows = [row("a"), row(track_core::reports::LEAVE_KEY), row("b")];
-    let slots = crate::reports::colour_indexes(&rows);
-    assert_eq!((slots[0], slots[2]), (0, 1), "b keeps the second colour (休暇 has its own colour)");
 }
 
 #[gpui::test]
