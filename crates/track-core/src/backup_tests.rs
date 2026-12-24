@@ -64,6 +64,26 @@ fn auto_backup_respects_interval() {
     assert!(db.maybe_auto_backup(&cfg, root.path()).unwrap().is_none(), "disabled");
 }
 
+/// A backup that fails halfway leaves nothing that would count as the newest one (which would hold
+/// off the next backup for the whole interval). A damaged page stands in for a full disk.
+#[test]
+fn a_failed_backup_leaves_no_file() {
+    let (root, mut db, dir) = setup();
+    for i in 0..60 {
+        add(&mut db, &format!("{i} {}", "長い題名".repeat(20)));
+    }
+    db.conn().execute_batch("PRAGMA wal_checkpoint(TRUNCATE)").unwrap();
+    drop(db);
+    let path = root.path().join("data/track.db");
+    let mut raw = std::fs::read(&path).unwrap();
+    let last_page = raw.len() - 4096;
+    raw[last_page..].fill(0xff);
+    std::fs::write(&path, raw).unwrap();
+    let db = Db::open(&root.path().join("data")).expect("the damage shows only when that page is read");
+    assert!(db.snapshot(&dir, true, root.path()).is_err());
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "nothing left behind");
+}
+
 #[test]
 fn validate_rejects_non_track_db() {
     let d = tempfile::tempdir().unwrap();
