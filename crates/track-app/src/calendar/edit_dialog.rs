@@ -57,6 +57,17 @@ pub enum EditEvent {
     Discard,
 }
 
+/// What the fields hold, as saving would take it (an edit undone by hand is no change).
+#[derive(PartialEq)]
+struct Typed {
+    title: String,
+    note: String,
+    times: (jiff::civil::Time, jiff::civil::Time),
+    break_minutes: i64,
+    project_id: Option<String>,
+    tag_ids: Vec<String>,
+}
+
 pub struct EditForm {
     entry: TimeEntry,
     projects: Vec<Project>,
@@ -104,6 +115,12 @@ pub struct EditForm {
     deleting: bool,
     /// The confirmation's 「削除」, focused as it opens.
     confirm_focus: FocusHandle,
+    /// The fields as they were opened: closing asks once they differ.
+    opened: Option<Typed>,
+    /// Asking whether to close without saving.
+    leaving: bool,
+    /// Its 「保存せずに閉じる」, focused as it opens.
+    leave_focus: FocusHandle,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
 }
@@ -206,7 +223,7 @@ impl EditForm {
         let own = locked_tag_ids(project_by_id(&projects, &entry, entry.project_id.as_deref()));
         let tag_ids = entry.tags.iter().map(|t| t.tag_id.clone()).filter(|id| !own.contains(id)).collect();
         ProjectList::load_recent(&state.read(cx).api.clone(), |this: &mut Self| &mut this.project_list, cx);
-        Self {
+        let mut form = Self {
             project_id: entry.project_id.clone(),
             tag_ids,
             entry,
@@ -237,9 +254,14 @@ impl EditForm {
             project_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             deleting: false,
             confirm_focus: cx.focus_handle().tab_index(0).tab_stop(true),
+            opened: None,
+            leaving: false,
+            leave_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             focus: cx.focus_handle(),
             _subs: subs,
-        }
+        };
+        form.opened = Some(form.typed(cx));
+        form
     }
 
     /// The same form for a candidate: its time, the AI's title and memo (else the conversation's
@@ -311,6 +333,7 @@ impl EditForm {
                 this.busy = false;
                 match result {
                     Ok(name) => {
+                        let before = this.typed(cx);
                         this.title.update(cx, |s, cx| s.set_value(name.title.clone(), window, cx));
                         // No memo from the AI: the memo field keeps what is there.
                         if let Some(memo) = name.memo.clone().filter(|m| !m.trim().is_empty()) {
@@ -323,6 +346,17 @@ impl EditForm {
                             this.guessed_project = Some(id);
                         }
                         this.flagged = name.flagged;
+                        // The AI's name is kept with the candidate, so closing does not lose it.
+                        let now = this.typed(cx);
+                        if let Some(opened) = &mut this.opened {
+                            opened.title = now.title;
+                            if now.note != before.note {
+                                opened.note = now.note;
+                            }
+                            if now.project_id != before.project_id {
+                                opened.project_id = now.project_id;
+                            }
+                        }
                     }
                     Err(e) => this.error = Some(e.message),
                 }
@@ -431,9 +465,33 @@ impl EditForm {
         cx.emit(EditEvent::Save(self.entry.id.clone(), patch));
     }
 
+    fn typed(&self, cx: &App) -> Typed {
+        let mut tag_ids = self.tag_ids.clone();
+        tag_ids.sort();
+        Typed {
+            title: self.title.read(cx).value().trim().to_string(),
+            note: self.note.read(cx).value().trim().to_string(),
+            times: (self.start.read(cx).time(), self.end.read(cx).time()),
+            break_minutes: self.typed_break(cx),
+            project_id: self.project_id.clone(),
+            tag_ids,
+        }
+    }
+
+    /// Esc, × or a press outside: whether the dialog may close now. With something changed it
+    /// asks first. (「キャンセル」 says it already, and closes at once.)
+    pub fn may_close(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.opened.as_ref() == Some(&self.typed(cx)) {
+            return true;
+        }
+        self.leaving = true;
+        cx.notify();
+        false
+    }
+
     /// ⌘⌫: opens the delete confirmation (a candidate has nothing to delete).
     fn ask_delete(&mut self, cx: &mut Context<Self>) {
-        if !self.candidate {
+        if !self.candidate && !self.leaving {
             self.deleting = true;
             cx.notify();
         }
@@ -732,35 +790,98 @@ impl EditForm {
                     Some(t) => format!("「{t}」を削除します。"),
                     None => "この稼働を削除します。".into(),
                 };
-                pop.w(px(240.)).child(
-                    div()
-                        .debug_selector(|| "edit-delete-popover".into())
-                        .flex()
-                        .flex_col()
-                        .gap_3()
-                        .p_1()
-                        .child(div().text_xs().text_color(p.text).child(message))
-                        .child(
-                            div()
-                                .flex()
-                                .justify_end()
-                                .gap_2()
-                                .child(tab_stop(crate::settings::form::button(p, "edit-delete-cancel", "キャンセル", false, true), &p).on_click(cx.listener(|this, _, _, cx| {
-                                    this.deleting = false;
-                                    cx.notify();
-                                })))
-                                .child(
-                                    tab_stop_on(crate::settings::form::button(p, "edit-delete-confirm", "削除", true, true), &p, p.primary)
-                                        .track_focus(&self.confirm_focus)
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.deleting = false;
-                                            cx.emit(EditEvent::Delete(this.entry.id.clone()));
-                                        })),
-                                ),
-                        ),
-                )
+                pop.w(px(240.)).child(question(
+                    p,
+                    "edit-delete-popover",
+                    message,
+                    ("edit-delete-cancel", "キャンセル"),
+                    cx.listener(|this, _, _, cx| {
+                        this.deleting = false;
+                        cx.notify();
+                    }),
+                    ("edit-delete-confirm", "削除"),
+                    &self.confirm_focus,
+                    cx.listener(|this, _, _, cx| {
+                        this.deleting = false;
+                        cx.emit(EditEvent::Delete(this.entry.id.clone()));
+                    }),
+                ))
             })
     }
+
+    /// 「キャンセル」, which closes at once, and above it the question whether to close without
+    /// saving (see `may_close`).
+    fn cancel_button(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let this = cx.entity().downgrade();
+        let ask = Popover::new("edit-leave-pop")
+            .anchor(gpui::Anchor::BottomRight)
+            .open(self.leaving)
+            .on_open_change(move |open, _, cx| {
+                let _ = this.update(cx, |this, cx| {
+                    this.leaving = *open;
+                    cx.notify();
+                });
+            })
+            .track_focus(&self.leave_focus)
+            .trigger(Trigger::new(div()))
+            .when(self.leaving, |pop| {
+                pop.w(px(270.)).child(question(
+                    p,
+                    "edit-leave-popover",
+                    "変更はまだ保存されていません。".into(),
+                    ("edit-leave-back", "編集に戻る"),
+                    cx.listener(|this, _, _, cx| {
+                        this.leaving = false;
+                        cx.notify();
+                    }),
+                    ("edit-leave-confirm", "保存せずに閉じる"),
+                    &self.leave_focus,
+                    cx.listener(|_, _, _, cx| cx.emit(EditEvent::Cancel)),
+                ))
+            });
+        div()
+            .relative()
+            .child(
+                tab_stop(footer_button("edit-cancel"), &p)
+                    .border_1()
+                    .border_color(p.border)
+                    .hover(|s| s.bg(p.hover))
+                    .child("キャンセル")
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(EditEvent::Cancel))),
+            )
+            // Not the button itself, which does not open it: a line along its top.
+            .child(div().absolute().top_0().right_0().child(ask))
+    }
+}
+
+/// What a confirmation in this dialog holds: the message, the way back, and the button that goes
+/// on, which has the focus.
+#[allow(clippy::too_many_arguments)]
+fn question(
+    p: Palette,
+    selector: &'static str,
+    message: String,
+    back: (&'static str, &'static str),
+    on_back: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+    go: (&'static str, &'static str),
+    focus: &FocusHandle,
+    on_go: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .debug_selector(move || selector.into())
+        .flex()
+        .flex_col()
+        .gap_3()
+        .p_1()
+        .child(div().text_xs().text_color(p.text).child(message))
+        .child(
+            div()
+                .flex()
+                .justify_end()
+                .gap_2()
+                .child(tab_stop(crate::settings::form::button(p, back.0, back.1, false, true), &p).on_click(on_back))
+                .child(tab_stop_on(crate::settings::form::button(p, go.0, go.1, true, true), &p, p.primary).track_focus(focus).on_click(on_go)),
+        )
 }
 
 fn label(p: Palette, text: &'static str) -> impl IntoElement {
@@ -801,6 +922,7 @@ impl Render for EditForm {
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
                 if ev.keystroke.key == "enter" && ev.keystroke.modifiers.secondary(cx) && !this.deleting {
                     cx.stop_propagation();
+                    this.leaving = false;
                     if this.candidate { this.register(cx) } else { this.save(cx) }
                 }
             }))
@@ -911,14 +1033,7 @@ impl Render for EditForm {
                         div()
                             .flex()
                             .gap_2()
-                            .child(
-                                tab_stop(footer_button("edit-cancel"), &p)
-                                    .border_1()
-                                    .border_color(p.border)
-                                    .hover(|s| s.bg(p.hover))
-                                    .child("キャンセル")
-                                    .on_click(cx.listener(|_, _, _, cx| cx.emit(EditEvent::Cancel))),
-                            )
+                            .child(self.cancel_button(p, cx))
                             .child(
                                 crate::ui::controls::disabled(
                                     tab_stop_on(footer_button("candidate-register"), &p, p.primary).bg(p.primary).text_color(p.on_color).hover(move |s| s.bg(p.primary_hover)).child("登録"),
@@ -937,14 +1052,7 @@ impl Render for EditForm {
                         div()
                             .flex()
                             .gap_2()
-                            .child(
-                                tab_stop(footer_button("edit-cancel"), &p)
-                                    .border_1()
-                                    .border_color(p.border)
-                                    .hover(|s| s.bg(p.hover))
-                                    .child("キャンセル")
-                                    .on_click(cx.listener(|_, _, _, cx| cx.emit(EditEvent::Cancel))),
-                            )
+                            .child(self.cancel_button(p, cx))
                             .child(
                                 crate::ui::controls::disabled(
                                     tab_stop_on(footer_button("edit-save"), &p, p.primary).bg(p.primary).text_color(p.on_color).hover(move |s| s.bg(p.primary_hover)).child("保存"),

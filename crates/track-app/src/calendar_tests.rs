@@ -1760,6 +1760,28 @@ fn name_with_ai_saves_for_a_saved_candidate(cx: &mut TestAppContext) {
     assert_eq!(shown.map(|n| n.title), Some("設計の見直し".to_string()), "the block shows it too");
 }
 
+/// The AI's name stays with the candidate, so only what was typed by hand is asked about.
+#[gpui::test]
+fn closing_a_candidate_asks_only_about_what_was_typed(cx: &mut TestAppContext) {
+    let (app, cx, _f, id) = setup_with_logged_candidate(cx, ANSWER);
+    press(cx, format!("candidate-{id}"));
+    wait_io(cx);
+    click(cx, "candidate-name-with-ai");
+    wait_io(cx);
+    let is_open = |cx: &mut gpui::VisualTestContext| app.read_with(cx, |a, cx| a.calendar.read(cx).candidate_form.is_some());
+    cx.simulate_keystrokes("escape");
+    assert!(!is_open(cx), "the name alone is not lost");
+    wait_io(cx);
+    press(cx, format!("candidate-{id}"));
+    wait_io(cx);
+    assert_eq!(form_text(&app, cx).0, "設計の見直し");
+    cx.simulate_input("題");
+    cx.simulate_keystrokes("escape");
+    assert!(is_open(cx) && cx.debug_bounds("edit-leave-popover").is_some());
+    click(cx, "edit-leave-confirm");
+    assert!(!is_open(cx));
+}
+
 #[gpui::test]
 fn a_failed_request_is_said_in_the_dialog(cx: &mut TestAppContext) {
     let (app, cx, f, _id) = setup_with_logged_candidate(cx, "だめ");

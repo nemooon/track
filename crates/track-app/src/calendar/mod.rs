@@ -1343,10 +1343,12 @@ impl CalendarView {
                 title.update(cx, |s, cx| s.focus(window, cx));
             }
             let weak = weak.clone();
+            let closing = form.clone();
             dialog
                 .title("予定を編集")
                 .w(px(512.))
                 .child(form.clone())
+                .on_cancel(move |_, _, cx| closing.update(cx, |f, cx| f.may_close(cx)))
                 .on_close(move |_, _, cx| {
                     let _ = weak.update(cx, |this, _| this.editing = None);
                 })
@@ -1391,9 +1393,15 @@ impl CalendarView {
                 title.update(cx, |s, cx| s.focus(window, cx));
             }
             let weak = weak.clone();
-            dialog.title("候補を登録").w(px(512.)).child(form.clone()).on_close(move |_, _, cx| {
-                let _ = weak.update(cx, |this, _| this.candidate_form = None);
-            })
+            let closing = form.clone();
+            dialog
+                .title("候補を登録")
+                .w(px(512.))
+                .child(form.clone())
+                .on_cancel(move |_, _, cx| closing.update(cx, |f, cx| f.may_close(cx)))
+                .on_close(move |_, _, cx| {
+                    let _ = weak.update(cx, |this, _| this.candidate_form = None);
+                })
         });
         cx.notify();
     }

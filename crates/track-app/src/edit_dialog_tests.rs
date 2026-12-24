@@ -432,3 +432,134 @@ fn the_fields_line_up_under_the_times(cx: &mut TestAppContext) {
     assert_eq!(cx.debug_bounds("edit-project-button").unwrap().size.height, control);
     assert_eq!(cx.debug_bounds("edit-title").unwrap().size.height, times.size.height, "the break buttons are no taller");
 }
+
+/// Presses beside the dialog, in the left margin of the window.
+fn press_outside(cx: &mut VisualTestContext) {
+    let dialog = cx.debug_bounds("dialog-0").expect("the dialog");
+    cx.simulate_click(gpui::point(dialog.left() / 2., dialog.center().y), Modifiers::none());
+    cx.run_until_parked();
+}
+
+/// Presses the × at the dialog's top right.
+fn press_close(cx: &mut VisualTestContext) {
+    let dialog = cx.debug_bounds("dialog-0").expect("the dialog");
+    cx.simulate_click(gpui::point(dialog.right() - gpui::px(20.), dialog.top() + gpui::px(20.)), Modifiers::none());
+    cx.run_until_parked();
+}
+
+fn asks(cx: &mut VisualTestContext) -> bool {
+    cx.debug_bounds("edit-leave-popover").is_some()
+}
+
+#[gpui::test]
+fn an_unchanged_dialog_closes_without_asking(cx: &mut TestAppContext) {
+    let (app, cx, _f) = open(cx);
+    for close in [|cx: &mut VisualTestContext| press(cx, "escape"), press_close, press_outside] {
+        close(cx);
+        assert!(!is_open(&app, cx));
+        wait_io(cx);
+        open_edit(cx);
+        assert!(is_open(&app, cx));
+    }
+    // An edit taken back by hand is no change.
+    cx.simulate_input("題");
+    press(cx, "backspace");
+    press(cx, "escape");
+    assert!(!is_open(&app, cx));
+}
+
+#[gpui::test]
+fn closing_with_something_changed_asks_first(cx: &mut TestAppContext) {
+    let (app, cx, f) = open(cx);
+    let button = cx.debug_bounds("edit-cancel").unwrap();
+    press(cx, "end");
+    cx.simulate_input("の続き");
+    for close in [|cx: &mut VisualTestContext| press(cx, "escape"), press_close, press_outside] {
+        close(cx);
+        assert!(asks(cx) && is_open(&app, cx));
+        let pop = cx.debug_bounds("edit-leave-popover").unwrap();
+        assert!(pop.bottom() <= button.top() && (pop.right() - button.right()).abs() < gpui::px(24.), "above キャンセル: {pop:?} {button:?}");
+        assert_eq!(cx.debug_bounds("edit-cancel").unwrap(), button, "the question does not move the dialog");
+        click(cx, "edit-leave-back");
+        assert!(!asks(cx) && is_open(&app, cx), "編集に戻る goes back to the dialog");
+    }
+    press(cx, "escape");
+    press(cx, "enter");
+    wait_io(cx);
+    assert!(!is_open(&app, cx), "Enter closes it");
+    assert_eq!(stored(&f).unwrap().title.as_deref(), Some("作業a"), "nothing is saved");
+}
+
+/// Esc twice is back at the field, with what was typed.
+#[gpui::test]
+fn escape_goes_back_from_the_question(cx: &mut TestAppContext) {
+    let (app, cx, f) = open(cx);
+    press(cx, "end");
+    cx.simulate_input("の");
+    press(cx, "escape");
+    press(cx, "escape");
+    assert!(!asks(cx) && is_open(&app, cx));
+    cx.simulate_input("続き");
+    press(cx, "escape");
+    press(cx, "secondary-enter");
+    wait_io(cx);
+    assert!(!is_open(&app, cx), "the save key saves from the question too");
+    assert_eq!(stored(&f).unwrap().title.as_deref(), Some("作業aの続き"));
+}
+
+#[gpui::test]
+fn cancel_closes_at_once_even_with_something_changed(cx: &mut TestAppContext) {
+    let (app, cx, f) = open(cx);
+    cx.simulate_input("題");
+    click(cx, "edit-cancel");
+    assert!(!is_open(&app, cx) && !asks(cx));
+    assert_eq!(stored(&f).unwrap().title.as_deref(), Some("作業a"));
+}
+
+type Change = fn(&mut VisualTestContext);
+
+/// Every field counts: the times, the break, the project, a tag and the memo.
+#[gpui::test]
+fn a_change_in_any_field_asks(cx: &mut TestAppContext) {
+    let (app, cx, _f) = open_with(cx, |db| {
+        more_projects(db);
+        more_tags(db);
+    });
+    let changes: [(&str, Change); 5] = [
+        ("time", |cx| type_end(cx, ["1", "2", "0", "0"])),
+        ("break", |cx| click(cx, "edit-break-30")),
+        ("project", |cx| {
+            click(cx, "edit-project-button");
+            cx.simulate_input("gam");
+            press(cx, "enter");
+        }),
+        ("tag", |cx| click(cx, "edit-tag-g1")),
+        ("memo", |cx| {
+            let note = cx.debug_bounds("edit-note").unwrap();
+            cx.simulate_click(note.center(), Modifiers::none());
+            cx.simulate_input("め");
+        }),
+    ];
+    for (name, change) in changes {
+        change(cx);
+        press(cx, "escape");
+        assert!(asks(cx) && is_open(&app, cx), "{name}");
+        click(cx, "edit-leave-confirm");
+        assert!(!is_open(&app, cx), "{name}");
+        wait_io(cx);
+        open_edit(cx);
+    }
+}
+
+/// A press outside while the delete confirmation is open does not drop what was typed either.
+#[gpui::test]
+fn a_press_outside_the_delete_confirmation_asks_too(cx: &mut TestAppContext) {
+    let (app, cx, f) = open(cx);
+    cx.simulate_input("題");
+    click(cx, "edit-delete");
+    press_outside(cx);
+    assert!(cx.debug_bounds("edit-delete-popover").is_none() && asks(cx) && is_open(&app, cx));
+    press(cx, "enter");
+    wait_io(cx);
+    assert!(stored(&f).is_some(), "Enter answers the question that is open, not the deletion");
+}
