@@ -130,6 +130,26 @@
   }
   .hero-shot { margin: 24px auto 0; }
 
+  /* 触れるデモ。押すまでは画像だけで、WASM は読み込まない */
+  .demo { position: relative; margin: 24px 0 0; }
+  .demo .hero-shot { margin: 0; }
+  .demo iframe {
+    display: block; width: 100%; aspect-ratio: 1440 / 900; min-height: 560px;
+    border-radius: 12px; border: 1px solid var(--border);
+    box-shadow: var(--shadow); background: var(--bg);
+  }
+  .demo .try {
+    position: absolute; left: 50%; bottom: 28px; transform: translateX(-50%);
+    font: inherit; font-size: 15px; font-weight: 600; line-height: 1.5; cursor: pointer;
+    color: var(--accent-text); background: var(--accent);
+    border: 0; border-radius: 999px; padding: 12px 26px;
+    box-shadow: 0 0 0 6px color-mix(in srgb, var(--bg) 55%, transparent), 0 10px 28px rgba(0,0,0,.28);
+  }
+  .demo .try:hover { filter: brightness(1.08); }
+  .demo .try:focus-visible { outline: 3px solid var(--text); outline-offset: 3px; }
+  .demo figcaption { color: var(--muted); font-size: 13px; margin-top: 14px; }
+  .demo [hidden] { display: none; }
+
   /* 節 */
   main > section.wrap { padding-top: 88px; scroll-margin-top: 8px; }
   h2 { font-size: clamp(22px, 3.2vw, 30px); line-height: 1.4; margin: 0 0 12px; text-wrap: balance; word-break: auto-phrase; }
@@ -204,8 +224,12 @@
     <p class="sub">Mac のための稼働記録アプリです。空いた時間に予定のようにブロックを置いていくと、そのまま稼働の記録になります。記録は自分の Mac の中にだけ保存されます。</p>
     <a class="dl" href="https://github.com/nemooon/track/releases/latest/download/Track.dmg">Mac 版をダウンロード</a>
     <p class="meta">macOS 13 以降・Apple シリコン　／　<a href="#install">Windows 版（β版）もあります</a></p>
-    <img class="shot hero-shot" src="images/calendar.png" width="1440" height="900"
-         alt="カレンダー：1 週間の稼働をブロックで並べ、下に日ごとの合計を出す">
+    <figure class="demo" id="demo">
+      <img class="shot hero-shot" src="images/calendar.png" width="1440" height="900"
+           alt="カレンダー：1 週間の稼働をブロックで並べ、下に日ごとの合計を出す">
+      <button class="try" type="button" hidden>この場で触ってみる</button>
+      <figcaption hidden>見本データで動くデモです（読み込みは約 7 MB）。入力した内容は送信も保存もされず、ページを閉じると消えます。<a href="demo/" target="_blank" rel="noopener">大きく開く</a></figcaption>
+    </figure>
   </header>
 
   <section id="features" class="wrap">
@@ -342,6 +366,26 @@
       });
     });
   });
+
+  // 触れるデモ（demo/、scripts/build-web.sh が作る）。マウスのある広い画面で、描画できるブラウザにだけ
+  // ボタンを出す。スマートフォンなどでは、いままでどおり画像だけになる。
+  (function () {
+    var demo = document.getElementById("demo"), button = demo.querySelector(".try");
+    function draws() {
+      return "gpu" in navigator || !!document.createElement("canvas").getContext("webgl2");
+    }
+    if (!matchMedia("(min-width: 760px) and (hover: hover) and (pointer: fine)").matches || !window.WebAssembly || !window.DecompressionStream || !draws()) return;
+    button.hidden = demo.querySelector("figcaption").hidden = false;
+    button.addEventListener("click", function () {
+      var frame = document.createElement("iframe");
+      frame.src = "demo/index.html";
+      frame.title = "Track のデモ（見本データ）";
+      frame.allow = "clipboard-write";
+      demo.querySelector("img").replaceWith(frame);
+      button.remove();
+      frame.focus();
+    });
+  })();
 </script>
 </body>
 </html>
