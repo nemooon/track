@@ -16,7 +16,8 @@
 - `helpers/apple-intelligence/` — Apple Intelligence で生成するためのヘルパーアプリ（Swift）
 - `packaging/` — `.app` の `Info.plist` とアイコン（`icon.svg` から `scripts/build-icon.sh` で作る）
 - `scripts/` — `package.sh`（アルファ版を作る）、`prepare-db.sh`（コピー DB を作る）、`winshot.sh`（アプリのウインドウだけを撮る）、`build-ai-helper.sh`（ヘルパーをアプリの隣の `target/debug/` にビルド）、`build-icon.sh`（`icon.py` で描いたアイコンを `packaging/` の icns と PNG にする）
-- `site/` — 紹介ページ（ビルドなしの `index.html` 1 枚）。`main` に入ると `.github/workflows/pages.yml` が GitHub Pages に出す。画像は `docs/images/` と `packaging/` へのリンク
+- `site/` — 紹介ページ（ビルドなしの `index.html` 1 枚）。`main` に入ると `.github/workflows/pages.yml` が、ブラウザ版のデモと一緒に GitHub Pages に出す。画像は `docs/images/` と `packaging/` へのリンク
+- `web/` — ブラウザ版のデモ（WASM）のページ、フォント、SQLite 用の C ヘッダー。`scripts/build-web.sh` が `target/web-demo/` に作り、紹介ページの `demo/` になる。見本データは `track-app/src/demo.rs`、DB はメモリの中だけ（`track-core/src/wasm.rs`）
 - `README.md` — 利用者向け（インストール・使い方）。開発向けの説明は `docs/DEVELOPMENT.md`
 - `docs/superpowers/` — 設計書と実装計画
 
@@ -29,6 +30,7 @@
 - `cargo test --workspace` — テスト。`cargo test` だけではアプリのバイナリは作り直されないので、実画面で確かめる前に `cargo build -p track-app`
 - `cargo clippy --workspace --all-targets` — 警告ゼロを保つ（`--features track-core/real-data` を付けた形でも）
 - `scripts/package.sh` — アルファ版の `Track.app` と DMG を `target/package/` に作る。これだけが開発用ガードを外して本物の `~/.track` を開く
+- `scripts/build-web.sh` — ブラウザ版のデモを `target/web-demo/` に作る（要 `rustup target add wasm32-unknown-unknown` と、`Cargo.lock` と同じ版の `wasm-bindgen-cli`）。紹介ページに埋め込んだ状態は `ln -s ../target/web-demo site/demo` のあと `python3 -m http.server -d site` で見る
 - `scripts/release.sh [--dry-run] [ノート.md]` — Windows 版を GitHub Actions（`windows-release.yml`）でビルドさせながら、`package.sh` で `Track.dmg` を作り、`Track.dmg` と `Track-setup.exe` の 2 つをそろえて GitHub Release `v<版>` を 1 回で公開する（ファイル名はどの版も同じ。公開した Release にはあとからファイルを足せない）。Windows のビルドが失敗したら何も公開しない。`--dry-run` は公開の手前で止める。公開は必ず確認してから
 
 ## 守ること

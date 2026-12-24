@@ -7,6 +7,8 @@ mod calendar;
 mod candidates;
 mod core;
 mod data;
+#[cfg(any(target_family = "wasm", test))]
+mod demo;
 mod naming;
 mod pending;
 mod persist;
@@ -15,6 +17,8 @@ mod settings;
 #[cfg(windows)]
 mod single_instance;
 mod ui;
+#[cfg(target_family = "wasm")]
+mod web;
 #[cfg(test)]
 mod testing;
 #[cfg(test)]
@@ -51,7 +55,10 @@ fn main() {
             None
         }
     };
+    #[cfg(not(target_family = "wasm"))]
     let application = gpui_platform::application().with_assets(crate::ui::icons::AppAssets(gpui_kit_assets::Assets::new("")));
+    #[cfg(target_family = "wasm")]
+    let application = web::application();
     // Clicking the Dock icon with the main window closed opens it again.
     application.on_reopen(|cx| app::show_main_window(None, cx));
     // A finished update leaves the old app and its staging folder beside Track.app; clear them
@@ -62,6 +69,11 @@ fn main() {
     }
     application.run(|cx: &mut App| {
         gpui_component::init(cx);
+        #[cfg(target_family = "wasm")]
+        {
+            web::mark("track:graphics");
+            web::add_fonts(cx);
+        }
         let setting = track_core::config::load_config(&track_core::guard::data_dir_from_env()).appearance;
         crate::ui::theme::apply_setting(setting, crate::ui::theme::is_dark(cx.window_appearance()), cx);
         actions::bind_keys(cx);
@@ -86,7 +98,7 @@ fn main() {
         })
         .detach();
         // Windows has no Dock or menu bar to bring the main window back: closing it quits.
-        if !cfg!(target_os = "macos") {
+        if !cfg!(any(target_os = "macos", target_family = "wasm")) {
             cx.on_window_closed(|cx, _| {
                 if app::main_window(cx).is_none() {
                     cx.quit();

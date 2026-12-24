@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Track デモ</title>
+<style>
+  :root { color-scheme: light dark; --bg: #ffffff; --text: #1f2328; --muted: #5f6368; --track: #ececee; --accent: #0f7f74 }
+  @media (prefers-color-scheme: dark) { :root { --bg: #24272e; --text: #dcdfe4; --muted: #a2a8b2; --track: #3d424d; --accent: #4cc9b8 } }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--text) }
+  #status { position: fixed; inset: 0; z-index: 1; display: grid; place-content: center; justify-items: center; gap: 12px; padding: 24px; text-align: center; background: var(--bg); font: 14px/1.7 -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Yu Gothic UI", "Noto Sans JP", sans-serif }
+  #status p { margin: 0; max-width: 36em }
+  #status small { color: var(--muted) }
+  progress { width: min(240px, 60vw); height: 6px; appearance: none; border: 0; border-radius: 3px; overflow: hidden; background: var(--track) }
+  progress::-webkit-progress-bar { background: var(--track) }
+  progress::-webkit-progress-value { background: var(--accent) }
+  progress::-moz-progress-bar { background: var(--accent) }
+</style>
+</head>
+<body>
+<div id="status" role="status">
+  <p>デモを読み込んでいます…</p>
+  <progress max="1" value="0" aria-label="読み込み"></progress>
+  <small>見本データで動きます。入力した内容は保存されません。</small>
+</div>
+<script type="module">
+  // Compressed when it is built and unpacked here, so it is small whatever the server does with .wasm.
+  const WASM = "track-gpui_bg.wasm.gz";
+  const WASM_BYTES = 0; // scripts/build-web.sh writes the compressed size here
+  const status = document.getElementById("status");
+  const [line, bar, note] = status.children;
+
+  function fail(error) {
+    console.error(error);
+    if (!status.isConnected) document.body.append(status);
+    line.textContent = "このブラウザではデモを表示できませんでした。";
+    bar.remove();
+    note.textContent = "ページを読み込み直すか、最新の Chrome、Edge、Safari でお試しください。";
+  }
+  addEventListener("error", e => { if (e.error instanceof WebAssembly.RuntimeError) fail(e.error); });
+  addEventListener("unhandledrejection", e => { if (e.reason instanceof WebAssembly.RuntimeError) fail(e.reason); });
+
+  /** The unpacked WASM, moving the bar as its bytes arrive. */
+  function counted(response) {
+    let got = 0;
+    const count = new TransformStream({
+      transform(chunk, out) {
+        got += chunk.byteLength;
+        if (WASM_BYTES) bar.value = Math.min(got / WASM_BYTES, 1);
+        out.enqueue(chunk);
+      },
+      flush() {
+        line.textContent = "画面を準備しています…";
+        bar.removeAttribute("value");
+      },
+    });
+    return new Response(response.body.pipeThrough(count).pipeThrough(new DecompressionStream("gzip")), { headers: { "Content-Type": "application/wasm" } });
+  }
+
+  // The app sizes its canvas when it opens its window; the frames after that are the app's.
+  new MutationObserver((_, seen) => {
+    // GPUI writes a paragraph when neither WebGPU nor WebGL2 starts.
+    const refused = document.querySelector("body > p");
+    if (refused) {
+      seen.disconnect();
+      refused.remove();
+      return fail(refused.textContent);
+    }
+    const canvas = document.querySelector("canvas");
+    if (!canvas || canvas.width === 300) return;
+    seen.disconnect();
+    requestAnimationFrame(() => requestAnimationFrame(() => { performance.mark("track:shown"); status.remove(); }));
+  }).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["width"] });
+
+  try {
+    const wasm = fetch(new URL(WASM, import.meta.url));
+    const [{ default: init }, response] = await Promise.all([import("./track-gpui.js"), wasm]);
+    if (!response.ok) throw new Error(`${WASM}: HTTP ${response.status}`);
+    await init({ module_or_path: counted(response) });
+  } catch (e) {
+    fail(e);
+  }
+</script>
+</body>
+</html>

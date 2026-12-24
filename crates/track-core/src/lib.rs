@@ -25,6 +25,8 @@ pub mod validate;
 pub mod time;
 pub mod self_update;
 pub mod update;
+#[cfg(target_family = "wasm")]
+mod wasm;
 
 pub use db::Db;
 pub use error::CoreError;

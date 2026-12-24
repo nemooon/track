@@ -3,7 +3,9 @@
 use std::collections::HashSet;
 use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, mpsc};
+#[cfg(not(target_family = "wasm"))]
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
 use track_core::guard::{data_dir_from_env, dev_guard};
 use track_core::model::*;
 use track_core::ai::{AiMode, provider_from_config};
@@ -57,7 +59,11 @@ type Job = Box<dyn FnOnce(Result<&mut Db, &DataError>) + Send>;
 
 #[derive(Clone)]
 pub struct DataClient {
+    #[cfg(not(target_family = "wasm"))]
     tx: mpsc::Sender<Job>,
+    /// The browser demo has no threads: its in-memory DB answers on the spot.
+    #[cfg(target_family = "wasm")]
+    db: Arc<Mutex<Result<Db, DataError>>>,
     pub data_dir: PathBuf,
     /// Backups may only be written and restored under this folder while the dev guard is on
     /// (`~/.track-gpui`; tests use their temp data dir).
@@ -94,6 +100,34 @@ impl DataClient {
         Self::start(data_dir.to_path_buf(), data_dir.to_path_buf(), None)
     }
 
+    /// The browser demo: made-up data in memory, gone when the page is closed.
+    #[cfg(target_family = "wasm")]
+    pub fn demo() -> Self {
+        let db = Db::open_in_memory()
+            .and_then(|mut db| crate::demo::fill(&mut db, chrono::Local::now().date_naive()).map(|_| db))
+            .map_err(DataError::from);
+        crate::web::mark("track:data");
+        let (changed_tx, changed_rx) = async_channel::unbounded();
+        DataClient { db: Arc::new(Mutex::new(db)), data_dir: PathBuf::new(), dev_root: PathBuf::new(), failing: Arc::default(), changed_tx, changed_rx }
+    }
+
+    #[cfg(target_family = "wasm")]
+    fn start(_: PathBuf, _: PathBuf, _: Option<DataError>) -> Self {
+        Self::demo()
+    }
+
+    /// Hands `job` to whatever holds the DB; false when nothing is left to run it.
+    fn run(&self, job: Job) -> bool {
+        #[cfg(not(target_family = "wasm"))]
+        return self.tx.send(job).is_ok();
+        #[cfg(target_family = "wasm")]
+        {
+            job(self.db.lock().unwrap().as_mut().map_err(|e| &*e));
+            true
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
     fn start(data_dir: PathBuf, dev_root: PathBuf, preset_error: Option<DataError>) -> Self {
         let (tx, rx) = mpsc::channel::<Job>();
         let dir = data_dir.clone();
@@ -151,10 +185,11 @@ impl DataClient {
                     Err(e) => Err(e.clone()),
                 }
             };
-            let _ = tx.send_blocking(result);
+            // One answer into an empty channel of one: this never waits.
+            let _ = tx.try_send(result);
             drop(pending);
         });
-        let sent = self.tx.send(job).is_ok();
+        let sent = self.run(job);
         async move {
             if !sent {
                 return Err(DataError { code: "closed".into(), message: "DB スレッドが終了しています。".into() });
@@ -470,7 +505,7 @@ impl DataClient {
             let (settings, projects) = inputs.await.map_err(|e| DataError { code: NOT_SAVED.into(), message: e.message })?;
             let (tx, rx) = async_channel::bounded(1);
             let spawned = std::thread::Builder::new().name("track-ai".into()).spawn(move || {
-                let _ = tx.send_blocking(run_naming(&config, &settings, projects.as_deref(), &files));
+                let _ = tx.try_send(run_naming(&config, &settings, projects.as_deref(), &files));
             });
             let result = match spawned {
                 Ok(_) => rx.recv().await.unwrap_or_else(|_| Err(DataError { code: "generation_failed".into(), message: "AI のスレッドが終了しました。".into() })),
@@ -495,6 +530,18 @@ impl DataClient {
     /// Runs the configured AI provider on its own thread, streaming progress then one result or error.
     pub fn generate_stream(&self, mode: AiMode, input: String) -> async_channel::Receiver<AiStreamEvent> {
         let (tx, rx) = async_channel::unbounded();
+        #[cfg(target_family = "wasm")]
+        {
+            let _ = (mode, input);
+            let _ = tx.try_send(AiStreamEvent::Error { message: "デモ版では AI の生成は使えません。".into() });
+        }
+        #[cfg(not(target_family = "wasm"))]
+        self.spawn_generation(mode, input, tx);
+        rx
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn spawn_generation(&self, mode: AiMode, input: String, tx: async_channel::Sender<AiStreamEvent>) {
         let config = self.config();
         let pending = crate::pending::Pending::begin();
         std::thread::Builder::new()
@@ -511,7 +558,6 @@ impl DataClient {
                 drop(pending);
             })
             .expect("ai thread");
-        rx
     }
 }
 

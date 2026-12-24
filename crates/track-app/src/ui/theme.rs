@@ -102,10 +102,10 @@ pub fn app_traffic_light_position() -> gpui::Point<gpui::Pixels> {
 }
 
 /// Numbers (durations, shares, clock times) use a fixed-width face, like Zed.
-pub const MONO: &str = if cfg!(target_os = "macos") { "Menlo" } else { "Consolas" };
+pub const MONO: &str = if cfg!(target_family = "wasm") { "Fira Mono" } else if cfg!(target_os = "macos") { "Menlo" } else { "Consolas" };
 /// Interface text: the system face on macOS; on Windows the Japanese UI face (its Latin letters
 /// match the Japanese ones better than Segoe UI with a fallback).
-pub const UI_FONT: &str = if cfg!(target_os = "macos") { ".SystemUIFont" } else { "Yu Gothic UI" };
+pub const UI_FONT: &str = if cfg!(target_family = "wasm") { "Inter Variable" } else if cfg!(target_os = "macos") { ".SystemUIFont" } else { "Yu Gothic UI" };
 
 /// Colours by meaning. Screens read these instead of raw shades, so a dark palette is just
 /// another set of values.

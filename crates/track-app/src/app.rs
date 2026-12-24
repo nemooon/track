@@ -32,7 +32,7 @@ pub enum StateEvent {
 
 /// A seed that differs from the last (the clock's nanoseconds).
 fn fresh_seed() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1)
+    chrono::Utc::now().timestamp_nanos_opt().map(|n| n as u64).unwrap_or(1)
 }
 
 pub struct AppState {
@@ -605,7 +605,8 @@ impl TrackApp {
         }
         let state = cx.new(|_| {
             let mut s = AppState::new(data);
-            s.scan_env = Some(track_core::prepare::PrepareEnv::from_env());
+            // A browser page has no conversation logs to read.
+            s.scan_env = (!cfg!(target_family = "wasm")).then(track_core::prepare::PrepareEnv::from_env);
             s
         });
         state.update(cx, |s, cx| s.load(cx));
@@ -620,6 +621,7 @@ impl TrackApp {
             });
         }
         // Once the window is up: tell when an installed skill is out of date.
+        #[cfg(not(target_family = "wasm"))]
         cx.spawn(async move |this, cx| {
             let _ = this.update(cx, |a, cx| a.check_skills(cx));
         })
@@ -630,6 +632,16 @@ impl TrackApp {
     pub fn with_state(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let view = cx.entity().downgrade();
         cx.set_global(MainWindow { window: window.window_handle(), view, state: state.clone() });
+        // The page or popover with the focus left the screen: in the browser demo what was around it
+        // takes it, or the shortcuts would have nowhere to go.
+        #[cfg(target_family = "wasm")]
+        cx.on_focus_lost(window, |this, window, cx| {
+            let target = window.focus_lost_restore_target(cx).unwrap_or_else(|| this.focus.clone());
+            window.focus(&target, cx);
+            // GPUI doesn't draw again for a focus moved here, and would miss the next loss.
+            window.defer(cx, |window, _| window.refresh());
+        })
+        .detach();
         cx.observe(&state, |this, state, cx| {
             let notices = state.read(cx).notices;
             if notices > this.notices_seen {
@@ -720,6 +732,9 @@ impl TrackApp {
     /// Automatic backups: at start and every hour, a
     /// snapshot when the newest automatic one is older than `backupIntervalHours`.
     fn auto_backup(api: DataClient, cx: &mut Context<Self>) -> gpui::Task<()> {
+        if cfg!(target_family = "wasm") {
+            return gpui::Task::ready(());
+        }
         cx.spawn(async move |_, cx| loop {
             if let Err(e) = api.maybe_auto_backup().await {
                 eprintln!("自動バックアップに失敗しました: {}", e.message);
@@ -732,6 +747,10 @@ impl TrackApp {
     /// and reloads reference data plus whatever each page is showing.
     /// Pages and the settings window reload through `StateEvent::Reloaded`.
     fn watch_external_changes(state: Entity<AppState>, cx: &mut Context<Self>) -> gpui::Task<()> {
+        // Nothing else can write to the browser demo's in-memory DB.
+        if cfg!(target_family = "wasm") {
+            return gpui::Task::ready(());
+        }
         let api = state.read(cx).api.clone();
         cx.spawn(async move |_, cx| {
             // Baseline first, so a write right after startup is not mistaken for it.

@@ -16,7 +16,11 @@ use gpui::{
     Window, div, prelude::FluentBuilder, px,
 };
 use gpui_component::{Icon, IconName};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(not(target_family = "wasm"))]
+use std::time::Instant;
+#[cfg(target_family = "wasm")]
+use web_time::Instant;
 
 pub fn provider_label(p: &str) -> &'static str {
     match p {

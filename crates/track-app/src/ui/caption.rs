@@ -19,7 +19,7 @@ pub fn activate_when_opened(opened: gpui::Task<gpui::Result<gpui::WindowHandle<g
 }
 
 /// Whether this platform needs our caption buttons.
-pub const SHOWN: bool = !cfg!(target_os = "macos");
+pub const SHOWN: bool = !cfg!(any(target_os = "macos", target_family = "wasm"));
 /// As wide as Windows' own caption buttons.
 pub const BUTTON_WIDTH: Pixels = px(46.);
 

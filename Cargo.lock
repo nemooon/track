@@ -6728,6 +6728,7 @@ dependencies = [
  "gpui-kit-assets",
  "gpui-pre",
  "gpui-pre-platform",
+ "gpui-pre-web",
  "jiff 1.1.1",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
@@ -6737,6 +6738,8 @@ dependencies = [
  "serde_json",
  "tempfile",
  "track-core",
+ "web-sys",
+ "web-time",
  "windows-sys 0.61.2",
 ]
 

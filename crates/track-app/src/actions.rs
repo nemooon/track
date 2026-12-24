@@ -4,15 +4,55 @@ actions!(track, [ShowCalendar, ShowReports, PrevPeriod, NextPeriod, Today, ZoomI
 
 /// `secondary!("a")`: ⌘A on macOS, Ctrl+A elsewhere (`KeyBinding::new` can't read gpui's
 /// `secondary-` itself).
+#[cfg(not(target_family = "wasm"))]
 macro_rules! secondary {
     ($key:literal) => {
         if cfg!(target_os = "macos") { concat!("cmd-", $key) } else { concat!("ctrl-", $key) }
     };
 }
 
+/// The page's keyboard in the browser demo: a Mac's visitor presses ⌘, others Ctrl. Only known when
+/// the page runs, so `bind_keys` notes it.
+#[cfg(target_family = "wasm")]
+static BROWSER_ON_MAC: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+/// Whether shortcuts are the Mac's (⌘).
+fn mac_keys() -> bool {
+    #[cfg(target_family = "wasm")]
+    return *BROWSER_ON_MAC.get().unwrap_or(&false);
+    #[cfg(not(target_family = "wasm"))]
+    cfg!(target_os = "macos")
+}
+
+/// The browser demo's keys. Closing and quitting are the browser's, and so is ⌘T / Ctrl+T, which
+/// no page can take (「今日」 has its button).
+#[cfg(target_family = "wasm")]
+pub fn bind_keys(cx: &mut App) {
+    let _ = BROWSER_ON_MAC.set(cx.platform_info().is_mac());
+    fn key(keys: &str, action: impl gpui::Action, context: Option<&str>, cx: &App) -> KeyBinding {
+        let context = context.map(|c| gpui::KeyBindingContextPredicate::parse(c).unwrap().into());
+        KeyBinding::load(keys, Box::new(action), context, false, None, cx).unwrap()
+    }
+    let keys = [
+        key("secondary-1", ShowCalendar, None, cx),
+        key("secondary-2", ShowReports, None, cx),
+        key("secondary-[", PrevPeriod, None, cx),
+        key("secondary-]", NextPeriod, None, cx),
+        key("secondary-=", ZoomIn, None, cx),
+        key("secondary-+", ZoomIn, None, cx),
+        key("secondary--", ZoomOut, None, cx),
+        key("secondary-a", gpui_component::input::SelectAll, Some("Calendar"), cx),
+        key("secondary-z", gpui_component::input::Undo, Some("Calendar"), cx),
+        key("secondary-shift-z", gpui_component::input::Redo, Some("Calendar"), cx),
+    ];
+    cx.bind_keys(keys);
+    cx.on_action(|_: &ReportIssue, cx| cx.open_url(&issue_url(env!("CARGO_PKG_VERSION"), "ブラウザ版デモ")));
+}
+
 /// The main modifier is ⌘ on macOS and Ctrl elsewhere. Windows leaves out what its users don't expect:
 /// quitting is Alt+F4 (the system's), full screen is F11, redo is also Ctrl+Y, and there is no
 /// minimise key nor one to bring back the main window (closing it quits).
+#[cfg(not(target_family = "wasm"))]
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new(secondary!("1"), ShowCalendar, None),
@@ -149,7 +189,7 @@ fn os_version() -> String {
 }
 
 /// 「Windows 10.0.26100」 (the build tells Windows 10 and 11 apart), or just 「Windows」.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_family = "wasm")))]
 fn os_version() -> String {
     // `ver` prints 「Microsoft Windows [Version 10.0.26100.1234]」.
     let version = track_core::fsx::no_console(std::process::Command::new("cmd").args(["/c", "ver"]))
@@ -198,7 +238,7 @@ pub fn register_system_menus() {
 /// A shortcut as written for macOS (「⌘,」「⌘⇧Z」「⌘↵」) in this platform's words: unchanged on
 /// macOS, 「Ctrl+,」「Ctrl+Shift+Z」「Ctrl+Enter」 elsewhere.
 pub fn key_label(mac: &str) -> gpui::SharedString {
-    if cfg!(target_os = "macos") {
+    if mac_keys() {
         return gpui::SharedString::new(mac);
     }
     let mut out = String::new();
