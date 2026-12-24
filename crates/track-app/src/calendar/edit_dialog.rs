@@ -60,6 +60,7 @@ pub struct EditForm {
     /// The project the AI guessed, while it is the one chosen in the form.
     guessed_project: Option<String>,
     project_id: Option<String>,
+    /// The tags chosen by hand (not the project's own).
     tag_ids: Vec<String>,
     select_open: bool,
     select_query: Entity<InputState>,
@@ -91,6 +92,12 @@ pub fn parse_break(s: &str) -> i64 {
     s.trim().parse::<f64>().ok().filter(|n| n.is_finite()).map(|n| (n.floor() as i64).clamp(0, 600)).unwrap_or(0)
 }
 
+/// The project `id`: one of the list, else the entry's own (the list leaves archived ones out).
+fn project_by_id<'a>(projects: &'a [Project], entry: &'a TimeEntry, id: Option<&str>) -> Option<&'a Project> {
+    let id = id?;
+    projects.iter().chain(entry.project.as_ref()).find(|p| p.id == id)
+}
+
 impl EditForm {
     pub fn new(entry: TimeEntry, projects: Vec<Project>, tags: Vec<Tag>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let title = cx.new(|cx| InputState::new(window, cx).placeholder("タイトル（任意）").default_value(entry.title.clone().unwrap_or_default()));
@@ -116,9 +123,13 @@ impl EditForm {
         // The title decides whether a candidate can be registered: redraw as it changes.
         let subs = vec![cx.subscribe(&select_query, |_, _, _: &InputEvent, cx| cx.notify()), cx.subscribe(&title, |_, _, _: &InputEvent, cx| cx.notify())];
         title.update(cx, |s, cx| s.focus(window, cx));
+        // The project's own tags go with the project (saving adds the chosen one's): only the ones
+        // chosen by hand stay when it changes.
+        let own = locked_tag_ids(project_by_id(&projects, &entry, entry.project_id.as_deref()));
+        let tag_ids = entry.tags.iter().map(|t| t.tag_id.clone()).filter(|id| !own.contains(id)).collect();
         Self {
             project_id: entry.project_id.clone(),
-            tag_ids: entry.tags.iter().map(|t| t.tag_id.clone()).collect(),
+            tag_ids,
             entry,
             projects,
             tags,
@@ -282,7 +293,12 @@ impl EditForm {
     }
 
     fn selected_project(&self) -> Option<&Project> {
-        self.project_id.as_ref().and_then(|id| self.projects.iter().find(|p| &p.id == id))
+        project_by_id(&self.projects, &self.entry, self.project_id.as_deref())
+    }
+
+    /// 「クライアント / プロジェクト」, as the project button says it.
+    pub fn project_label(&self) -> String {
+        self.selected_project().map(|p| format!("{} / {}", p.client.name, p.name)).unwrap_or_else(|| "プロジェクトなし".into())
     }
 
     pub fn save(&mut self, cx: &mut Context<Self>) {
@@ -428,7 +444,7 @@ impl Render for EditForm {
                         .child(
                             div()
                                 .text_color(if project.is_some() { p.text } else { p.text_muted })
-                                .child(project.as_ref().map(|p| format!("{} / {}", p.client.name, p.name)).unwrap_or_else(|| "プロジェクトなし".into())),
+                                .child(self.project_label()),
                         )
                         .child(div().ml_auto().text_color(p.text_faint).child(Icon::new(IconName::ChevronDown).size_3p5()))
                         .on_click(cx.listener(|this, _, w, cx| {

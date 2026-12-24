@@ -132,6 +132,9 @@ pub struct CalendarView {
     pub editing: Option<String>,
     /// The form of the candidate being registered, while its dialog is open.
     pub candidate_form: Option<Entity<EditForm>>,
+    /// Tests: the form of the entry last opened for editing.
+    #[cfg(test)]
+    pub edit_form: Option<Entity<EditForm>>,
     pub picker: Option<(Entity<ProjectPicker>, Subscription)>,
     edit_sub: Option<Subscription>,
     focus: FocusHandle,
@@ -182,6 +185,8 @@ impl CalendarView {
             drag: DragState::Idle,
             editing: None,
             candidate_form: None,
+            #[cfg(test)]
+            edit_form: None,
             picker: None,
             edit_sub: None,
             focus: cx.focus_handle(),
@@ -1309,6 +1314,10 @@ impl CalendarView {
         let Some(data) = self.state.read(cx).data.clone() else { return };
         self.editing = Some(id.to_string());
         let form = cx.new(|cx| EditForm::new(entry, data.projects.clone(), data.tags.clone(), window, cx));
+        #[cfg(test)]
+        {
+            self.edit_form = Some(form.clone());
+        }
         self.edit_sub = Some(cx.subscribe_in(&form, window, |this, _, ev: &EditEvent, window, cx| {
             match ev.clone() {
                 EditEvent::Save(id, patch) => {
