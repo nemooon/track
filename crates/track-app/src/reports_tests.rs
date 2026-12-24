@@ -257,6 +257,54 @@ fn an_entrys_time_copies_in_decimal_hours_either_way_it_is_shown(cx: &mut TestAp
     assert_eq!(clipboard(cx), Some("1.5".into()), "the group's sum");
 }
 
+#[test]
+fn a_share_is_of_the_whole_and_a_little_is_not_nothing() {
+    use crate::reports::share_text;
+    assert_eq!([share_text(30, 120), share_text(120, 120), share_text(0, 120)], ["25%", "100%", "0%"]);
+    assert_eq!([share_text(15, 9600), share_text(48, 9600), share_text(0, 0)], ["<1%", "1%", "0%"]);
+}
+
+#[gpui::test]
+fn long_times_stay_in_their_column(cx: &mut TestAppContext) {
+    let (app, cx, _f) = setup(cx);
+    click(cx, "row-p1");
+    wait_io(cx);
+    click(cx, "duration-hm");
+    let (usual, before) = (cx.debug_bounds("time-column").unwrap(), cx.debug_bounds("time-total").unwrap());
+    app.update(cx, |a, cx| {
+        a.reports.update(cx, |r, cx| {
+            r.data.as_mut().unwrap().total_minutes = 1_234_567 * 60 + 45;
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    let (column, total) = (cx.debug_bounds("time-column").unwrap(), cx.debug_bounds("time-total").unwrap());
+    assert!(column.size.width > usual.size.width, "wider for a long time: {column:?} / {usual:?}");
+    // The cell has 4px around the figure, outside the column's text.
+    let inside = |c: gpui::Bounds<gpui::Pixels>, t: gpui::Bounds<gpui::Pixels>| t.left() + gpui::px(4.) >= c.left() && t.right() - gpui::px(4.) <= c.right();
+    assert!(inside(usual, before) && inside(column, total), "{total:?} in {column:?}");
+    for sel in ["time-p1", "time-p1-e1"] {
+        let time = cx.debug_bounds(sel).unwrap();
+        assert!((time.right() - total.right()).abs() < gpui::px(1.), "every row's times end together: {sel}");
+    }
+}
+
+#[gpui::test]
+fn open_all_looks_at_the_rows_on_screen(cx: &mut TestAppContext) {
+    let (app, cx, _f) = setup(cx);
+    let label = |app: &gpui::Entity<crate::app::TrackApp>, cx: &mut gpui::VisualTestContext| app.read_with(cx, |a, cx| a.reports.read(cx).toggle_all_label());
+    // Left open in another period: nothing on this screen is.
+    app.update(cx, |a, cx| a.reports.update(cx, |r, _| r.expanded.insert("project:p2".into())));
+    assert_eq!(label(&app, cx), "すべて開く");
+    click(cx, "toggle-all");
+    wait_io(cx);
+    assert!(cx.debug_bounds("time-p1-e1").is_some(), "opened, not closed");
+    assert_eq!(label(&app, cx), "すべて閉じる");
+    click(cx, "toggle-all");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("time-p1-e1").is_none());
+}
+
 #[gpui::test]
 fn duration_style_defaults_to_decimal_and_toggles(cx: &mut TestAppContext) {
     use crate::persist::DurationStyle;

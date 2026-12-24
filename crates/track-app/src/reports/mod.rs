@@ -307,8 +307,18 @@ impl ReportsView {
         self.data.as_ref().filter(|_| !self.loading).map(|d| d.rows.iter().filter(|r| r.key != track_core::reports::LEAVE_KEY).count())
     }
 
+    /// Whether a row on screen is open. `expanded` also remembers rows of other periods.
+    fn any_open(&self) -> bool {
+        self.data.iter().flat_map(|d| &d.rows).any(|r| self.expanded.contains(&row_path(self.group_by, &r.key)))
+    }
+
+    /// What `toggle_all` does now, for its tooltip.
+    pub fn toggle_all_label(&self) -> &'static str {
+        if self.any_open() { "すべて閉じる" } else { "すべて開く" }
+    }
+
     pub fn toggle_all(&mut self, cx: &mut Context<Self>) {
-        if !self.expanded.is_empty() {
+        if self.any_open() {
             self.expanded.clear();
             self.expand_all = false;
         } else {
@@ -651,8 +661,21 @@ impl ReportsView {
             })
     }
 
-    fn render_details(&self, data: &ReportResponse, cx: &mut Context<Self>) -> AnyElement {
+    /// How wide the table's 時間 column is, for every row alike: what any time up to the total can
+    /// take (so opening a row does not change it), and never narrower than usual.
+    fn time_column_width(&self, data: &ReportResponse, window: &Window, cx: &gpui::App) -> gpui::Pixels {
+        // No time in the table is over the total, and 59 minutes take the most room either way
+        // (「1.98h」, 「1h 59m」).
+        let longest = format_duration(data.total_minutes / 60 * 60 + 59, self.style(cx));
+        let run = gpui::TextRun { len: longest.len(), font: gpui::font(MONO), color: palette(cx).text, background_color: None, underline: None, strikethrough: None };
+        // `text_sm`, and `px_3` on both sides.
+        let text = window.text_system().shape_line(longest.into(), window.rem_size() * 0.875, &[run], None).width;
+        (text.ceil() + px(24.)).max(px(96.))
+    }
+
+    fn render_details(&self, data: &ReportResponse, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let p = palette(cx);
+        let time_width = self.time_column_width(data, window, cx);
         let group_same = self.state.read(cx).persist.group_same_titles;
         let total = data.total_minutes;
         let cols = |content: AnyElement, date: AnyElement, tags: AnyElement, time: AnyElement, pct: AnyElement| {
@@ -662,7 +685,7 @@ impl ReportsView {
                 .child(div().flex_1().min_w_0().px_3().child(content))
                 .child(div().w(px(160.)).flex_shrink_0().px_3().child(date))
                 .child(div().w(px(112.)).flex_shrink_0().px_3().child(tags))
-                .child(div().w(px(96.)).flex_shrink_0().px_3().flex().justify_end().child(time))
+                .child(div().w(time_width).flex_shrink_0().px_3().flex().justify_end().child(time))
                 .child(div().w(px(80.)).flex_shrink_0().px_3().flex().justify_end().child(pct))
         };
         let e = || div().into_any_element();
@@ -681,18 +704,10 @@ impl ReportsView {
                     .items_center()
                     .gap(px(6.))
                     .child(
-                        div()
-                            .id("toggle-all")
+                        controls::icon_button_sized(&p, "toggle-all", Icon::new(IconName::ChevronsUpDown), px(12.), self.toggle_all_label())
                             .debug_selector(|| "toggle-all".into())
-                            .size_4()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(RADIUS_SM)
-                            .text_color(p.text_faint)
-                            .cursor_pointer()
-                            .hover(|s| s.bg(with_alpha(p.border, 0.7)).text_color(p.text_muted))
-                            .child(Icon::new(IconName::ChevronsUpDown).size_3())
+                            // As wide as the rows' chevrons, so they line up.
+                            .mx(px(-2.))
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_all(cx))),
                     )
                     .child("内容")
@@ -727,7 +742,7 @@ impl ReportsView {
                     .into_any_element(),
                 div().child("日時").into_any_element(),
                 div().child("タグ").into_any_element(),
-                div().child("時間").into_any_element(),
+                div().debug_selector(|| "time-column".into()).w_full().flex().justify_end().child("時間").into_any_element(),
                 div().child("割合").into_any_element(),
             ));
         let tag_pills = |tags: &[track_core::model::Tag]| -> AnyElement {
@@ -770,7 +785,7 @@ impl ReportsView {
                         e(),
                         e(),
                         self.time_cell(format!("time-{}", r.key), r.total_minutes, cx),
-                        share_cell(p, &r.key, r.total_minutes, total),
+                        share_cell(p.text_muted, &r.key, r.total_minutes, total),
                     ))
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle_row(p2.clone(), k2.clone(), cx)))
                     .into_any_element(),
@@ -791,7 +806,8 @@ impl ReportsView {
                         date,
                         tags,
                         self.time_cell(format!("time-{}-{child}", r.key), minutes, cx),
-                        div().text_color(p.text_faint).child(format!("{}%", percent(minutes, r.total_minutes))).into_any_element(),
+                        // Of the whole period, like the row above: what a row holds adds up to it.
+                        share_cell(p.text_faint, &format!("{}-{child}", r.key), minutes, total),
                     ))
                     .into_any_element()
             };
@@ -1038,7 +1054,7 @@ impl Render for ReportsView {
             (Some(d), _) if d.rows.is_empty() => div().flex_1().flex().items_center().justify_center().text_color(p.text_faint).child("この期間にデータがありません").into_any_element(),
             (Some(d), _) => {
                 let d = d.clone();
-                self.render_details(&d, cx)
+                self.render_details(&d, window, cx)
             }
         };
         div()
@@ -1072,10 +1088,17 @@ fn steady_label(label: &'static str, instead: Option<&'static str>) -> gpui::Div
         .children(instead.map(|text| div().absolute().top_0().left_0().whitespace_nowrap().child(text)))
 }
 
-/// Share of the period, as a percentage.
-fn share_cell(p: Palette, key: &str, minutes: i64, total: i64) -> AnyElement {
+/// Share of the period, as a percentage. A little is 「<1%」, not nothing.
+pub fn share_text(minutes: i64, total: i64) -> String {
+    match percent(minutes, total) {
+        0 if minutes > 0 && total > 0 => "<1%".into(),
+        n => format!("{n}%"),
+    }
+}
+
+fn share_cell(color: gpui::Hsla, key: &str, minutes: i64, total: i64) -> AnyElement {
     let sel = format!("share-{key}");
-    div().debug_selector(move || sel.clone()).font_family(MONO).text_color(p.text_muted).child(format!("{}%", percent(minutes, total))).into_any_element()
+    div().debug_selector(move || sel.clone()).font_family(MONO).text_color(color).child(share_text(minutes, total)).into_any_element()
 }
 
 #[cfg(test)]
