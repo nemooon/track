@@ -320,3 +320,19 @@ fn windows_starts_without_a_provider() {
     std::fs::write(d.path().join(crate::config::FILE), r#"{"aiProvider":"apple-intelligence"}"#).unwrap();
     assert_eq!(crate::config::load_config(d.path()).ai_provider, "");
 }
+
+/// A command that leaves a process in the background, which keeps its output open, returns when the
+/// command itself ends (it used to wait for that process, past the timeout).
+#[cfg(unix)]
+#[test]
+fn a_process_left_in_the_background_does_not_hold_up_the_answer() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join("command.sh");
+    std::fs::write(&exe, "#!/bin/sh\nsleep 20 &\necho 答え\n").unwrap();
+    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let started = std::time::Instant::now();
+    let out = super::process::run_process(&exe, &[], "", std::time::Duration::from_secs(10)).unwrap();
+    assert_eq!(out.stdout, "答え\n");
+    assert!(started.elapsed() < std::time::Duration::from_secs(8), "{:?}", started.elapsed());
+}

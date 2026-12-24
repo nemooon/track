@@ -2,13 +2,30 @@
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, mpsc};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 pub const MAX_STDOUT_BYTES: usize = 2 * 1024 * 1024;
 const MAX_STDERR_BYTES: usize = 1024 * 1024;
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(3 * 60);
+/// How long to wait for the rest of the output once the command itself has ended.
+const OUTPUT_GRACE: Duration = Duration::from_secs(1);
+
+/// What a reader thread has read so far.
+struct Output {
+    bytes: Arc<Mutex<Vec<u8>>>,
+    done: mpsc::Receiver<()>,
+}
+
+impl Output {
+    /// Everything read by `until`. The pipe may stay open past the command's end: a process it left
+    /// in the background holds it too, and must not keep the caller waiting.
+    fn take(self, until: Instant) -> String {
+        let _ = self.done.recv_timeout(until.saturating_duration_since(Instant::now()));
+        String::from_utf8_lossy(&self.bytes.lock().unwrap()).into_owned()
+    }
+}
 
 pub fn is_executable(p: &Path) -> bool {
     crate::fsx::is_executable(p)
@@ -133,13 +150,16 @@ pub fn run_process(exe: &Path, args: &[String], input: &str, timeout: Duration) 
     });
     let overflow = Arc::new(AtomicBool::new(false));
     let read = |mut r: Box<dyn Read + Send>, cap: usize, flag: Option<Arc<AtomicBool>>| {
+        let bytes = Arc::new(Mutex::new(Vec::new()));
+        let (done_tx, done) = mpsc::channel();
+        let out = bytes.clone();
         std::thread::spawn(move || {
-            let mut out = Vec::new();
             let mut buf = [0u8; 8192];
             while let Ok(n) = r.read(&mut buf) {
                 if n == 0 {
                     break;
                 }
+                let mut out = out.lock().unwrap();
                 if out.len() + n > cap {
                     match &flag {
                         Some(f) => {
@@ -151,11 +171,12 @@ pub fn run_process(exe: &Path, args: &[String], input: &str, timeout: Duration) 
                 }
                 out.extend_from_slice(&buf[..n]);
             }
-            out
-        })
+            let _ = done_tx.send(());
+        });
+        Output { bytes, done }
     };
-    let out_t = read(Box::new(child.stdout.take().unwrap()), MAX_STDOUT_BYTES, Some(overflow.clone()));
-    let err_t = read(Box::new(child.stderr.take().unwrap()), MAX_STDERR_BYTES, None);
+    let stdout = read(Box::new(child.stdout.take().unwrap()), MAX_STDOUT_BYTES, Some(overflow.clone()));
+    let stderr = read(Box::new(child.stderr.take().unwrap()), MAX_STDERR_BYTES, None);
     let deadline = Instant::now() + timeout;
     let status = loop {
         if overflow.load(Ordering::SeqCst) {
@@ -173,8 +194,8 @@ pub fn run_process(exe: &Path, args: &[String], input: &str, timeout: Duration) 
         }
         std::thread::sleep(Duration::from_millis(20));
     };
-    let stdout = String::from_utf8_lossy(&out_t.join().unwrap_or_default()).into_owned();
-    let stderr = String::from_utf8_lossy(&err_t.join().unwrap_or_default()).into_owned();
+    let until = Instant::now() + OUTPUT_GRACE;
+    let (stdout, stderr) = (stdout.take(until), stderr.take(until));
     if overflow.load(Ordering::SeqCst) {
         return Err("コマンドの出力が大きすぎます。".into());
     }
