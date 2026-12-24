@@ -77,7 +77,7 @@ fn deleting_asks_in_a_popover_from_the_button(cx: &mut TestAppContext) {
     wait_io(cx);
     assert!(stored(&f).is_some(), "nothing is deleted before confirming");
     let pop = cx.debug_bounds("edit-delete-popover").expect("the confirmation");
-    assert!(pop.top() >= button.bottom() || pop.bottom() <= button.top(), "beside the button, not over it: {pop:?} {button:?}");
+    assert!(pop.bottom() <= button.top(), "above the button, not over it: {pop:?} {button:?}");
     assert!((pop.left() - button.left()).abs() < gpui::px(24.), "from the button: {pop:?} {button:?}");
     assert_eq!(cx.debug_bounds("edit-delete").unwrap(), button, "the confirmation does not move the dialog");
     click(cx, "edit-delete-cancel");
@@ -133,14 +133,17 @@ fn enter_never_closes_the_dialog_without_saving(cx: &mut TestAppContext) {
     assert!(is_open(&app, cx), "from the start time");
 }
 
-/// Tab goes down the dialog: title, start, end, break (and the usual ones), project, tags, memo, the buttons.
+/// Tab goes down the dialog: start, end, break (and the usual ones), title, project, tags, memo, the buttons.
 #[gpui::test]
 fn tab_goes_from_top_to_bottom(cx: &mut TestAppContext) {
     let (app, cx, f) = open_with(cx, |db| {
         db.create_tag("調査", "#ef4444").unwrap();
     });
+    let times = cx.debug_bounds("edit-times").unwrap();
+    cx.simulate_click(gpui::point(times.left() + gpui::px(40.), times.bottom() - gpui::px(16.)), Modifiers::none());
+    press(cx, "left");
     // Two digits of the hour move on to the minutes; the next Tab leaves the field.
-    for key in ["tab", "0", "9", "tab", "1", "2", "tab"] {
+    for key in ["0", "9", "tab", "1", "2", "tab"] {
         press(cx, key);
     }
     press(cx, "secondary-a");
@@ -149,6 +152,9 @@ fn tab_goes_from_top_to_bottom(cx: &mut TestAppContext) {
     for _ in 0..3 {
         press(cx, "tab");
     }
+    press(cx, "tab");
+    press(cx, "secondary-a");
+    cx.simulate_input("題");
     // The project button opens its list, and has the focus again once it closes.
     press(cx, "tab");
     press(cx, "enter");
@@ -172,7 +178,7 @@ fn tab_goes_from_top_to_bottom(cx: &mut TestAppContext) {
     wait_io(cx);
     assert!(!is_open(&app, cx), "saved from the button");
     let e = stored(&f).unwrap();
-    assert_eq!((e.start, e.end, e.break_minutes, e.note.as_deref()), (at(9, 0), at(12, 0), 15, Some("めも")));
+    assert_eq!((e.start, e.end, e.break_minutes, e.title.as_deref(), e.note.as_deref()), (at(9, 0), at(12, 0), 15, Some("題"), Some("めも")));
     let tags = f.db().tags().unwrap();
     let mut names: Vec<_> = e.tags.iter().map(|t| tags.iter().find(|x| x.id == t.tag_id).unwrap().name.as_str()).collect();
     names.sort();
@@ -407,4 +413,22 @@ fn the_projects_own_tags_come_first(cx: &mut TestAppContext) {
     wait_io(cx);
     let names = tag_names(&f);
     assert!(names.contains(&"定例".to_string()) && names.len() == 2, "the highlight passes it by: {names:?}");
+}
+
+/// The times come first; every field starts and ends on the same lines, with controls of one height.
+#[gpui::test]
+fn the_fields_line_up_under_the_times(cx: &mut TestAppContext) {
+    let (_app, cx, _f) = open_with(cx, more_tags);
+    let fields: Vec<_> = ["edit-times", "edit-title", "edit-project-button", "edit-tag-field", "edit-note", "edit-save"].into_iter().map(|s| (s, cx.debug_bounds(s).unwrap_or_else(|| panic!("{s} not rendered")))).collect();
+    for pair in fields.windows(2) {
+        assert!(pair[0].1.bottom() < pair[1].1.top(), "{} above {}", pair[0].0, pair[1].0);
+    }
+    let (_, times) = fields[0];
+    for (name, b) in &fields[..5] {
+        assert_eq!((b.left(), b.right()), (times.left(), times.right()), "{name}");
+    }
+    // A label (20px), the space under it, and the control.
+    let control = cx.debug_bounds("edit-tag-query").unwrap().size.height;
+    assert_eq!(cx.debug_bounds("edit-project-button").unwrap().size.height, control);
+    assert_eq!(cx.debug_bounds("edit-title").unwrap().size.height, times.size.height, "the break buttons are no taller");
 }

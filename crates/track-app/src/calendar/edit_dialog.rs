@@ -647,6 +647,7 @@ impl EditForm {
             .on_click(cx.listener(move |this, _, window, cx| this.create_tag(name.clone(), window, cx)))
         });
         field()
+            .debug_selector(|| "edit-tag-field".into())
             .gap_2()
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, w, cx| this.on_tag_key(ev, w, cx)))
             // Esc empties the search first; with nothing typed it is the dialog's.
@@ -672,6 +673,8 @@ impl EditForm {
             };
             tab_stop_on(crate::ui::controls::button(&p, id, typed_break == minutes, true), &p, if typed_break == minutes { p.bg } else { p.surface })
                 .debug_selector(move || id.into())
+                // The group's border and padding make up the rest of a control's height.
+                .h(CONTROL_HEIGHT - px(6.))
                 .child(minutes.to_string())
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.break_min.update(cx, |s, cx| s.set_value(minutes.to_string(), window, cx));
@@ -689,10 +692,10 @@ impl EditForm {
                     div().flex().items_center().gap_2().child(div().w(px(56.)).child(Input::new(&self.break_min))).child(breaks),
                 ),
             )
-            .child(field().flex_1().child(label(p, "稼働時間")).child(div().h(px(32.)).flex().items_center().map(|d| match worked {
+            .child(field().flex_1().child(label(p, "稼働時間")).child(div().h(CONTROL_HEIGHT).flex().items_center().map(|d| match worked {
                 Ok(minutes) => d
                     .debug_selector(|| "edit-worked".into())
-                    .text_base()
+                    .text_lg()
                     .font_family(MONO)
                     .text_color(p.text)
                     .child(crate::core::time::format_duration(minutes, self.state.read(cx).persist.duration_style)),
@@ -713,6 +716,8 @@ impl EditForm {
             &p,
         );
         Popover::new("edit-delete-pop")
+            // Above the button: under it, the dialog reaches near the bottom of a small window.
+            .anchor(gpui::Anchor::BottomLeft)
             .open(self.deleting)
             .on_open_change(move |open, _, cx| {
                 let _ = this.update(cx, |this, cx| {
@@ -763,8 +768,11 @@ fn label(p: Palette, text: &'static str) -> impl IntoElement {
 }
 
 fn field() -> gpui::Div {
-    div().flex().flex_col().gap_1()
+    div().flex().flex_col().gap_1p5()
 }
+
+/// The height of every control in the form (the text fields' own).
+const CONTROL_HEIGHT: gpui::Pixels = px(32.);
 
 fn footer_button(id: &'static str) -> gpui::Stateful<gpui::Div> {
     div().id(id).debug_selector(move || id.into()).rounded_md().px_3().py(px(6.)).text_sm().cursor_pointer()
@@ -788,7 +796,8 @@ impl Render for EditForm {
             .on_action(cx.listener(|this, _: &AskDelete, _, cx| this.ask_delete(cx)))
             .flex()
             .flex_col()
-            .gap_4()
+            .gap_5()
+            .pt_2()
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
                 if ev.keystroke.key == "enter" && ev.keystroke.modifiers.secondary(cx) && !this.deleting {
                     cx.stop_propagation();
@@ -798,9 +807,9 @@ impl Render for EditForm {
             .when(self.flagged, |d| {
                 d.child(div().debug_selector(|| "candidate-flag-note".into()).text_sm().text_color(p.danger).child("パスワードや鍵のような文字列が入っていないか、確かめてください。"))
             })
-            .child(field().child(self.title_label(p, cx)).child(Input::new(&self.title)))
             // A direct visit keeps the work hours it was made with.
             .when(self.has_times(), |d| d.child(self.time_row(p, cx)))
+            .child(field().debug_selector(|| "edit-title".into()).child(self.title_label(p, cx)).child(Input::new(&self.title)))
             .child(
                 field().child(label(p, "プロジェクト")).child(
                     tab_stop(div().id("edit-project-button"), &p)
@@ -812,8 +821,8 @@ impl Render for EditForm {
                         .rounded_md()
                         .border_1()
                         .border_color(p.border)
-                        .px_3()
-                        .py_2()
+                        .h(CONTROL_HEIGHT)
+                        .px(px(10.))
                         .text_sm()
                         .cursor_pointer()
                         .hover(|s| s.bg(p.hover))
@@ -867,6 +876,7 @@ impl Render for EditForm {
             .child(self.tag_field(p, cx))
             .child(
                 field()
+                    .debug_selector(|| "edit-note".into())
                     .key_context(MEMO_CONTEXT)
                     .on_action(cx.listener(|_, _: &NextField, window, cx| window.focus_next(cx)))
                     .on_action(cx.listener(|_, _: &PrevField, window, cx| window.focus_prev(cx)))
