@@ -121,15 +121,6 @@ impl Db {
         Ok(self.entry(id)?.expect("exists"))
     }
 
-    pub fn delete_entry(&mut self, id: &str) -> Result<()> {
-        self.ensure_writable()?;
-        let n = self.conn().execute(r#"DELETE FROM "TimeEntry" WHERE id = ?1"#, [id])?;
-        if n == 0 {
-            return Err(CoreError::code_msg("not_found", "稼働が見つかりません。"));
-        }
-        Ok(())
-    }
-
     /// Entries matching every given condition, newest first (at most 1000).
     pub fn search_entries(&self, q: &crate::edit::EntrySearch, limit: i64) -> Result<Vec<TimeEntry>> {
         use rusqlite::types::Value;

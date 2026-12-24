@@ -21,10 +21,12 @@ pub enum Table {
     TimeEntry,
     TagOnEntry,
     AiRegistration,
+    Leave,
 }
 
 impl Table {
-    pub const PARENT_FIRST: [Table; 7] = [Table::Client, Table::Tag, Table::Project, Table::TagOnProject, Table::TimeEntry, Table::TagOnEntry, Table::AiRegistration];
+    pub const PARENT_FIRST: [Table; 8] =
+        [Table::Client, Table::Tag, Table::Project, Table::TagOnProject, Table::TimeEntry, Table::TagOnEntry, Table::AiRegistration, Table::Leave];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -35,6 +37,7 @@ impl Table {
             Table::TimeEntry => "TimeEntry",
             Table::TagOnEntry => "TagOnEntry",
             Table::AiRegistration => "AiRegistration",
+            Table::Leave => "Leave",
         }
     }
 

@@ -261,6 +261,22 @@ impl CalendarView {
         }));
     }
 
+    /// Reads the shown days' leave again: a 終日 on a holiday takes it away, deleting it gives it back.
+    fn reload_leaves(&mut self, cx: &mut Context<Self>) {
+        let Some((from, to)) = self.requested else { return };
+        let fut = self.state.read(cx).api.leaves(from, to);
+        cx.spawn(async move |this, cx| {
+            let Ok(rows) = fut.await else { return };
+            let _ = this.update(cx, |this, cx| {
+                if this.requested == Some((from, to)) {
+                    this.leaves = rows.into_iter().map(|l| (l.date, l.kind)).collect();
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     fn ensure_loaded(&mut self, days: &[NaiveDate], cx: &mut Context<Self>) {
         let (Some(first), Some(last)) = (days.first(), days.last()) else { return };
         let key = (*first, *last + Duration::days(1));
@@ -1028,7 +1044,7 @@ impl CalendarView {
         self.window = Some(window.window_handle());
         self.redo.clear();
         let api = self.state.read(cx).api.clone();
-        let futs: Vec<_> = removed.into_iter().map(|e| api.create_entry(Self::recreate(e))).collect();
+        let futs: Vec<_> = removed.into_iter().map(|e| api.recreate_entry(e)).collect();
         cx.spawn(async move |this, cx| {
             let mut made = Vec::new();
             let mut failed = false;
@@ -1043,6 +1059,7 @@ impl CalendarView {
                 for e in made {
                     this.cache.insert(e);
                 }
+                this.reload_leaves(cx);
                 if failed {
                     this.note(StatusNote::Error("記録の作成に失敗しました".into()), cx);
                 }
@@ -1052,7 +1069,7 @@ impl CalendarView {
         .detach();
     }
 
-    /// The same entry, to be made again.
+    /// The same content, for a copy.
     fn recreate(removed: TimeEntry) -> NewEntry {
         NewEntry {
             project_id: removed.project_id.clone(),
@@ -1142,6 +1159,9 @@ impl CalendarView {
                         this.cache.remove(&e.id);
                     }
                     this.note(StatusNote::Error("削除に失敗しました".into()), cx);
+                }
+                if deleted.iter().any(is_direct) {
+                    this.reload_leaves(cx);
                 }
                 if !deleted.is_empty() {
                     this.note(StatusNote::Deleted(deleted), cx);
