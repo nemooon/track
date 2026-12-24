@@ -225,3 +225,97 @@ fn an_end_before_the_start_is_said_in_the_row_and_not_saved(cx: &mut TestAppCont
     wait_io(cx);
     assert_eq!((is_open(&app, cx), stored(&f).unwrap().end), (false, at(0, 0) + chrono::Duration::days(1)));
 }
+
+/// Two more projects of Acme, Gamma (p3) and Delta (p4), with entries: the newest is Delta's,
+/// then "a"'s Alpha, then Gamma's.
+fn more_projects(db: &mut Db) {
+    let now = track_core::time::now_db();
+    for (id, name) in [("p3", "Gamma"), ("p4", "Delta")] {
+        db.conn().execute(r##"INSERT INTO "Project"(id, clientId, name, color, createdAt) VALUES (?1, 'c1', ?2, '#64748b', ?3)"##, [id, name, &now]).unwrap();
+    }
+    insert_entry(db, "gamma", at(8, 0), at(9, 0), Some("p3"), "作業g");
+    insert_entry(db, "delta", at(13, 0), at(14, 0), Some("p4"), "作業d");
+}
+
+/// Whether the highlighted row of the project list is `selector`.
+fn is_active(cx: &mut VisualTestContext, selector: &'static str) -> bool {
+    let (Some(mark), Some(row)) = (cx.debug_bounds("project-active"), cx.debug_bounds(selector)) else { return false };
+    row.contains(&mark.center())
+}
+
+#[gpui::test]
+fn recently_used_projects_lead_the_list(cx: &mut TestAppContext) {
+    let (_app, cx, _f) = open_with(cx, more_projects);
+    click(cx, "edit-project-button");
+    wait_io(cx);
+    let top = |cx: &mut VisualTestContext, s: &'static str| cx.debug_bounds(s).unwrap_or_else(|| panic!("{s} not rendered")).top();
+    let tops: Vec<_> = ["project-recent-p4", "project-recent-p1", "project-recent-p3", "project-p1", "project-p2", "project-none"].into_iter().map(|s| top(cx, s)).collect();
+    assert!(tops.is_sorted(), "newest first, then everything by client: {tops:?}");
+    cx.simulate_input("a");
+    assert!(cx.debug_bounds("project-recent-p4").is_none(), "searching shows only the matches");
+}
+
+#[gpui::test]
+fn the_arrows_and_enter_pick_a_project_in_the_dialog(cx: &mut TestAppContext) {
+    let (app, cx, f) = open_with(cx, more_projects);
+    click(cx, "edit-project-button");
+    wait_io(cx);
+    assert!(cx.debug_bounds("project-active").is_none(), "nothing highlighted at first");
+    press(cx, "enter");
+    assert!(cx.debug_bounds("project-list").is_some(), "so Enter picks nothing");
+    press(cx, "up");
+    assert!(is_active(cx, "project-none"), "up from the top goes round to the end");
+    for _ in 0..4 {
+        press(cx, "down");
+    }
+    assert!(is_active(cx, "project-p1"), "through the recent ones into the clients");
+    press(cx, "down");
+    assert!(is_active(cx, "project-p2"));
+    press(cx, "enter");
+    assert!(cx.debug_bounds("project-list").is_none() && is_open(&app, cx), "picked: the list closes, the dialog stays");
+    press(cx, "secondary-enter");
+    wait_io(cx);
+    assert_eq!(stored(&f).unwrap().project_id.as_deref(), Some("p2"));
+}
+
+#[gpui::test]
+fn enter_takes_the_first_match_of_what_was_typed(cx: &mut TestAppContext) {
+    let (_app, cx, f) = open_with(cx, more_projects);
+    click(cx, "edit-project-button");
+    cx.simulate_input("zzz");
+    press(cx, "enter");
+    assert!(cx.debug_bounds("project-list").is_some(), "no match: nothing is picked");
+    press(cx, "secondary-a");
+    cx.simulate_input("gam");
+    assert!(is_active(cx, "project-p3"));
+    press(cx, "enter");
+    // Opened again, the list starts over.
+    click(cx, "edit-project-button");
+    assert!(cx.debug_bounds("project-p1").is_some() && cx.debug_bounds("project-active").is_none());
+    press(cx, "escape");
+    press(cx, "secondary-enter");
+    wait_io(cx);
+    assert_eq!(stored(&f).unwrap().project_id.as_deref(), Some("p3"));
+}
+
+/// The popover for a new entry shares the list, and its keys.
+#[gpui::test]
+fn a_new_entry_picks_its_project_with_the_same_keys(cx: &mut TestAppContext) {
+    let (_app, cx, f) = setup_with(cx, more_projects);
+    let b = cx.debug_bounds("entry-a").expect("entry block");
+    let from = gpui::point(b.center().x, b.bottom() + b.size.height / 4.);
+    let to = gpui::point(from.x, from.y + b.size.height / 2.);
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::none());
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    wait_io(cx);
+    assert!(cx.debug_bounds("project-recent-p4").is_some());
+    press(cx, "down");
+    assert!(is_active(cx, "project-recent-p4"));
+    press(cx, "enter");
+    cx.simulate_input("新しい作業");
+    press(cx, "secondary-enter");
+    wait_io(cx);
+    let made = f.db().entries(at(0, 0), at(23, 0)).unwrap().into_iter().find(|e| e.title.as_deref() == Some("新しい作業")).expect("made");
+    assert_eq!(made.project_id.as_deref(), Some("p4"));
+}

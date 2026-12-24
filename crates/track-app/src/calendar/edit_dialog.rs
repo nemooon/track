@@ -1,11 +1,11 @@
 //! EntryEditDialog.tsx 「予定を編集」 form, shown inside a gpui-component Dialog.
-use super::picker::{project_list, tag_chip};
+use super::picker::{ListKey, ProjectList, project_list, tag_chip};
 use track_core::model::{Candidate, EntryPatch, NewEntry, Project, Tag, TimeEntry};
 use crate::core::picking::{locked_tag_ids, merged_tag_ids};
 use crate::ui::theme::*;
 use chrono::{DateTime, Local, NaiveTime, Timelike, Utc};
 use gpui::{
-    App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, KeyBinding,
+    App, AppContext, Context, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, KeyBinding,
     KeyDownEvent, ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, Window, anchored, deferred, div, prelude::FluentBuilder, px,
 };
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
@@ -90,6 +90,7 @@ pub struct EditForm {
     tag_ids: Vec<String>,
     select_open: bool,
     select_query: Entity<InputState>,
+    project_list: ProjectList,
     /// The project button: gets the focus back when its list closes.
     project_focus: FocusHandle,
     /// The delete confirmation is open.
@@ -172,7 +173,13 @@ impl EditForm {
         // The title decides whether a candidate can be registered, and the times and the break
         // what the time row says: redraw as they change.
         let subs = vec![
-            cx.subscribe(&select_query, |_, _, _: &InputEvent, cx| cx.notify()),
+            cx.subscribe(&select_query, |this, query, ev: &InputEvent, cx| {
+                if let InputEvent::Change = ev {
+                    let q = query.read(cx).value();
+                    this.project_list.typed(&this.projects, &q);
+                }
+                cx.notify();
+            }),
             cx.subscribe(&title, |_, _, _: &InputEvent, cx| cx.notify()),
             cx.subscribe(&break_min, |_, _, _: &InputEvent, cx| cx.notify()),
             cx.observe(&start, |_, _, cx| cx.notify()),
@@ -183,6 +190,7 @@ impl EditForm {
         // chosen by hand stay when it changes.
         let own = locked_tag_ids(project_by_id(&projects, &entry, entry.project_id.as_deref()));
         let tag_ids = entry.tags.iter().map(|t| t.tag_id.clone()).filter(|id| !own.contains(id)).collect();
+        ProjectList::load_recent(&state.read(cx).api.clone(), |this: &mut Self| &mut this.project_list, cx);
         Self {
             project_id: entry.project_id.clone(),
             tag_ids,
@@ -206,6 +214,7 @@ impl EditForm {
             guessed_project: None,
             select_open: false,
             select_query,
+            project_list: ProjectList::default(),
             project_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             deleting: false,
             confirm_focus: cx.focus_handle().tab_index(0).tab_stop(true),
@@ -409,6 +418,36 @@ impl EditForm {
             self.deleting = true;
             cx.notify();
         }
+    }
+
+    /// Opens the project list from the top with nothing typed, or closes it.
+    fn toggle_select(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_open = !self.select_open;
+        self.select_query.update(cx, |s, cx| {
+            s.set_value("", window, cx);
+            s.focus(window, cx);
+        });
+        self.project_list.typed(&self.projects, "");
+        cx.notify();
+    }
+
+    fn pick_project(&mut self, id: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.project_id = id;
+        self.close_select(window, cx);
+    }
+
+    /// ↑↓ and Enter in the project search (runs before the text field; ignored during IME composition).
+    fn on_select_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.select_query.update(cx, |s, cx| s.marked_text_range(window, cx)).is_some() {
+            return;
+        }
+        let q = self.select_query.read(cx).value();
+        match self.project_list.key(ev, &self.projects, &q) {
+            ListKey::Ignored => return,
+            ListKey::Moved => cx.notify(),
+            ListKey::Pick(id) => self.pick_project(id, window, cx),
+        }
+        cx.stop_propagation();
     }
 
     fn close_select(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -634,16 +673,9 @@ impl Render for EditForm {
                                 .child(self.project_label()),
                         )
                         .child(div().ml_auto().text_color(p.text_faint).child(Icon::new(IconName::ChevronDown).size_3p5()))
-                        .on_click(cx.listener(|this, _, w, cx| {
-                            this.select_open = !this.select_open;
-                            this.select_query.update(cx, |s, cx| s.focus(w, cx));
-                            cx.notify();
-                        }))
+                        .on_click(cx.listener(|this, _, w, cx| this.toggle_select(w, cx)))
                         .when(self.select_open, |d| {
-                            let on_pick: super::picker::PickFn<Self> = Rc::new(|this, id, w, cx| {
-                                this.project_id = id;
-                                this.close_select(w, cx);
-                            });
+                            let on_pick: super::picker::PickFn<Self> = Rc::new(|this, id, w, cx| this.pick_project(id, w, cx));
                             d.relative().child(
                                 div().absolute().top_full().left_0().child(deferred(
                                     anchored().snap_to_window_with_margin(px(8.)).child(
@@ -663,8 +695,14 @@ impl Render for EditForm {
                                             }))
                                             // Esc closes the list, not the dialog around it.
                                             .on_action(cx.listener(|this, _: &gpui_base::actions::Cancel, w, cx| this.close_select(w, cx)))
-                                            .child(div().border_b_1().border_color(p.border).child(Input::new(&self.select_query).appearance(false).px_3().py_2()))
-                                            .child(project_list(&self.projects, &q, on_pick, cx)),
+                                            .child(
+                                                div()
+                                                    .border_b_1()
+                                                    .border_color(p.border)
+                                                    .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, w, cx| this.on_select_key(ev, w, cx)))
+                                                    .child(Input::new(&self.select_query).appearance(false).px_3().py_2()),
+                                            )
+                                            .child(project_list(&self.project_list, |this| &mut this.project_list, &self.projects, &q, on_pick, cx)),
                                     ),
                                 )
                                 .with_priority(PROJECT_SELECT_PRIORITY)),

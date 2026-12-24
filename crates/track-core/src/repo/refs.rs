@@ -45,6 +45,16 @@ impl Db {
         Ok(projects)
     }
 
+    /// The projects of the newest entries, newest first (archived ones left out).
+    pub fn recent_projects(&self, limit: usize) -> Result<Vec<String>> {
+        let mut st = self.conn().prepare(
+            r#"SELECT p.id FROM "TimeEntry" e JOIN "Project" p ON p.id = e.projectId WHERE p.archived = 0
+               GROUP BY p.id ORDER BY MAX(e.start) DESC, p.id ASC LIMIT ?1"#,
+        )?;
+        let rows = st.query_map([limit as i64], |r| r.get(0))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
     pub(crate) fn project_tags(&self, project_id: &str) -> Result<Vec<TagLink>> {
         let mut st = self.conn().prepare(
             r#"SELECT t.id, t.name, t.color FROM "TagOnProject" tp JOIN "Tag" t ON t.id = tp.tagId WHERE tp.projectId = ?1 ORDER BY t.name"#,

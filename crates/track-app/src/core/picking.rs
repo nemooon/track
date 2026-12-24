@@ -17,6 +17,24 @@ pub fn filter_projects<'a>(projects: &'a [Project], query: &str) -> Vec<(String,
     groups
 }
 
+/// How many recently used projects lead the list.
+pub const RECENT_PROJECTS: usize = 3;
+
+/// The project list's sections: the recently used ones first while nothing is typed (unless the
+/// whole list is hardly longer), then the matches by client.
+pub fn project_sections<'a>(projects: &'a [Project], recent: &[String], query: &str) -> Vec<(String, Vec<&'a Project>)> {
+    let mut sections = filter_projects(projects, query);
+    if query.is_empty() && sections.iter().map(|(_, ps)| ps.len()).sum::<usize>() > RECENT_PROJECTS {
+        let recent: Vec<&Project> = recent.iter().take(RECENT_PROJECTS).filter_map(|id| projects.iter().find(|p| &p.id == id && !p.archived)).collect();
+        if !recent.is_empty() {
+            sections.insert(0, (RECENT_HEADING.into(), recent));
+        }
+    }
+    sections
+}
+
+pub const RECENT_HEADING: &str = "最近使ったもの";
+
 /// Prefix matches (case-insensitive, exact match excluded), at most 8; all titles when empty.
 pub fn title_suggestions(titles: &[String], input: &str) -> Vec<String> {
     let q = input.trim().to_lowercase();
@@ -58,6 +76,21 @@ mod tests {
         let beta = filter_projects(&ps, "BET");
         assert_eq!(beta[0].1.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), vec!["Beta"]);
         assert!(filter_projects(&ps, "zzz").is_empty());
+    }
+
+    #[test]
+    fn project_sections_lead_with_the_recent_ones_until_something_is_typed() {
+        let mut ps = fake_data().projects;
+        for i in 3..6 {
+            ps.push(Project { id: format!("p{i}"), name: format!("P{i}"), ..ps[1].clone() });
+        }
+        let recent = ["p5".to_string(), "gone".into(), "p2".into()];
+        let ids = |s: &[(String, Vec<&Project>)]| s.iter().map(|(h, ps)| (h.clone(), ps.iter().map(|p| p.id.clone()).collect::<Vec<_>>())).collect::<Vec<_>>();
+        let all = ids(&project_sections(&ps, &recent, ""));
+        assert_eq!(all[0], (RECENT_HEADING.to_string(), vec!["p5".to_string(), "p2".into()]));
+        assert_eq!(all[1].1.len(), 5, "they stay under their client too");
+        assert_eq!(ids(&project_sections(&ps, &recent, "bet")), vec![("Acme".to_string(), vec!["p2".to_string()])]);
+        assert_eq!(ids(&project_sections(&ps[..2], &recent, "")).len(), 1, "a short list needs no shortcut");
     }
 
     #[test]
