@@ -856,7 +856,7 @@ impl CalendarView {
     fn undo_last_deletion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.state.read(cx).last_undoable_deletion() else { return };
         if let Some(entries) = self.state.update(cx, |s, cx| s.undo_from_history(id, cx)) {
-            self.restore_deleted(entries, window, cx);
+            self.restore_deleted(id, entries, window, cx);
         }
     }
 
@@ -1022,9 +1022,16 @@ impl CalendarView {
         self.state.update(cx, |s, cx| s.set_note(note, cx));
     }
 
-    /// 「元に戻す」 for a deletion: makes the same entries again.
+    /// 「元に戻す」 for the deletion in history row `notice`: makes the same entries again (without
+    /// tags deleted since). What could not be made stays in the row, to be tried again.
     /// Remembers the new entries' ids, so ⌘⇧Z can delete them again.
-    pub fn restore_deleted(&mut self, removed: Vec<TimeEntry>, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn restore_deleted(&mut self, notice: u64, mut removed: Vec<TimeEntry>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(data) = &self.state.read(cx).data {
+            for e in &mut removed {
+                e.tags.retain(|t| data.tags.iter().any(|x| x.id == t.tag_id));
+            }
+        }
+        let wanted = removed.clone();
         self.window = Some(window.window_handle());
         self.redo.clear();
         let api = self.state.read(cx).api.clone();
@@ -1032,10 +1039,14 @@ impl CalendarView {
         cx.spawn(async move |this, cx| {
             let mut made = Vec::new();
             let mut failed = false;
-            for fut in futs {
+            let mut left = Vec::new();
+            for (fut, e) in futs.into_iter().zip(wanted) {
                 match fut.await {
                     Ok(e) => made.push(e),
-                    Err(_) => failed = true,
+                    Err(_) => {
+                        failed = true;
+                        left.push(e);
+                    }
                 }
             }
             let _ = this.update(cx, |this, cx| {
@@ -1046,6 +1057,7 @@ impl CalendarView {
                 if failed {
                     this.note(StatusNote::Error("記録の作成に失敗しました".into()), cx);
                 }
+                this.state.update(cx, |s, cx| s.finish_restore(notice, left, cx));
                 cx.notify();
             });
         })

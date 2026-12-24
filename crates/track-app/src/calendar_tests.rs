@@ -902,6 +902,44 @@ fn cmd_shift_z_redoes_the_deletion(cx: &mut TestAppContext) {
     assert_eq!(shown_count(&f), 2, "back once more");
 }
 
+/// A 「元に戻す」 that fails keeps the entries: the row says so and ⌘Z tries again.
+#[gpui::test]
+fn a_failed_undo_can_be_tried_again(cx: &mut TestAppContext) {
+    let (app, cx, f) = setup_two(cx);
+    click(cx, "entry-a");
+    cx.simulate_keystrokes("backspace");
+    wait_io(cx);
+    f.data.fail_ops(&["create_entry"]);
+    cx.simulate_keystrokes("secondary-z");
+    wait_io(cx);
+    assert_eq!(shown_count(&f), 1);
+    let failed = app.read_with(cx, |a, cx| a.state.read(cx).history.items.iter().any(|i| matches!(i.undo, crate::app::UndoState::Failed(_))));
+    assert!(failed, "the deletion's row says it could not be undone");
+    f.data.fail_ops(&[]);
+    cx.simulate_keystrokes("secondary-z");
+    wait_io(cx);
+    assert_eq!(shown_count(&f), 2, "a is back");
+}
+
+/// A tag deleted after the entry does not stand in the way: the entry comes back without it.
+#[gpui::test]
+fn undo_brings_an_entry_back_without_a_tag_deleted_since(cx: &mut TestAppContext) {
+    let (app, cx, f) = setup_two(cx);
+    f.db().update_entry("a", track_core::model::EntryPatch { tag_ids: Some(vec!["t1".into()]), ..Default::default() }).unwrap();
+    app.update(cx, |a, cx| a.calendar.update(cx, |c, cx| c.reload(cx)));
+    wait_io(cx);
+    click(cx, "entry-a");
+    cx.simulate_keystrokes("backspace");
+    wait_io(cx);
+    f.db().delete_tag("t1").unwrap();
+    app.update(cx, |a, cx| a.state.update(cx, |s, cx| s.refresh_all(cx)));
+    wait_io(cx);
+    cx.simulate_keystrokes("secondary-z");
+    wait_io(cx);
+    let back = f.db().entries(at(12, 0, 0), at(13, 0, 0)).unwrap().into_iter().find(|e| e.title.as_deref() == Some("作業a")).expect("a is back");
+    assert!(back.tags.is_empty());
+}
+
 /// 「元に戻す」 in the notice panel can be redone too.
 #[gpui::test]
 fn undo_from_the_panel_can_be_redone(cx: &mut TestAppContext) {

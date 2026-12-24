@@ -169,9 +169,10 @@ impl DataClient {
         track_core::config::save_config_in(&self.data_dir, patch, &self.dev_root).unwrap();
     }
 
+    /// Tests: the operations that fail from now on (none: `&[]`).
     #[cfg(test)]
     pub fn fail_ops(&self, ops: &[&'static str]) {
-        self.failing.lock().unwrap().extend(ops.iter().copied());
+        *self.failing.lock().unwrap() = ops.iter().copied().collect();
     }
 
     pub fn entries(&self, from: chrono::DateTime<chrono::Utc>, to: chrono::DateTime<chrono::Utc>) -> impl Future<Output = DataResult<Vec<TimeEntry>>> + Send + 'static {
