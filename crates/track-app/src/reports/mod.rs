@@ -16,6 +16,7 @@ use gpui::{
     Render, StatefulInteractiveElement, Styled, Subscription, Task, Window, div, prelude::FluentBuilder, px,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::tooltip::Tooltip;
 use gpui_component::{Icon, IconName};
 use std::collections::{HashMap, HashSet};
 
@@ -86,6 +87,15 @@ fn fetch_children(api: &crate::data::DataClient, q: &track_core::model::ReportQu
         }
     }
 }
+
+/// What the report asks of the window around it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ReportsEvent {
+    /// An entry's row was pressed: show it in the calendar.
+    ShowEntry { id: String, start: chrono::DateTime<chrono::Utc> },
+}
+
+impl gpui::EventEmitter<ReportsEvent> for ReportsView {}
 
 pub struct ReportsView {
     pub state: Entity<AppState>,
@@ -399,7 +409,7 @@ impl ReportsView {
                     d.font_family(MONO).child(format_duration(minutes, self.style(cx)))
                 }
             })
-            .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             .on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
                 this.copy(id.clone(), hours.clone(), cx);
@@ -780,7 +790,7 @@ impl ReportsView {
                             .gap_2()
                             .child(div().size_4().flex_shrink_0().flex().items_center().justify_center().text_color(p.text_faint).child(Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }).size_3()))
                             .child(div().size_3().flex_shrink_0().rounded(RADIUS_SM).bg(hex(r.color.as_deref().unwrap_or(NO_PROJECT))))
-                            .child(div().min_w_0().truncate().child(r.label.clone()))
+                            .child(title(format!("title-{}", r.key), Some(&r.label), p))
                             .into_any_element(),
                         e(),
                         e(),
@@ -795,7 +805,10 @@ impl ReportsView {
             }
             // `child` names the row among the open row's own, for its time's id.
             let child_row = |child: &str, content: AnyElement, date: AnyElement, tags: AnyElement, minutes: i64, cx: &mut Context<Self>| {
+                let sel = format!("row-{}-{child}", r.key);
                 div()
+                    .id(gpui::SharedString::from(sel.clone()))
+                    .debug_selector(move || sel.clone())
                     .border_b_1()
                     .border_color(p.border_subtle)
                     .py(px(6.))
@@ -809,7 +822,6 @@ impl ReportsView {
                         // Of the whole period, like the row above: what a row holds adds up to it.
                         share_cell(p.text_faint, &format!("{}-{child}", r.key), minutes, total),
                     ))
-                    .into_any_element()
             };
             let note_row = |text: &'static str| div().py_2().pl(px(32.)).px_3().text_xs().text_color(p.text_faint).child(text).into_any_element();
             match self.children.get(&path) {
@@ -836,7 +848,7 @@ impl ReportsView {
                                 dash(),
                                 g.minutes,
                                 cx,
-                            ));
+                            ).into_any_element());
                         }
                     } else {
                         for d in days {
@@ -847,7 +859,7 @@ impl ReportsView {
                                 dash(),
                                 d.minutes,
                                 cx,
-                            ));
+                            ).into_any_element());
                         }
                     }
                 }
@@ -861,24 +873,22 @@ impl ReportsView {
                                 .items_center()
                                 .gap_2()
                                 .child(div().size_2().flex_shrink_0().rounded_full().bg(g.project.as_ref().map(|pr| gpui::Hsla::from(hex(&pr.color))).unwrap_or(p.text_faint)))
-                                .child(div().min_w_0().truncate().map(|d| match &g.title {
-                                    Some(t) if !t.is_empty() => d.child(t.clone()),
-                                    _ => d.text_color(p.text_faint).child("（タイトルなし）"),
-                                }))
+                                .child(title(format!("title-{}-{}", r.key, g.key), g.title.as_deref(), p))
                                 .child(div().text_size(px(10.)).text_color(p.text_faint).child(format!("×{}", g.count)))
                                 .into_any_element(),
                             div().text_xs().text_color(p.text_faint).child("—").into_any_element(),
                             tag_pills(&g.tags),
                             g.minutes,
                             cx,
-                        ));
+                        ).into_any_element());
                     }
                 }
                 Some(Children::Loaded(es)) => {
                     for en in es {
                         let s = en.start.with_timezone(&Local);
                         let end = en.end.with_timezone(&Local);
-                        body.push(child_row(
+                        let (id, start) = (en.id.clone(), en.start);
+                        let row = child_row(
                             &en.id,
                             div()
                                 .flex()
@@ -886,10 +896,7 @@ impl ReportsView {
                                 .items_center()
                                 .gap_2()
                                 .child(div().size_2().flex_shrink_0().rounded_full().bg(en.project.as_ref().map(|pr| gpui::Hsla::from(hex(&pr.color))).unwrap_or(p.text_faint)))
-                                .child(div().min_w_0().truncate().map(|d| match &en.title {
-                                    Some(t) if !t.is_empty() => d.child(t.clone()),
-                                    _ => d.text_color(p.text_faint).child("（タイトルなし）"),
-                                }))
+                                .child(title(format!("title-{}-{}", r.key, en.id), en.title.as_deref(), p))
                                 .into_any_element(),
                             div()
                                 .text_xs()
@@ -900,7 +907,13 @@ impl ReportsView {
                             tag_pills(&en.tags),
                             en.minutes,
                             cx,
-                        ));
+                        );
+                        body.push(
+                            row.cursor_pointer()
+                                .hover(|s| s.bg(p.hover))
+                                .on_click(cx.listener(move |_, _, _, cx| cx.emit(ReportsEvent::ShowEntry { id: id.clone(), start })))
+                                .into_any_element(),
+                        );
                     }
                 }
             }
@@ -1077,6 +1090,32 @@ impl Render for ReportsView {
                     .child(body),
             )
     }
+}
+
+/// A row's name on one line. When it is cut short, the pointer over it shows all of it.
+fn title(id: String, text: Option<&str>, p: Palette) -> AnyElement {
+    let Some(text) = text.filter(|t| !t.is_empty()) else {
+        return div().min_w_0().truncate().text_color(p.text_faint).child("（タイトルなし）").into_any_element();
+    };
+    let full = gpui::SharedString::from(text.to_string());
+    let line = gpui::StyledText::new(full.clone());
+    let layout = line.layout().clone();
+    let sel = id.clone();
+    div()
+        .id(gpui::SharedString::from(id))
+        .debug_selector(move || sel.clone())
+        .min_w_0()
+        .truncate()
+        .child(line)
+        .tooltip(move |window, cx| {
+            // What was drawn ends in 「…」 when it did not fit.
+            if layout.text() == full.as_ref() {
+                return cx.new(|_| gpui::EmptyView).into();
+            }
+            let full = full.clone();
+            Tooltip::element(move |_, _| div().debug_selector(|| "title-tooltip".into()).max_w(px(480.)).child(full.clone())).build(window, cx)
+        })
+        .into_any_element()
 }
 
 /// `label`, or `instead` in the room `label` takes, so a button keeps its width while it says

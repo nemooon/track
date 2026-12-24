@@ -306,6 +306,90 @@ fn open_all_looks_at_the_rows_on_screen(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn pressing_an_entrys_row_shows_it_in_the_calendar(cx: &mut TestAppContext) {
+    use crate::app::Page;
+    // Three weeks back, late in the day: neither loaded nor in view.
+    let day = track_core::dates::week_start(Local::now().date_naive()) - chrono::Duration::days(19);
+    let (app, cx, _f) = open_app_db(cx, move |db| {
+        seed_week(db);
+        insert_entry(db, "old", local(day, 22, 0), local(day, 23, 0), Some("p1"), "夜の対応");
+    });
+    app.update(cx, |a, cx| a.calendar.update(cx, |c, cx| c.pin_daytime_scroll(cx)));
+    cx.simulate_keystrokes("secondary-2");
+    app.update(cx, |a, cx| a.reports.update(cx, |r, cx| {
+        r.anchor = day;
+        cx.notify();
+    }));
+    wait_io(cx);
+    click(cx, "row-p1");
+    wait_io(cx);
+    click(cx, "time-p1-old");
+    assert!(app.read_with(cx, |a, _| a.page) == Page::Reports, "its time only copies");
+    click(cx, "row-p1-old");
+    wait_io(cx);
+    let (page, anchor, selected) = app.read_with(cx, |a, cx| (a.page, a.calendar.read(cx).anchor, a.calendar.read(cx).selected.clone()));
+    assert_eq!((page, anchor, selected), (Page::Calendar, day, vec!["old".to_string()]));
+    let (grid, entry) = (cx.debug_bounds("calendar-scroll").unwrap(), cx.debug_bounds("entry-old").expect("the entry is drawn"));
+    assert!(entry.top() >= grid.top() && entry.bottom() <= grid.bottom(), "scrolled to it: {entry:?} in {grid:?}");
+    // The report is as it was left.
+    cx.simulate_keystrokes("secondary-2");
+    wait_io(cx);
+    assert!(cx.debug_bounds("row-p1-old").is_some());
+}
+
+#[gpui::test]
+fn work_on_a_day_off_opens_the_whole_week(cx: &mut TestAppContext) {
+    use crate::core::time::DayCount;
+    // Sunday is not a work day.
+    let sunday = track_core::dates::week_start(Local::now().date_naive());
+    let (app, cx, _f) = open_app_db(cx, move |db| insert_entry(db, "s", local(sunday, 10, 0), local(sunday, 11, 0), Some("p1"), "休日の対応"));
+    assert_eq!(app.read_with(cx, |a, cx| a.calendar.read(cx).day_count), DayCount::Workdays);
+    cx.simulate_keystrokes("secondary-2");
+    wait_io(cx);
+    click(cx, "row-p1");
+    wait_io(cx);
+    click(cx, "row-p1-s");
+    wait_io(cx);
+    assert_eq!(app.read_with(cx, |a, cx| a.calendar.read(cx).day_count), DayCount::Seven);
+    assert!(cx.debug_bounds("entry-s").is_some());
+}
+
+#[gpui::test]
+fn the_report_follows_what_was_changed_in_the_calendar(cx: &mut TestAppContext) {
+    let (app, cx, _f) = setup(cx);
+    cx.simulate_keystrokes("secondary-1");
+    wait_io(cx);
+    app.update_in(cx, |a, window, cx| a.calendar.update(cx, |c, cx| c.delete(&["e2".into()], window, cx)));
+    wait_io(cx);
+    cx.simulate_keystrokes("secondary-2");
+    wait_io(cx);
+    assert_eq!(app.read_with(cx, |a, cx| a.reports.read(cx).data.as_ref().map(|d| d.total_minutes)), Some(60));
+}
+
+#[gpui::test]
+fn only_a_cut_title_tells_itself_in_full(cx: &mut TestAppContext) {
+    let today = Local::now().date_naive();
+    let (_app, cx, _f) = open_app_db(cx, move |db| {
+        insert_entry(db, "short", local(today, 0, 0), local(today, 1, 0), Some("p1"), "定例");
+        insert_entry(db, "long", local(today, 1, 0), local(today, 2, 0), Some("p1"), leak("とても長いタイトル".repeat(30)));
+    });
+    cx.simulate_keystrokes("secondary-2");
+    wait_io(cx);
+    click(cx, "row-p1");
+    wait_io(cx);
+    let hover = |cx: &mut gpui::VisualTestContext, sel: &'static str| {
+        let b = cx.debug_bounds(sel).unwrap_or_else(|| panic!("{sel}"));
+        cx.simulate_mouse_move(gpui::point(gpui::px(2.), gpui::px(2.)), None, Modifiers::none());
+        cx.simulate_mouse_move(b.center(), None, Modifiers::none());
+        cx.executor().advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        cx.debug_bounds("title-tooltip").is_some()
+    };
+    assert!(hover(cx, "title-p1-long"), "all of it");
+    assert!(!hover(cx, "title-p1-short"), "it is already all there");
+}
+
+#[gpui::test]
 fn duration_style_defaults_to_decimal_and_toggles(cx: &mut TestAppContext) {
     use crate::persist::DurationStyle;
     let (app, cx, _f) = setup(cx);
