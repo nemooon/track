@@ -58,7 +58,8 @@ impl CalendarView {
             let result = fut.await;
             let _ = this.update(cx, |this, cx| {
                 if let Err(e) = result {
-                    this.load_error = Some(e.message);
+                    // A notice, not `load_error`: the reload below clears that.
+                    this.note(crate::app::StatusNote::Error(format!("休暇・終日を保存できませんでした（{}）", e.message)), cx);
                 }
                 this.state.update(cx, |s, cx| s.refresh_all(cx));
                 this.reload(cx);
