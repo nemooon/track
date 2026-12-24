@@ -1,0 +1,175 @@
+//! The entry's edit dialog: its keys, times, project, tags and layout.
+use crate::testing::{Fixture, insert_entry, open_app_db, wait_io};
+use chrono::{DateTime, Local, NaiveDate, TimeZone, Utc};
+use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext};
+use track_core::Db;
+use track_core::model::TimeEntry;
+
+type App = Entity<crate::app::TrackApp>;
+
+fn at(h: u32, m: u32) -> DateTime<Utc> {
+    Local.with_ymd_and_hms(2026, 11, 12, h, m, 0).unwrap().to_utc()
+}
+
+/// Calendar on 2026-11-12 with entry "a" (10:00–11:00, Alpha, 「作業a」), plus `seed`.
+fn setup_with(cx: &mut TestAppContext, seed: impl FnOnce(&mut Db)) -> (App, &mut VisualTestContext, Fixture) {
+    let (app, cx, f) = open_app_db(cx, |db| {
+        insert_entry(db, "a", at(10, 0), at(11, 0), Some("p1"), "作業a");
+        seed(db);
+    });
+    app.update(cx, |a, cx| {
+        a.calendar.update(cx, |c, cx| {
+            c.anchor = NaiveDate::from_ymd_opt(2026, 11, 12).unwrap();
+            cx.notify();
+        })
+    });
+    wait_io(cx);
+    (app, cx, f)
+}
+
+/// The same, with the dialog of "a" open.
+fn open_with(cx: &mut TestAppContext, seed: impl FnOnce(&mut Db)) -> (App, &mut VisualTestContext, Fixture) {
+    let (app, cx, f) = setup_with(cx, seed);
+    open_edit(cx);
+    assert!(is_open(&app, cx));
+    (app, cx, f)
+}
+
+fn open(cx: &mut TestAppContext) -> (App, &mut VisualTestContext, Fixture) {
+    open_with(cx, |_| {})
+}
+
+fn open_edit(cx: &mut VisualTestContext) {
+    let position = cx.debug_bounds("entry-a").expect("entry block").center();
+    cx.simulate_mouse_move(position, None, Modifiers::none());
+    cx.simulate_event(gpui::MouseDownEvent { button: MouseButton::Left, position, modifiers: Modifiers::none(), click_count: 2, first_mouse: false });
+    cx.simulate_event(gpui::MouseUpEvent { button: MouseButton::Left, position, modifiers: Modifiers::none(), click_count: 2 });
+    cx.run_until_parked();
+}
+
+fn is_open(app: &App, cx: &mut VisualTestContext) -> bool {
+    app.read_with(cx, |a, cx| a.calendar.read(cx).editing.is_some())
+}
+
+fn stored(f: &Fixture) -> Option<TimeEntry> {
+    f.db().entry("a").unwrap()
+}
+
+fn click(cx: &mut VisualTestContext, selector: &'static str) {
+    let b = cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} not rendered"));
+    cx.simulate_click(b.center(), Modifiers::none());
+}
+
+/// Presses a key, and releases a plain one: a focused button is pressed as the key comes up.
+fn press(cx: &mut VisualTestContext, key: &'static str) {
+    cx.simulate_keystrokes(key);
+    if !key.contains('-') {
+        cx.simulate_event(gpui::KeyUpEvent { keystroke: gpui::Keystroke::parse(key).unwrap() });
+    }
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn deleting_asks_in_a_popover_from_the_button(cx: &mut TestAppContext) {
+    let (app, cx, f) = open(cx);
+    let button = cx.debug_bounds("edit-delete").unwrap();
+    click(cx, "edit-delete");
+    wait_io(cx);
+    assert!(stored(&f).is_some(), "nothing is deleted before confirming");
+    let pop = cx.debug_bounds("edit-delete-popover").expect("the confirmation");
+    assert!(pop.top() >= button.bottom() || pop.bottom() <= button.top(), "beside the button, not over it: {pop:?} {button:?}");
+    assert!((pop.left() - button.left()).abs() < gpui::px(24.), "from the button: {pop:?} {button:?}");
+    assert_eq!(cx.debug_bounds("edit-delete").unwrap(), button, "the confirmation does not move the dialog");
+    click(cx, "edit-delete-cancel");
+    assert!(cx.debug_bounds("edit-delete-popover").is_none());
+    assert!(is_open(&app, cx), "キャンセル goes back to the dialog");
+    click(cx, "edit-delete");
+    click(cx, "edit-delete-confirm");
+    wait_io(cx);
+    assert!(stored(&f).is_none());
+    assert!(!is_open(&app, cx));
+}
+
+/// Ctrl+Backspace in a text field deletes a word where that is what it does (not on macOS), so
+/// this leaves the title first.
+#[gpui::test]
+fn the_delete_key_asks_and_enter_confirms(cx: &mut TestAppContext) {
+    let (app, cx, f) = open(cx);
+    press(cx, "tab");
+    press(cx, "secondary-backspace");
+    assert!(cx.debug_bounds("edit-delete-popover").is_some());
+    press(cx, "escape");
+    assert!(cx.debug_bounds("edit-delete-popover").is_none(), "Esc closes the confirmation");
+    assert!(is_open(&app, cx), "and only the confirmation");
+    press(cx, "secondary-backspace");
+    press(cx, "secondary-enter");
+    wait_io(cx);
+    assert!(is_open(&app, cx) && stored(&f).is_some(), "the save key waits while the confirmation is open");
+    press(cx, "enter");
+    wait_io(cx);
+    assert!(stored(&f).is_none());
+    assert!(!is_open(&app, cx));
+}
+
+/// macOS clears the line with ⌘⌫ in a text field; in this dialog it asks to delete there too.
+#[gpui::test]
+fn on_macos_the_delete_key_asks_from_a_text_field(cx: &mut TestAppContext) {
+    let (_app, cx, _f) = open(cx);
+    cx.update(|_, cx| {
+        cx.bind_keys([gpui::KeyBinding::new("cmd-backspace", gpui_component::input::DeleteToBeginningOfLine, Some("Input"))]);
+        cx.bind_keys(crate::calendar::edit_dialog_keys(true));
+    });
+    press(cx, "cmd-backspace");
+    assert!(cx.debug_bounds("edit-delete-popover").is_some());
+}
+
+#[gpui::test]
+fn enter_never_closes_the_dialog_without_saving(cx: &mut TestAppContext) {
+    let (app, cx, _f) = open(cx);
+    press(cx, "enter");
+    assert!(is_open(&app, cx), "from the title");
+    press(cx, "tab");
+    press(cx, "enter");
+    assert!(is_open(&app, cx), "from the start time");
+}
+
+/// Tab goes down the dialog: title, start, end, break, project, tags, memo, the buttons.
+#[gpui::test]
+fn tab_goes_from_top_to_bottom(cx: &mut TestAppContext) {
+    let (app, cx, f) = open_with(cx, |db| {
+        db.create_tag("調査", "#ef4444").unwrap();
+    });
+    // Two digits of the hour move on to the minutes; the next Tab leaves the field.
+    for key in ["tab", "0", "9", "tab", "1", "2", "tab"] {
+        press(cx, key);
+    }
+    press(cx, "secondary-a");
+    cx.simulate_input("15");
+    // The project button opens its list, and has the focus again once it closes.
+    press(cx, "tab");
+    press(cx, "enter");
+    assert!(cx.debug_bounds("project-list").is_some(), "Enter presses the project button");
+    press(cx, "escape");
+    assert!(cx.debug_bounds("project-list").is_none() && is_open(&app, cx));
+    // The project's own tag is passed by: the next one is 調査.
+    press(cx, "tab");
+    press(cx, "space");
+    press(cx, "tab");
+    cx.simulate_input("め");
+    press(cx, "tab");
+    press(cx, "shift-tab");
+    cx.simulate_input("も");
+    // 削除, キャンセル, 保存.
+    press(cx, "tab");
+    press(cx, "tab");
+    press(cx, "tab");
+    press(cx, "enter");
+    wait_io(cx);
+    assert!(!is_open(&app, cx), "saved from the button");
+    let e = stored(&f).unwrap();
+    assert_eq!((e.start, e.end, e.break_minutes, e.note.as_deref()), (at(9, 0), at(12, 0), 15, Some("めも")));
+    let tags = f.db().tags().unwrap();
+    let mut names: Vec<_> = e.tags.iter().map(|t| tags.iter().find(|x| x.id == t.tag_id).unwrap().name.as_str()).collect();
+    names.sort();
+    assert_eq!(names, vec!["定例", "調査"]);
+}

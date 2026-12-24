@@ -17,6 +17,7 @@ use crate::core::time::{DAY_MINUTES, DayCount, effective_day_count, format_durat
 use crate::ui::{controls, date_nav::{self, DateNav, HasDateNav, NavEvent, NavKind}, theme::*};
 use chrono::{Datelike, Duration, Local, NaiveDate, Timelike};
 use edit_dialog::{EditEvent, EditForm};
+pub use edit_dialog::key_bindings as edit_dialog_keys;
 use entry_block::{BlockGeometry, BlockLook, duration_beside_title, lane_slot, render_block, sticky_title_offset};
 use picker::{PICKER_WIDTH, PickerEvent, ProjectPicker};
 use gpui::{

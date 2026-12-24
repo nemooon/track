@@ -42,6 +42,7 @@ pub fn bind_keys(cx: &mut App) {
     } else {
         cx.bind_keys([KeyBinding::new("f11", ToggleFullScreen, None), KeyBinding::new("ctrl-y", gpui_component::input::Redo, Some("Calendar"))]);
     }
+    cx.bind_keys(crate::calendar::edit_dialog_keys(cx.platform_info().is_mac()));
     // ⌘W closes the window in front, the main window included.
     cx.on_action(|_: &CloseWindow, cx| {
         if let Some(window) = cx.active_window() {

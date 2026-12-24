@@ -5,14 +5,41 @@ use crate::core::picking::{locked_tag_ids, merged_tag_ids};
 use crate::ui::theme::*;
 use chrono::{DateTime, Local, NaiveTime, Timelike, Utc};
 use gpui::{
-    App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
-    ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, Window, anchored, deferred, div, prelude::FluentBuilder, px,
+    App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, KeyBinding,
+    KeyDownEvent, ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, Window, anchored, deferred, div, prelude::FluentBuilder, px,
 };
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_component::popover::Popover;
 use gpui_component::time_field::{TimeField, TimeFieldState};
 use gpui_component::{Icon, IconName};
 use std::rc::Rc;
 use crate::app::AppState;
+use crate::settings::popover::Trigger;
+use crate::ui::controls::{tab_stop, tab_stop_on};
+
+gpui::actions!(edit_dialog, [AskDelete, NextField, PrevField]);
+
+/// The form's key context, and the memo's inside it.
+const CONTEXT: &str = "EditForm";
+const MEMO_CONTEXT: &str = "EditMemo";
+
+/// The form's own keys. ⌘⌫ asks to delete the entry, on macOS from a text field too (it would
+/// clear the line there); elsewhere Ctrl+Backspace in a text field keeps deleting a word.
+pub fn key_bindings(mac: bool) -> Vec<KeyBinding> {
+    let mut keys = vec![
+        // The dialog closes on Enter by itself, dropping what was typed. Here Enter belongs to
+        // the focused button.
+        KeyBinding::new("enter", gpui::NoAction, Some(CONTEXT)),
+        KeyBinding::new(if mac { "cmd-backspace" } else { "ctrl-backspace" }, AskDelete, Some(CONTEXT)),
+        // Tab leaves the memo like any other field (it would indent the text).
+        KeyBinding::new("tab", NextField, Some("EditMemo > Input")),
+        KeyBinding::new("shift-tab", PrevField, Some("EditMemo > Input")),
+    ];
+    if mac {
+        keys.push(KeyBinding::new("cmd-backspace", AskDelete, Some("EditForm > Input")));
+    }
+    keys
+}
 
 /// The project list opens inside the dialog, whose surface paints at `POPUP_PRIORITY`.
 /// GPUI paints deferred draws strictly by priority (nesting does not help), so the list
@@ -64,6 +91,12 @@ pub struct EditForm {
     tag_ids: Vec<String>,
     select_open: bool,
     select_query: Entity<InputState>,
+    /// The project button: gets the focus back when its list closes.
+    project_focus: FocusHandle,
+    /// The delete confirmation is open.
+    deleting: bool,
+    /// The confirmation's 「削除」, focused as it opens.
+    confirm_focus: FocusHandle,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
 }
@@ -150,6 +183,9 @@ impl EditForm {
             guessed_project: None,
             select_open: false,
             select_query,
+            project_focus: cx.focus_handle().tab_index(0).tab_stop(true),
+            deleting: false,
+            confirm_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             focus: cx.focus_handle(),
             _subs: subs,
         }
@@ -322,6 +358,20 @@ impl EditForm {
         cx.emit(EditEvent::Save(self.entry.id.clone(), patch));
     }
 
+    /// ⌘⌫: opens the delete confirmation (a candidate has nothing to delete).
+    fn ask_delete(&mut self, cx: &mut Context<Self>) {
+        if !self.candidate {
+            self.deleting = true;
+            cx.notify();
+        }
+    }
+
+    fn close_select(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_open = false;
+        self.project_focus.focus(window, cx);
+        cx.notify();
+    }
+
     fn toggle_tag(&mut self, id: &str, cx: &mut Context<Self>) {
         if locked_tag_ids(self.selected_project()).iter().any(|l| l == id) {
             return;
@@ -372,6 +422,65 @@ impl EditForm {
     }
 }
 
+impl EditForm {
+    /// 「削除」, which asks in a popover from the button before deleting.
+    fn delete_button(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let this = cx.entity().downgrade();
+        let button = tab_stop(
+            footer_button("edit-delete")
+                .border_1()
+                .border_color(p.danger_border)
+                .text_color(p.danger)
+                .hover(|s| s.bg(p.danger_bg)) // keep: hover on 削除
+                .child("削除"),
+            &p,
+        );
+        Popover::new("edit-delete-pop")
+            .open(self.deleting)
+            .on_open_change(move |open, _, cx| {
+                let _ = this.update(cx, |this, cx| {
+                    this.deleting = *open;
+                    cx.notify();
+                });
+            })
+            .track_focus(&self.confirm_focus)
+            .trigger(Trigger::new(button))
+            .when(self.deleting, |pop| {
+                let message = match self.entry.title.as_deref().filter(|t| !t.is_empty()) {
+                    Some(t) => format!("「{t}」を削除します。"),
+                    None => "この稼働を削除します。".into(),
+                };
+                pop.w(px(240.)).child(
+                    div()
+                        .debug_selector(|| "edit-delete-popover".into())
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .p_1()
+                        .child(div().text_xs().text_color(p.text).child(message))
+                        .child(
+                            div()
+                                .flex()
+                                .justify_end()
+                                .gap_2()
+                                .child(tab_stop(crate::settings::form::button(p, "edit-delete-cancel", "キャンセル", false, true), &p).on_click(cx.listener(|this, _, _, cx| {
+                                    this.deleting = false;
+                                    cx.notify();
+                                })))
+                                .child(
+                                    tab_stop_on(crate::settings::form::button(p, "edit-delete-confirm", "削除", true, true), &p, p.primary)
+                                        .track_focus(&self.confirm_focus)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.deleting = false;
+                                            cx.emit(EditEvent::Delete(this.entry.id.clone()));
+                                        })),
+                                ),
+                        ),
+                )
+            })
+    }
+}
+
 fn label(p: Palette, text: &'static str) -> impl IntoElement {
     div().text_sm().font_weight(FontWeight::MEDIUM).text_color(p.text).child(text)
 }
@@ -399,11 +508,13 @@ impl Render for EditForm {
         div()
             .id("edit-form")
             .track_focus(&self.focus)
+            .key_context(CONTEXT)
+            .on_action(cx.listener(|this, _: &AskDelete, _, cx| this.ask_delete(cx)))
             .flex()
             .flex_col()
             .gap_4()
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
-                if ev.keystroke.key == "enter" && ev.keystroke.modifiers.platform {
+                if ev.keystroke.key == "enter" && ev.keystroke.modifiers.secondary(cx) && !this.deleting {
                     cx.stop_propagation();
                     if this.candidate { this.register(cx) } else { this.save(cx) }
                 }
@@ -426,8 +537,8 @@ impl Render for EditForm {
             })
             .child(
                 field().child(label(p, "プロジェクト")).child(
-                    div()
-                        .id("edit-project-button")
+                    tab_stop(div().id("edit-project-button"), &p)
+                        .track_focus(&self.project_focus)
                         .debug_selector(|| "edit-project-button".into())
                         .flex()
                         .items_center()
@@ -453,10 +564,9 @@ impl Render for EditForm {
                             cx.notify();
                         }))
                         .when(self.select_open, |d| {
-                            let on_pick: super::picker::PickFn<Self> = Rc::new(|this, id, _, cx| {
+                            let on_pick: super::picker::PickFn<Self> = Rc::new(|this, id, w, cx| {
                                 this.project_id = id;
-                                this.select_open = false;
-                                cx.notify();
+                                this.close_select(w, cx);
                             });
                             d.relative().child(
                                 div().absolute().top_full().left_0().child(deferred(
@@ -475,13 +585,8 @@ impl Render for EditForm {
                                                 this.select_open = false;
                                                 cx.notify();
                                             }))
-                                            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
-                                                if ev.keystroke.key == "escape" {
-                                                    cx.stop_propagation();
-                                                    this.select_open = false;
-                                                    cx.notify();
-                                                }
-                                            }))
+                                            // Esc closes the list, not the dialog around it.
+                                            .on_action(cx.listener(|this, _: &gpui_base::actions::Cancel, w, cx| this.close_select(w, cx)))
                                             .child(div().border_b_1().border_color(p.border).child(Input::new(&self.select_query).appearance(false).px_3().py_2()))
                                             .child(project_list(&self.projects, &q, on_pick, cx)),
                                     ),
@@ -500,11 +605,19 @@ impl Render for EditForm {
                     let active = is_locked || self.tag_ids.contains(&tag.id);
                     let id = tag.id.clone();
                     tag_chip(p, format!("edit-tag-{}", tag.id).into(), tag, active, is_locked)
-                        .when(is_locked, |d| d.opacity(0.7))
+                        // A tag that comes with the project cannot be pressed: Tab passes it by.
+                        .map(|d| if is_locked { d.opacity(0.7) } else { tab_stop_on(d, &p, if active { hex(&tag.color).into() } else { p.bg }) })
                         .on_click(cx.listener(move |this, _, _, cx| this.toggle_tag(&id, cx)))
                 }))))
             })
-            .child(field().child(label(p, "メモ")).child(Textarea::new(&self.note)))
+            .child(
+                field()
+                    .key_context(MEMO_CONTEXT)
+                    .on_action(cx.listener(|_, _: &NextField, window, cx| window.focus_next(cx)))
+                    .on_action(cx.listener(|_, _: &PrevField, window, cx| window.focus_prev(cx)))
+                    .child(label(p, "メモ"))
+                    .child(Textarea::new(&self.note)),
+            )
             .when_some(self.error.clone(), |d, e| d.child(div().debug_selector(|| "candidate-error".into()).text_sm().text_color(p.danger).child(e)))
             .child(if self.candidate {
                 let ready = !self.busy && !self.typed_title(cx).is_empty();
@@ -513,7 +626,7 @@ impl Render for EditForm {
                     .flex()
                     .justify_between()
                     .child(if self.discardable {
-                        footer_button("candidate-discard")
+                        tab_stop(footer_button("candidate-discard"), &p)
                             .border_1()
                             .border_color(p.border)
                             .hover(|s| s.bg(p.hover))
@@ -534,7 +647,7 @@ impl Render for EditForm {
                             .flex()
                             .gap_2()
                             .child(
-                                footer_button("edit-cancel")
+                                tab_stop(footer_button("edit-cancel"), &p)
                                     .border_1()
                                     .border_color(p.border)
                                     .hover(|s| s.bg(p.hover))
@@ -543,7 +656,7 @@ impl Render for EditForm {
                             )
                             .child(
                                 crate::ui::controls::disabled(
-                                    footer_button("candidate-register").bg(p.primary).text_color(p.on_color).hover(move |s| s.bg(p.primary_hover)).child("登録"),
+                                    tab_stop_on(footer_button("candidate-register"), &p, p.primary).bg(p.primary).text_color(p.on_color).hover(move |s| s.bg(p.primary_hover)).child("登録"),
                                     !ready,
                                 )
                                 .on_click(cx.listener(|this, _, _, cx| this.register(cx))),
@@ -554,21 +667,13 @@ impl Render for EditForm {
                     .mt_2()
                     .flex()
                     .justify_between()
-                    .child(
-                        footer_button("edit-delete")
-                            .border_1()
-                            .border_color(p.danger_border)
-                            .text_color(p.danger)
-                            .hover(|s| s.bg(p.danger_bg)) // keep: hover on 削除
-                            .child("削除")
-                            .on_click(cx.listener(|this, _, _, cx| cx.emit(EditEvent::Delete(this.entry.id.clone())))),
-                    )
+                    .child(self.delete_button(p, cx))
                     .child(
                         div()
                             .flex()
                             .gap_2()
                             .child(
-                                footer_button("edit-cancel")
+                                tab_stop(footer_button("edit-cancel"), &p)
                                     .border_1()
                                     .border_color(p.border)
                                     .hover(|s| s.bg(p.hover))
@@ -576,7 +681,7 @@ impl Render for EditForm {
                                     .on_click(cx.listener(|_, _, _, cx| cx.emit(EditEvent::Cancel))),
                             )
                             .child(
-                                footer_button("edit-save")
+                                tab_stop_on(footer_button("edit-save"), &p, p.primary)
                                     .bg(p.primary)
                                     .text_color(p.on_color)
                                     .hover(move |s| s.bg(p.primary_hover))

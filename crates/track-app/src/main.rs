@@ -22,6 +22,8 @@ mod app_tests;
 #[cfg(test)]
 mod calendar_tests;
 #[cfg(test)]
+mod edit_dialog_tests;
+#[cfg(test)]
 mod candidates_tests;
 #[cfg(test)]
 mod naming_tests;

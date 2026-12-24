@@ -140,6 +140,19 @@ pub fn error_banner(p: &Palette, retry_id: &'static str, message: &str) -> State
         .child(div().rounded_md().bg(p.primary).text_color(p.on_color).px_3().py_1().cursor_pointer().hover(move |s| s.bg(p.primary_hover)).child("再試行"))
 }
 
+/// Reached with Tab and pressed with Enter or Space, with a ring around it while the keyboard is
+/// what moved the focus there.
+pub fn tab_stop(d: Stateful<Div>, p: &Palette) -> Stateful<Div> {
+    tab_stop_on(d, p, p.bg)
+}
+
+/// `tab_stop` for a control of its own colour, `fill` (the ring's shadow shows through a control
+/// that paints nothing).
+pub fn tab_stop_on(d: Stateful<Div>, p: &Palette, fill: gpui::Hsla) -> Stateful<Div> {
+    let ring = p.accent.opacity(0.5);
+    d.tab_index(0).focus_visible(move |s| s.bg(fill).shadow(vec![gpui::BoxShadow { color: ring, offset: gpui::point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(3.), inset: false }]))
+}
+
 #[allow(dead_code)]
 pub fn disabled(d: Stateful<Div>, is_disabled: bool) -> Stateful<Div> {
     if is_disabled { d.opacity(0.4).cursor_default() } else { d }

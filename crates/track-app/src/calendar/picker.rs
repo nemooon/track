@@ -221,6 +221,7 @@ pub fn project_list<V: 'static>(projects: &[Project], query: &str, on_pick: Pick
     };
     div()
         .id("project-list")
+        .debug_selector(|| "project-list".into())
         .max_h(px(320.))
         .overflow_y_scroll()
         .py_1()
