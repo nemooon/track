@@ -1325,6 +1325,8 @@ impl CalendarView {
         }));
         let weak = cx.weak_entity();
         let first = std::cell::Cell::new(true);
+        // The dialog gives the focus back to what has it now, which is the form's own title field.
+        self.focus.focus(window, cx);
         window.open_dialog(cx, move |dialog, window, cx| {
             // open_dialog focuses the dialog shell; move focus to the title once per opening.
             if first.replace(false) {
@@ -1374,6 +1376,8 @@ impl CalendarView {
         }));
         let weak = cx.weak_entity();
         let first = std::cell::Cell::new(true);
+        // The dialog gives the focus back to what has it now, which is the form's own title field.
+        self.focus.focus(window, cx);
         window.open_dialog(cx, move |dialog, window, cx| {
             if first.replace(false) {
                 let title = form.read(cx).title_state();

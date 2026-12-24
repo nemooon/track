@@ -202,6 +202,76 @@ fn picker_escape_cancels(cx: &mut TestAppContext) {
     assert_eq!(app.read_with(cx, |a, cx| a.calendar.read(cx).drag.clone()), DragState::Idle);
 }
 
+/// The focus is on the calendar itself, where ⌫ and the arrow keys act on the selection.
+fn calendar_focused(app: &gpui::Entity<crate::app::TrackApp>, cx: &mut gpui::VisualTestContext) -> bool {
+    cx.update(|w, cx| gpui::Focusable::focus_handle(app.read(cx).calendar.read(cx), cx).is_focused(w))
+}
+
+fn anchor(app: &gpui::Entity<crate::app::TrackApp>, cx: &mut gpui::VisualTestContext) -> NaiveDate {
+    app.read_with(cx, |a, cx| a.calendar.read(cx).anchor)
+}
+
+/// Leaving the calendar takes the element with the focus off the screen; the shortcuts go on
+/// working, time after time.
+#[gpui::test]
+fn shortcuts_work_after_leaving_a_clicked_calendar(cx: &mut TestAppContext) {
+    let (app, cx, _f) = setup(cx);
+    for _ in 0..2 {
+        click(cx, "entry-a");
+        assert!(calendar_focused(&app, cx));
+        cx.simulate_keystrokes("secondary-2");
+        wait_io(cx);
+        let before = app.read_with(cx, |a, cx| a.reports.read(cx).anchor);
+        cx.simulate_keystrokes("secondary-[");
+        assert_eq!(app.read_with(cx, |a, cx| a.reports.read(cx).anchor), before - chrono::Duration::days(7), "⌘[ moves the reports");
+        cx.simulate_keystrokes("secondary-1");
+        wait_io(cx);
+        cx.simulate_keystrokes("secondary-]");
+        assert_eq!(anchor(&app, cx), day(19), "⌘] moves the calendar");
+        cx.simulate_keystrokes("secondary-[");
+        wait_io(cx);
+    }
+}
+
+#[gpui::test]
+fn shortcuts_work_after_escape_closes_the_picker(cx: &mut TestAppContext) {
+    let (app, cx, _f) = setup(cx);
+    drag_create_one_hour(cx);
+    cx.simulate_keystrokes("escape");
+    assert!(app.read_with(cx, |a, cx| a.calendar.read(cx).picker.is_none()));
+    assert!(calendar_focused(&app, cx), "the calendar gets the focus back");
+    cx.simulate_keystrokes("secondary-]");
+    assert_eq!(anchor(&app, cx), day(19));
+}
+
+#[gpui::test]
+fn shortcuts_work_after_moving_the_period_with_the_picker_open(cx: &mut TestAppContext) {
+    let (app, cx, _f) = setup(cx);
+    drag_create_one_hour(cx);
+    cx.simulate_keystrokes("secondary-]");
+    assert!(app.read_with(cx, |a, cx| a.calendar.read(cx).picker.is_none()));
+    assert_eq!(anchor(&app, cx), day(19));
+    assert!(calendar_focused(&app, cx), "the calendar gets the focus back");
+    cx.simulate_keystrokes("secondary-[");
+    assert_eq!(anchor(&app, cx), day(12));
+}
+
+/// The dialog gives the focus back by itself once it has faded out.
+#[gpui::test]
+fn shortcuts_work_after_escape_closes_the_edit_dialog(cx: &mut TestAppContext) {
+    let (app, cx, _f) = setup(cx);
+    click(cx, "entry-a");
+    app.update_in(cx, |a, w, cx| a.calendar.update(cx, |c, cx| c.open_edit("a", w, cx)));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("escape");
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    assert_eq!(app.read_with(cx, |a, cx| a.calendar.read(cx).editing.clone()), None);
+    assert!(calendar_focused(&app, cx), "the calendar gets the focus back");
+    cx.simulate_keystrokes("secondary-]");
+    assert_eq!(anchor(&app, cx), day(19));
+}
+
 #[gpui::test]
 fn edit_dialog_saves_changes(cx: &mut TestAppContext) {
     let (app, cx, f) = setup(cx);

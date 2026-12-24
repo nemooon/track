@@ -60,6 +60,18 @@ fn project_filter_requery_and_client_change_drops_projects(cx: &mut TestAppConte
     assert!(app.read_with(cx, |a, cx| a.reports.read(cx).project_ids.is_empty()));
 }
 
+/// The search field with the focus goes away with the popover; the shortcuts go on working.
+#[gpui::test]
+fn shortcuts_work_after_escape_closes_a_filter(cx: &mut TestAppContext) {
+    let (app, cx, _f) = setup(cx);
+    let before = app.read_with(cx, |a, cx| a.reports.read(cx).anchor);
+    click(cx, "filter-プロジェクト");
+    cx.simulate_keystrokes("escape");
+    assert!(app.read_with(cx, |a, cx| a.reports.read(cx).open_filter.is_none()));
+    cx.simulate_keystrokes("secondary-[");
+    assert_eq!(app.read_with(cx, |a, cx| a.reports.read(cx).anchor), before - chrono::Duration::days(7));
+}
+
 #[gpui::test]
 fn group_by_switch_and_same_titles_toggle(cx: &mut TestAppContext) {
     let (app, cx, _f) = setup(cx);
