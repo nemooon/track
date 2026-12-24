@@ -255,7 +255,11 @@ impl AppState {
         let _ = self.persist.save(&self.persist_path);
     }
 
+    /// At startup, and again on 「再試行」 (which also opens a DB that could not be opened).
     pub fn load(&mut self, cx: &mut Context<Self>) {
+        if self.error.is_some() {
+            self.api.reopen();
+        }
         self.loading = true;
         self.error = None;
         cx.notify();
@@ -891,6 +895,7 @@ impl TrackApp {
                         .child(
                             div()
                                 .id("retry")
+                                .debug_selector(|| "retry".into())
                                 .px_3()
                                 .py_1()
                                 .rounded_md()

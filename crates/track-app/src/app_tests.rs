@@ -78,6 +78,27 @@ fn loads_reference_data_from_the_db(cx: &mut TestAppContext) {
     assert_eq!(names, Some(vec!["Alpha".to_string(), "Beta".to_string()]));
 }
 
+/// 「再試行」 opens the DB again once whatever was in the way is gone.
+#[gpui::test]
+fn retry_opens_a_db_that_could_not_be_opened(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let in_the_way = dir.path().join("track.db");
+    std::fs::create_dir(&in_the_way).unwrap();
+    let data = crate::data::DataClient::open_unguarded(dir.path());
+    let (app, cx) = crate::testing::open_app_loading(cx, data);
+    settle(cx);
+    let loaded = |app: &gpui::Entity<crate::app::TrackApp>, cx: &mut gpui::VisualTestContext| app.read_with(cx, |a, cx| a.state.read(cx).data.is_some());
+    assert!(!loaded(&app, cx));
+    let retry = cx.debug_bounds("retry").expect("retry button").center();
+    cx.simulate_click(retry, gpui::Modifiers::none());
+    settle(cx);
+    assert!(!loaded(&app, cx) && cx.debug_bounds("retry").is_some(), "still in the way");
+    std::fs::remove_dir(&in_the_way).unwrap();
+    cx.simulate_click(retry, gpui::Modifiers::none());
+    settle(cx);
+    assert!(loaded(&app, cx));
+}
+
 #[gpui::test]
 fn calendar_shows_error_when_entries_fail(cx: &mut TestAppContext) {
     let (app, cx, f) = crate::testing::open_app_db(cx, |_| {});

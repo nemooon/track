@@ -55,9 +55,15 @@ pub type DataResult<T> = Result<T, DataError>;
 
 type Job = Box<dyn FnOnce(Result<&mut Db, &DataError>) + Send>;
 
+enum DbMessage {
+    Run(Job),
+    /// Try to open the DB again, if it could not be opened (「再試行」).
+    Reopen,
+}
+
 #[derive(Clone)]
 pub struct DataClient {
-    tx: mpsc::Sender<Job>,
+    tx: mpsc::Sender<DbMessage>,
     pub data_dir: PathBuf,
     /// Backups may only be written and restored under this folder while the dev guard is on
     /// (`~/.track-gpui`; tests use their temp data dir).
@@ -95,19 +101,23 @@ impl DataClient {
     }
 
     fn start(data_dir: PathBuf, dev_root: PathBuf, preset_error: Option<DataError>) -> Self {
-        let (tx, rx) = mpsc::channel::<Job>();
+        let (tx, rx) = mpsc::channel::<DbMessage>();
         let dir = data_dir.clone();
         std::thread::Builder::new()
             .name("track-db".into())
             .spawn(move || {
+                // The guard's refusal stands; a failed open can be tried again.
+                let guarded = preset_error.is_some();
                 let mut db: Result<Db, DataError> = match preset_error {
                     Some(e) => Err(e),
                     None => Db::open(&dir).map_err(DataError::from),
                 };
-                for job in rx {
-                    match &mut db {
-                        Ok(db) => job(Ok(db)),
-                        Err(e) => job(Err(e)),
+                for message in rx {
+                    match (message, &mut db) {
+                        (DbMessage::Run(job), Ok(db)) => job(Ok(db)),
+                        (DbMessage::Run(job), Err(e)) => job(Err(e)),
+                        (DbMessage::Reopen, Err(_)) if !guarded => db = Db::open(&dir).map_err(DataError::from),
+                        (DbMessage::Reopen, _) => {}
                     }
                 }
             })
@@ -120,6 +130,11 @@ impl DataClient {
     /// this client (the header's dots sparkle on it). One listener: clones share the queue.
     pub fn changes(&self) -> async_channel::Receiver<()> {
         self.changed_rx.clone()
+    }
+
+    /// Tries to open the DB again before the next call, if it could not be opened.
+    pub fn reopen(&self) {
+        let _ = self.tx.send(DbMessage::Reopen);
     }
 
     /// Runs `f` on the DB thread. A closed DB (open failure, guard) answers every call with that error.
@@ -154,7 +169,7 @@ impl DataClient {
             let _ = tx.send_blocking(result);
             drop(pending);
         });
-        let sent = self.tx.send(job).is_ok();
+        let sent = self.tx.send(DbMessage::Run(job)).is_ok();
         async move {
             if !sent {
                 return Err(DataError { code: "closed".into(), message: "DB スレッドが終了しています。".into() });
