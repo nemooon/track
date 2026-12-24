@@ -518,6 +518,74 @@ fn off_hours_get_darker_in_both_themes() {
     }
 }
 
+/// Drags one hour on empty space in the 12th's column, `columns` to the left, and opens the picker.
+fn drag_one_hour(columns: f32, cx: &mut gpui::VisualTestContext) {
+    let b = cx.debug_bounds("entry-a").expect("entry block");
+    let from = point(b.center().x - (b.size.width + px(6.)) * columns, b.origin.y + px(HOUR * 1.5));
+    let to = point(from.x, from.y + px(HOUR));
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::none());
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    assert!(cx.debug_bounds("project-picker").is_some(), "the picker opens");
+}
+
+/// The entries on the 8th to the 20th other than "a": day, minutes, kind.
+fn made(f: &Fixture) -> Vec<(NaiveDate, i64, track_core::model::EntryKind)> {
+    let entries = f.db().entries(at(8, 0, 0), at(20, 0, 0)).unwrap();
+    entries.into_iter().filter(|e| e.id != "a").map(|e| (e.start.with_timezone(&Local).date_naive(), (e.end - e.start).num_minutes(), e.kind)).collect()
+}
+
+/// 終日's picker closed by moving to another period: the next entry is an ordinary one.
+#[gpui::test]
+fn moving_on_from_the_all_day_picker_forgets_all_day(cx: &mut TestAppContext) {
+    let (app, cx, f) = setup(cx);
+    start_all_day(&app, cx);
+    cx.simulate_keystrokes("secondary-]");
+    wait_io(cx);
+    assert!(cx.debug_bounds("project-picker").is_none(), "the picker closes");
+    click(cx, "nav-prev");
+    wait_io(cx);
+    drag_one_hour(0., cx);
+    click(cx, "project-p2");
+    wait_io(cx);
+    cx.simulate_keystrokes("secondary-enter");
+    wait_io(cx);
+    assert_eq!(made(&f), vec![(day(12), 60, track_core::model::EntryKind::Normal)]);
+}
+
+/// Narrowing the window (5 days → 3) with the picker open: a day still shown keeps its pick.
+#[gpui::test]
+fn the_picker_stays_on_its_day_when_the_window_narrows(cx: &mut TestAppContext) {
+    let (_app, cx, f) = setup(cx);
+    cx.simulate_resize(gpui::size(px(1200.), px(800.)));
+    cx.run_until_parked();
+    drag_one_hour(0., cx);
+    cx.simulate_resize(gpui::size(px(700.), px(800.)));
+    cx.run_until_parked();
+    click(cx, "project-p2");
+    wait_io(cx);
+    cx.simulate_keystrokes("secondary-enter");
+    wait_io(cx);
+    assert_eq!(made(&f), vec![(day(12), 60, track_core::model::EntryKind::Normal)]);
+}
+
+/// ... and one no longer shown (Monday, when the 12th comes first) closes the picker.
+#[gpui::test]
+fn the_picker_closes_when_its_day_is_no_longer_shown(cx: &mut TestAppContext) {
+    let (app, cx, f) = setup(cx);
+    cx.simulate_resize(gpui::size(px(1200.), px(800.)));
+    cx.run_until_parked();
+    drag_one_hour(3., cx);
+    cx.simulate_resize(gpui::size(px(700.), px(800.)));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("project-picker").is_none());
+    assert_eq!(app.read_with(cx, |a, cx| a.calendar.read(cx).drag.clone()), DragState::Idle);
+    assert!(made(&f).is_empty());
+    let days = visible_days(&app, cx);
+    cx.simulate_keystrokes("secondary-]");
+    assert_ne!(visible_days(&app, cx), days, "the keys still work");
+}
+
 /// A 終日 on the 13th (made through core, like the day menu does), with its block's selector.
 fn direct_block(f: &Fixture, cx: &mut gpui::VisualTestContext) -> (track_core::model::TimeEntry, &'static str) {
     let e = f.db().set_direct(day(13), Some("p1")).unwrap();
