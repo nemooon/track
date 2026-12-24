@@ -64,10 +64,13 @@ pub fn exec_args(model: Option<&str>, mode: AiMode, workdir: &Path, schema: Opti
 #[derive(Default)]
 pub struct Fold {
     pub final_response: String,
+    /// The last `error` event: the reason, if Codex then ends without an answer.
+    pub last_error: Option<String>,
 }
 
 impl Fold {
-    /// Err carries the failure message from `turn.failed` / `error`.
+    /// Err carries the failure message from `turn.failed`. An `error` event alone does not end the
+    /// turn: Codex also sends it while it reconnects (「Reconnecting... 1/5」) and then goes on.
     pub fn push(&mut self, line: &str, on_progress: &mut dyn FnMut(AiProgress)) -> Result<(), String> {
         let Ok(ev) = serde_json::from_str::<Value>(line) else { return Ok(()) };
         let item = &ev["item"];
@@ -81,7 +84,10 @@ impl Fold {
             }
             "item.completed" if item["type"] == "agent_message" => self.final_response = item["text"].as_str().unwrap_or("").into(),
             "turn.failed" => return Err(ev["error"]["message"].as_str().unwrap_or("turn failed").into()),
-            "error" => return Err(ev["message"].as_str().unwrap_or("error").into()),
+            "error" => {
+                self.last_error = Some(ev["message"].as_str().unwrap_or("error").into());
+                on_progress(AiProgress::status("Codexへの接続をやり直しています…"));
+            }
             _ => {}
         }
         Ok(())
@@ -182,7 +188,16 @@ impl Codex {
         let stderr = err_t.join().unwrap_or_default();
         if !status.success() {
             let detail = stderr.trim();
-            return Err(RunError::Failed(if detail.is_empty() { format!("Codex Exec exited with {status}") } else { detail.to_string() }));
+            return Err(RunError::Failed(match fold.last_error {
+                Some(e) => e,
+                None if detail.is_empty() => format!("Codex Exec exited with {status}"),
+                None => detail.to_string(),
+            }));
+        }
+        if fold.final_response.trim().is_empty()
+            && let Some(e) = fold.last_error
+        {
+            return Err(RunError::Failed(e));
         }
         Ok(fold.final_response)
     }
