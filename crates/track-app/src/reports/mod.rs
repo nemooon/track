@@ -877,47 +877,47 @@ impl ReportsView {
             .into_any_element()
     }
 
+    /// The 明細 bar's actions, all drawn alike. 「週報を生成」 is only for a week, so it comes first:
+    /// the row ends on the right, and the others stay where they are when it goes.
     fn render_output_buttons(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = palette(cx);
-        let small = |id: &'static str| div().id(id).debug_selector(move || id.into()).flex().items_center().gap(px(6.)).rounded_md().border_1().px(px(10.)).py_1().text_xs().font_weight(FontWeight::MEDIUM).cursor_pointer();
+        let button = |id: &'static str, icon: IconName| {
+            div()
+                .id(id)
+                .debug_selector(move || id.into())
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .gap(px(6.))
+                .rounded_md()
+                .border_1()
+                .border_color(p.border)
+                .bg(p.bg)
+                .px(px(10.))
+                .py_1()
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(p.text)
+                .cursor_pointer()
+                .hover(move |s| s.bg(p.hover))
+                .child(Icon::new(icon).size_3p5())
+        };
+        let week = self.range == ReportRange::Week;
         div()
             .flex()
             .flex_wrap()
             .items_center()
             .justify_end()
             .gap_3()
-            .when(self.range == ReportRange::Week, |d| {
+            .when(week, |d| d.child(button("weekly-open", IconName::Bot).child("週報を生成").on_click(cx.listener(|this, _, w, cx| this.open_weekly(w, cx)))))
+            .when(week, |d| {
                 d.child(
-                    small("weekly-copy-totals")
-                        .border_color(p.border)
-                        .bg(p.bg)
-                        .text_color(p.text)
-                        .hover(|s| s.bg(p.hover))
-                        .child(Icon::new(if self.totals_copied { IconName::Check } else { IconName::Copy }).size_3p5())
-                        .child(if self.totals_copied { "コピーしました" } else { "週の合計をコピー" })
+                    button("weekly-copy-totals", if self.totals_copied { IconName::Check } else { IconName::Copy })
+                        .child(steady_label("週の合計をコピー", self.totals_copied.then_some("コピーしました")))
                         .on_click(cx.listener(|this, _, _, cx| this.copy_weekly_totals(cx))),
                 )
-                .child(
-                    small("weekly-open")
-                        .border_color(p.success_border)
-                        .bg(p.success_bg)
-                        .text_color(p.success)
-                        .hover(move |s| s.bg(p.success_hover))
-                        .child(Icon::new(IconName::Bot).size_3p5())
-                        .child("週報を生成")
-                        .on_click(cx.listener(|this, _, w, cx| this.open_weekly(w, cx))),
-                )
             })
-            .child(
-                small("output-open")
-                    .border_color(p.info_border)
-                    .bg(p.info_bg)
-                    .text_color(p.info)
-                    .hover(move |s| s.bg(p.info_hover))
-                    .child(Icon::new(IconName::FileText).size_3p5())
-                    .child("出力を作成")
-                    .on_click(cx.listener(|this, _, w, cx| this.open_output(w, cx))),
-            )
+            .child(button("output-open", IconName::FileText).child("出力を作成").on_click(cx.listener(|this, _, w, cx| this.open_output(w, cx))))
             .into_any_element()
     }
 
@@ -1013,6 +1013,15 @@ impl Render for ReportsView {
                     .child(body),
             )
     }
+}
+
+/// `label`, or `instead` in the room `label` takes, so a button keeps its width while it says
+/// something else for a moment.
+fn steady_label(label: &'static str, instead: Option<&'static str>) -> gpui::Div {
+    div()
+        .relative()
+        .child(div().when(instead.is_some(), |d| d.invisible()).child(label))
+        .children(instead.map(|text| div().absolute().top_0().left_0().whitespace_nowrap().child(text)))
 }
 
 /// Share of the period, as a percentage.

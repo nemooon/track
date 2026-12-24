@@ -174,6 +174,35 @@ fn weekly_copy_button_writes_clipboard(cx: &mut TestAppContext) {
     assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()), Some("Alpha\t1.5\nプロジェクトなし\t0.5".into()));
 }
 
+/// The month's report on screen.
+fn show_month(app: &gpui::Entity<crate::app::TrackApp>, cx: &mut gpui::VisualTestContext) {
+    app.update(cx, |a, cx| {
+        a.reports.update(cx, |r, cx| {
+            r.range = track_core::model::ReportRange::Month;
+            cx.notify();
+        })
+    });
+    wait_io(cx);
+}
+
+#[gpui::test]
+fn the_output_buttons_are_alike_and_stay_put(cx: &mut TestAppContext) {
+    let (app, cx, _f) = setup(cx);
+    let at = |cx: &mut gpui::VisualTestContext, id: &'static str| cx.debug_bounds(id).unwrap_or_else(|| panic!("{id} not rendered"));
+    let [weekly, copy, output] = ["weekly-open", "weekly-copy-totals", "output-open"].map(|id| at(cx, id));
+    assert!(weekly.right() < copy.left() && copy.right() < output.left(), "{weekly:?} {copy:?} {output:?}");
+    for b in [weekly, copy] {
+        assert_eq!((b.top(), b.size.height), (output.top(), output.size.height), "one line, one height");
+    }
+    // 「コピーしました」 is shorter than the label it stands in for.
+    click(cx, "weekly-copy-totals");
+    wait_io(cx);
+    assert_eq!(["weekly-open", "weekly-copy-totals", "output-open"].map(|id| at(cx, id)), [weekly, copy, output], "nothing moves while it says so");
+    show_month(&app, cx);
+    assert!(cx.debug_bounds("weekly-open").is_none(), "a month has no weekly report");
+    assert_eq!(at(cx, "output-open"), output, "the same place in the month");
+}
+
 #[gpui::test]
 fn duration_style_defaults_to_decimal_and_toggles(cx: &mut TestAppContext) {
     use crate::persist::DurationStyle;
