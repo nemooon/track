@@ -15,10 +15,11 @@ pub fn is_quarter(t: DateTime<Utc>) -> bool {
     t.timestamp_millis() % SNAP_MS == 0
 }
 
-/// Same local calendar day, or the end is exactly local 00:00 (belongs to the previous day).
+/// Same local calendar day, or the end is the next day's local 00:00 (24:00 of the start's day).
 pub fn check_same_day(start: DateTime<Utc>, end: DateTime<Utc>) -> Result<()> {
     let (s, e) = (start.with_timezone(&Local), end.with_timezone(&Local));
-    if s.date_naive() == e.date_naive() || (e.hour() == 0 && e.minute() == 0) {
+    let to_midnight = s.date_naive().succ_opt() == Some(e.date_naive()) && e.hour() == 0 && e.minute() == 0;
+    if s.date_naive() == e.date_naive() || to_midnight {
         Ok(())
     } else {
         Err(CoreError::code_msg("entry_must_be_same_day", "開始と終了は同じ日にしてください。"))
