@@ -133,7 +133,7 @@ fn enter_never_closes_the_dialog_without_saving(cx: &mut TestAppContext) {
     assert!(is_open(&app, cx), "from the start time");
 }
 
-/// Tab goes down the dialog: title, start, end, break, project, tags, memo, the buttons.
+/// Tab goes down the dialog: title, start, end, break (and the usual ones), project, tags, memo, the buttons.
 #[gpui::test]
 fn tab_goes_from_top_to_bottom(cx: &mut TestAppContext) {
     let (app, cx, f) = open_with(cx, |db| {
@@ -145,6 +145,10 @@ fn tab_goes_from_top_to_bottom(cx: &mut TestAppContext) {
     }
     press(cx, "secondary-a");
     cx.simulate_input("15");
+    // The usual breaks: 0, 30, 60.
+    for _ in 0..3 {
+        press(cx, "tab");
+    }
     // The project button opens its list, and has the focus again once it closes.
     press(cx, "tab");
     press(cx, "enter");
@@ -172,4 +176,52 @@ fn tab_goes_from_top_to_bottom(cx: &mut TestAppContext) {
     let mut names: Vec<_> = e.tags.iter().map(|t| tags.iter().find(|x| x.id == t.tag_id).unwrap().name.as_str()).collect();
     names.sort();
     assert_eq!(names, vec!["定例", "調査"]);
+}
+
+/// Types the end time (two digits of the hour, then of the minutes).
+fn type_end(cx: &mut VisualTestContext, hhmm: [&'static str; 4]) {
+    let times = cx.debug_bounds("edit-times").expect("the time row");
+    // The end is the second of the two time fields.
+    cx.simulate_click(gpui::point(times.left() + gpui::px(80. + 12. + 40.), times.bottom() - gpui::px(16.)), Modifiers::none());
+    press(cx, "left");
+    for key in hhmm {
+        press(cx, key);
+    }
+}
+
+#[gpui::test]
+fn the_time_row_says_how_long_was_worked(cx: &mut TestAppContext) {
+    let (_app, cx, f) = open(cx);
+    let row = cx.debug_bounds("edit-times").unwrap();
+    let worked = cx.debug_bounds("edit-worked").expect("the time worked");
+    assert!(worked.top() >= row.top() && worked.bottom() <= row.bottom() && worked.right() <= row.right(), "in the time row: {worked:?} {row:?}");
+    type_end(cx, ["1", "2", "3", "0"]);
+    click(cx, "edit-break-30");
+    assert!(cx.debug_bounds("edit-worked").is_some());
+    press(cx, "secondary-enter");
+    wait_io(cx);
+    let e = stored(&f).unwrap();
+    assert_eq!((e.start, e.end, e.break_minutes), (at(10, 0), at(12, 30), 30));
+}
+
+#[gpui::test]
+fn an_end_before_the_start_is_said_in_the_row_and_not_saved(cx: &mut TestAppContext) {
+    let (app, cx, f) = open(cx);
+    let row = cx.debug_bounds("edit-times").unwrap();
+    type_end(cx, ["0", "9", "0", "0"]);
+    let error = cx.debug_bounds("edit-times-error").expect("the error");
+    assert!(cx.debug_bounds("edit-worked").is_none(), "in place of the time worked");
+    assert!(error.top() >= row.top() && error.bottom() <= row.bottom() && error.right() <= row.right(), "in the time row: {error:?} {row:?}");
+    assert_eq!(cx.debug_bounds("edit-times").unwrap(), row, "the row keeps its size");
+    press(cx, "secondary-enter");
+    click(cx, "edit-save");
+    wait_io(cx);
+    assert!(is_open(&app, cx), "neither the key nor the button saves");
+    assert_eq!(stored(&f).unwrap().end, at(11, 0));
+    // Put right, it saves. 00:00 is that day's 24:00.
+    type_end(cx, ["0", "0", "0", "0"]);
+    assert!(cx.debug_bounds("edit-times-error").is_none());
+    click(cx, "edit-save");
+    wait_io(cx);
+    assert_eq!((is_open(&app, cx), stored(&f).unwrap().end), (false, at(0, 0) + chrono::Duration::days(1)));
 }

@@ -1314,7 +1314,8 @@ impl CalendarView {
         let Some(entry) = self.cache.get(id).cloned() else { return };
         let Some(data) = self.state.read(cx).data.clone() else { return };
         self.editing = Some(id.to_string());
-        let form = cx.new(|cx| EditForm::new(entry, data.projects.clone(), data.tags.clone(), window, cx));
+        let state = self.state.clone();
+        let form = cx.new(|cx| EditForm::new(entry, data.projects.clone(), data.tags.clone(), state, window, cx));
         #[cfg(test)]
         {
             self.edit_form = Some(form.clone());

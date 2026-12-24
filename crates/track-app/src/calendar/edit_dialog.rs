@@ -76,8 +76,7 @@ pub struct EditForm {
     pub busy: bool,
     /// The candidate's name is being made by this dialog's 「AI で名前を付ける」.
     naming: bool,
-    /// The app's state, for 「AI で名前を付ける」 (a candidate's form only).
-    state: Option<Entity<AppState>>,
+    state: Entity<AppState>,
     /// The candidate this form registers, as it was opened.
     candidate_source: Option<Candidate>,
     /// Naming is on and its AI can run: 「AI で名前を付ける」 is offered.
@@ -131,8 +130,25 @@ fn project_by_id<'a>(projects: &'a [Project], entry: &'a TimeEntry, id: Option<&
     projects.iter().chain(entry.project.as_ref()).find(|p| p.id == id)
 }
 
+/// The minutes an entry over `span` is worked once saved (both ends go to the nearest quarter),
+/// less the break, or why it cannot be saved.
+pub fn worked_minutes((start, end): (DateTime<Utc>, DateTime<Utc>), break_minutes: i64) -> Result<i64, &'static str> {
+    use track_core::validate::snap_to_quarter;
+    if end < start {
+        return Err("終了が開始より前");
+    }
+    let minutes = (snap_to_quarter(end) - snap_to_quarter(start)).num_minutes();
+    if minutes <= 0 {
+        return Err("15分より短い");
+    }
+    Ok((minutes - break_minutes).max(0))
+}
+
+/// The breaks offered beside the field.
+const BREAKS: [i64; 3] = [0, 30, 60];
+
 impl EditForm {
-    pub fn new(entry: TimeEntry, projects: Vec<Project>, tags: Vec<Tag>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(entry: TimeEntry, projects: Vec<Project>, tags: Vec<Tag>, state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let title = cx.new(|cx| InputState::new(window, cx).placeholder("タイトル（任意）").default_value(entry.title.clone().unwrap_or_default()));
         let t = |d: DateTime<Utc>| {
             let l = d.with_timezone(&Local);
@@ -153,8 +169,15 @@ impl EditForm {
         let break_min = cx.new(|cx| InputState::new(window, cx).default_value(entry.break_minutes.to_string()));
         let note = cx.new(|cx| TextareaState::new(window, cx).placeholder("メモ（任意）").rows(3).default_value(entry.note.clone().unwrap_or_default()));
         let select_query = cx.new(|cx| InputState::new(window, cx).placeholder("プロジェクトを検索"));
-        // The title decides whether a candidate can be registered: redraw as it changes.
-        let subs = vec![cx.subscribe(&select_query, |_, _, _: &InputEvent, cx| cx.notify()), cx.subscribe(&title, |_, _, _: &InputEvent, cx| cx.notify())];
+        // The title decides whether a candidate can be registered, and the times and the break
+        // what the time row says: redraw as they change.
+        let subs = vec![
+            cx.subscribe(&select_query, |_, _, _: &InputEvent, cx| cx.notify()),
+            cx.subscribe(&title, |_, _, _: &InputEvent, cx| cx.notify()),
+            cx.subscribe(&break_min, |_, _, _: &InputEvent, cx| cx.notify()),
+            cx.observe(&start, |_, _, cx| cx.notify()),
+            cx.observe(&end, |_, _, cx| cx.notify()),
+        ];
         title.update(cx, |s, cx| s.focus(window, cx));
         // The project's own tags go with the project (saving adds the chosen one's): only the ones
         // chosen by hand stay when it changes.
@@ -176,7 +199,7 @@ impl EditForm {
             error: None,
             busy: false,
             naming: false,
-            state: None,
+            state,
             candidate_source: None,
             ai_ready: false,
             flagged: false,
@@ -217,7 +240,7 @@ impl EditForm {
             break_minutes: 0,
             kind: track_core::model::EntryKind::Normal,
         };
-        let mut form = Self::new(entry, projects, tags, window, cx);
+        let mut form = Self::new(entry, projects, tags, state.clone(), window, cx);
         form.candidate = true;
         form.discardable = c.id.is_some();
         form.flagged = c.name.as_ref().is_some_and(|n| n.flagged);
@@ -234,7 +257,6 @@ impl EditForm {
             });
         })
         .detach();
-        form.state = Some(state);
         form
     }
 
@@ -242,7 +264,8 @@ impl EditForm {
     /// opened) and puts the title and memo in their fields (the memo only when the AI wrote one);
     /// the project only where none is chosen. A failure is said in the dialog and the fields stay as they were.
     fn name_with_ai(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(state), Some(opened)) = (self.state.clone(), self.candidate_source.clone()) else { return };
+        let Some(opened) = self.candidate_source.clone() else { return };
+        let state = self.state.clone();
         if self.busy || !self.ai_ready {
             return;
         }
@@ -281,6 +304,25 @@ impl EditForm {
         .detach();
     }
 
+    /// The start and end as typed.
+    fn span(&self, cx: &App) -> (DateTime<Utc>, DateTime<Utc>) {
+        edited_span(self.entry.start, naive(self.start.read(cx).time()), naive(self.end.read(cx).time()))
+    }
+
+    fn typed_break(&self, cx: &App) -> i64 {
+        parse_break(&self.break_min.read(cx).value())
+    }
+
+    /// 終日 keeps the work hours it was made with: its times are not shown nor saved.
+    fn has_times(&self) -> bool {
+        self.entry.kind != track_core::model::EntryKind::Direct
+    }
+
+    /// What the time row says at its right: the time worked, or why it cannot be saved.
+    fn worked(&self, cx: &App) -> Result<i64, &'static str> {
+        if self.has_times() { worked_minutes(self.span(cx), self.typed_break(cx)) } else { Ok(0) }
+    }
+
     fn typed_title(&self, cx: &gpui::App) -> String {
         self.title.read(cx).value().trim().chars().take(100).collect()
     }
@@ -288,14 +330,14 @@ impl EditForm {
     /// 登録: the candidate as edited here. A title is required (it is what a reader outside sees).
     pub fn register(&mut self, cx: &mut Context<Self>) {
         let title = self.typed_title(cx);
-        if !self.candidate || title.is_empty() || self.busy {
+        if !self.candidate || title.is_empty() || self.busy || self.worked(cx).is_err() {
             return;
         }
         let note = self.note.read(cx).value().trim().chars().take(500).collect::<String>();
         let locked = locked_tag_ids(self.selected_project());
         let mut tag_ids = merged_tag_ids(&locked, &self.tag_ids);
         tag_ids.sort_by_key(|id| self.tag_ids.iter().position(|t| t == id).unwrap_or(usize::MAX));
-        let (start, end) = edited_span(self.entry.start, naive(self.start.read(cx).time()), naive(self.end.read(cx).time()));
+        let (start, end) = self.span(cx);
         let body = NewEntry {
             project_id: self.project_id.clone(),
             start,
@@ -303,7 +345,7 @@ impl EditForm {
             title: Some(title),
             note: (!note.is_empty()).then_some(note),
             tag_ids,
-            break_minutes: parse_break(&self.break_min.read(cx).value()),
+            break_minutes: self.typed_break(cx),
             ..Default::default()
         };
         self.busy = true;
@@ -338,14 +380,17 @@ impl EditForm {
     }
 
     pub fn save(&mut self, cx: &mut Context<Self>) {
+        if self.worked(cx).is_err() {
+            return;
+        }
         let title = self.title.read(cx).value().trim().chars().take(100).collect::<String>();
         let note = self.note.read(cx).value().trim().chars().take(500).collect::<String>();
         let locked = locked_tag_ids(self.selected_project());
         // React: [...new Set([...tagIds, ...lockedTagIds])]
         let mut tag_ids = merged_tag_ids(&locked, &self.tag_ids);
         tag_ids.sort_by_key(|id| self.tag_ids.iter().position(|t| t == id).unwrap_or(usize::MAX));
-        let span = edited_span(self.entry.start, naive(self.start.read(cx).time()), naive(self.end.read(cx).time()));
-        let times = self.entry.kind != track_core::model::EntryKind::Direct;
+        let span = self.span(cx);
+        let times = self.has_times();
         let patch = EntryPatch {
             title: Some((!title.is_empty()).then_some(title)),
             start: times.then_some(span.0),
@@ -353,7 +398,7 @@ impl EditForm {
             project_id: Some(self.project_id.clone()),
             tag_ids: Some(tag_ids),
             note: Some((!note.is_empty()).then_some(note)),
-            break_minutes: times.then(|| parse_break(&self.break_min.read(cx).value())),
+            break_minutes: times.then(|| self.typed_break(cx)),
         };
         cx.emit(EditEvent::Save(self.entry.id.clone(), patch));
     }
@@ -396,7 +441,7 @@ impl EditForm {
         if self.naming {
             return row.child(div().debug_selector(|| "candidate-naming".into()).text_xs().text_color(p.text_muted).child("名前を作っています…"));
         }
-        let elsewhere = self.state.as_ref().is_some_and(|s| s.read(cx).naming);
+        let elsewhere = self.state.read(cx).naming;
         let held = elsewhere || self.busy;
         row.child(
             crate::ui::controls::disabled(
@@ -423,6 +468,47 @@ impl EditForm {
 }
 
 impl EditForm {
+    /// 開始, 終了, 休憩 (typed, or one of the usual ones) and the time worked, or in its place
+    /// what is wrong with the times.
+    fn time_row(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let worked = self.worked(cx);
+        let typed_break = self.typed_break(cx);
+        let breaks = crate::ui::controls::group(&p).children(BREAKS.map(|minutes| {
+            let id = match minutes {
+                0 => "edit-break-0",
+                30 => "edit-break-30",
+                _ => "edit-break-60",
+            };
+            tab_stop_on(crate::ui::controls::button(&p, id, typed_break == minutes, true), &p, if typed_break == minutes { p.bg } else { p.surface })
+                .debug_selector(move || id.into())
+                .child(minutes.to_string())
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.break_min.update(cx, |s, cx| s.set_value(minutes.to_string(), window, cx));
+                    cx.notify();
+                }))
+        }));
+        div()
+            .debug_selector(|| "edit-times".into())
+            .flex()
+            .gap_3()
+            .child(field().w(px(80.)).child(label(p, "開始")).child(TimeField::new(&self.start)))
+            .child(field().w(px(80.)).child(label(p, "終了")).child(TimeField::new(&self.end).invalid(worked.is_err())))
+            .child(
+                field().child(label(p, "休憩（分）")).child(
+                    div().flex().items_center().gap_2().child(div().w(px(56.)).child(Input::new(&self.break_min))).child(breaks),
+                ),
+            )
+            .child(field().flex_1().child(label(p, "稼働時間")).child(div().h(px(32.)).flex().items_center().map(|d| match worked {
+                Ok(minutes) => d
+                    .debug_selector(|| "edit-worked".into())
+                    .text_base()
+                    .font_family(MONO)
+                    .text_color(p.text)
+                    .child(crate::core::time::format_duration(minutes, self.state.read(cx).persist.duration_style)),
+                Err(why) => d.debug_selector(|| "edit-times-error".into()).text_xs().text_color(p.danger).child(why),
+            })))
+    }
+
     /// 「削除」, which asks in a popover from the button before deleting.
     fn delete_button(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.entity().downgrade();
@@ -524,17 +610,7 @@ impl Render for EditForm {
             })
             .child(field().child(self.title_label(p, cx)).child(Input::new(&self.title)))
             // A direct visit keeps the work hours it was made with.
-            .when(self.entry.kind != track_core::model::EntryKind::Direct, |d| {
-                d.child(
-                    div()
-                        .debug_selector(|| "edit-times".into())
-                        .flex()
-                        .gap_3()
-                        .child(field().flex_1().child(label(p, "開始")).child(TimeField::new(&self.start)))
-                        .child(field().flex_1().child(label(p, "終了")).child(TimeField::new(&self.end)))
-                        .child(field().w(px(96.)).child(label(p, "休憩 (分)")).child(Input::new(&self.break_min))),
-                )
-            })
+            .when(self.has_times(), |d| d.child(self.time_row(p, cx)))
             .child(
                 field().child(label(p, "プロジェクト")).child(
                     tab_stop(div().id("edit-project-button"), &p)
@@ -620,7 +696,7 @@ impl Render for EditForm {
             )
             .when_some(self.error.clone(), |d, e| d.child(div().debug_selector(|| "candidate-error".into()).text_sm().text_color(p.danger).child(e)))
             .child(if self.candidate {
-                let ready = !self.busy && !self.typed_title(cx).is_empty();
+                let ready = !self.busy && !self.typed_title(cx).is_empty() && self.worked(cx).is_ok();
                 div()
                     .mt_2()
                     .flex()
@@ -681,12 +757,11 @@ impl Render for EditForm {
                                     .on_click(cx.listener(|_, _, _, cx| cx.emit(EditEvent::Cancel))),
                             )
                             .child(
-                                tab_stop_on(footer_button("edit-save"), &p, p.primary)
-                                    .bg(p.primary)
-                                    .text_color(p.on_color)
-                                    .hover(move |s| s.bg(p.primary_hover))
-                                    .child("保存")
-                                    .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+                                crate::ui::controls::disabled(
+                                    tab_stop_on(footer_button("edit-save"), &p, p.primary).bg(p.primary).text_color(p.on_color).hover(move |s| s.bg(p.primary_hover)).child("保存"),
+                                    self.worked(cx).is_err(),
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
                             ),
                     )
             })
@@ -724,6 +799,20 @@ mod tests {
     fn edited_span_start_at_0000_stays_on_its_day() {
         assert_eq!(edited_span(at(12, 0, 0), hm(0, 0), hm(1, 0)), (at(12, 0, 0), at(12, 1, 0)));
         assert_eq!(edited_span(at(12, 1, 0), hm(0, 0), hm(1, 0)), (at(12, 0, 0), at(12, 1, 0)));
+    }
+
+    #[test]
+    fn worked_minutes_are_what_gets_saved() {
+        assert_eq!(worked_minutes((at(12, 10, 0), at(12, 12, 0)), 30), Ok(90));
+        assert_eq!(worked_minutes((at(12, 10, 0), at(12, 10, 50)), 0), Ok(45), "saved to the nearest quarter");
+        assert_eq!(worked_minutes((at(12, 10, 0), at(12, 11, 0)), 90), Ok(0), "never below zero");
+    }
+
+    #[test]
+    fn worked_minutes_refuse_times_that_cannot_be_saved() {
+        assert_eq!(worked_minutes((at(12, 10, 0), at(12, 9, 0)), 0), Err("終了が開始より前"));
+        assert_eq!(worked_minutes((at(12, 10, 0), at(12, 10, 0)), 0), Err("15分より短い"));
+        assert_eq!(worked_minutes((at(12, 10, 0), at(12, 10, 5)), 0), Err("15分より短い"));
     }
 
     #[test]
