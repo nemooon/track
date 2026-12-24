@@ -127,6 +127,19 @@ fn weekly_copy_uses_projects_regardless_of_group_by() {
     }
 }
 
+/// A project name may hold the 「 · 」 that separates it from its client in the label.
+#[test]
+fn a_project_name_with_a_middle_dot_is_copied_whole() {
+    let (_d, mut db) = db();
+    let c = db.create_client("Acme · 東京").unwrap();
+    let p = db.create_project(&c, "本店 · 改修", "#3b82f6").unwrap();
+    add(&mut db, (12, 9, 0), (12, 10, 0), Some(&p), &[], 0);
+    let query = q(ReportRange::Week, GroupBy::Project, 12);
+    assert_eq!(db.weekly_copy(&query).unwrap(), "本店 · 改修\t1");
+    let row = db.report(&query).unwrap().rows.remove(0);
+    assert_eq!((row.label.as_str(), row.name.as_str()), ("Acme · 東京 · 本店 · 改修", "本店 · 改修"));
+}
+
 #[test]
 fn weekly_copy_follows_filters() {
     let (_d, mut db) = db();

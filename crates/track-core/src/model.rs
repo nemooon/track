@@ -393,6 +393,9 @@ pub struct AppConfig {
 pub struct ReportRow {
     pub key: String,
     pub label: String,
+    /// The label on its own: a project row's is 「Client · Project」, its name just the project.
+    #[serde(default)]
+    pub name: String,
     pub color: Option<String>,
     pub total_minutes: i64,
 }

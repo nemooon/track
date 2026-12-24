@@ -81,7 +81,7 @@ mod tests {
             client_ids: vec!["client-b".into(), "client-a".into()],
             project_ids: vec![],
             tag_ids: vec![],
-            report_rows: vec![ReportRow { key: "project".into(), label: "案件".into(), color: None, total_minutes: 90 }],
+            report_rows: vec![ReportRow { key: "project".into(), label: "案件".into(), name: "案件".into(), color: None, total_minutes: 90 }],
             total_minutes: 90,
             entries: vec![],
             copy_format: format("standard", "tab", true, "目的別に分類する", vec![col_field("category", F::Category)]),

@@ -96,19 +96,21 @@ fn visible_minutes(e: &TimeEntry, from: DateTime<Utc>, to: DateTime<Utc>) -> i64
 struct Group {
     key: String,
     label: String,
+    /// See `ReportRow::name`.
+    name: String,
     color: String,
 }
 
 /// The rows `e` counts toward with the query's grouping. By tag an entry counts once for each of
 /// its tags (its own and its project's), so the rows can add up to more than the total.
 fn entry_groups(e: &TimeEntry, q: &ReportQuery, client_colors: &HashMap<String, String>) -> Vec<Group> {
-    let none = |label: &str| Group { key: NONE.into(), label: label.into(), color: NONE_COLOR.into() };
+    let none = |label: &str| Group { key: NONE.into(), label: label.into(), name: label.into(), color: NONE_COLOR.into() };
     match (q.group_by, &e.project) {
         (GroupBy::Tag, _) => {
             let mut tags: Vec<Group> = Vec::new();
             for t in e.tags.iter().chain(e.project.iter().flat_map(|p| p.tags.iter())) {
                 if !tags.iter().any(|g| g.key == t.tag_id) {
-                    tags.push(Group { key: t.tag_id.clone(), label: t.tag.name.clone(), color: t.tag.color.clone() });
+                    tags.push(Group { key: t.tag_id.clone(), label: t.tag.name.clone(), name: t.tag.name.clone(), color: t.tag.color.clone() });
                 }
             }
             if q.tag_ids.is_empty() {
@@ -123,9 +125,9 @@ fn entry_groups(e: &TimeEntry, q: &ReportQuery, client_colors: &HashMap<String, 
         (_, None) => vec![none("プロジェクトなし")],
         (GroupBy::Client, Some(p)) => {
             let color = client_colors.get(&p.client_id).cloned().unwrap_or_else(|| NONE_COLOR.into());
-            vec![Group { key: p.client_id.clone(), label: p.client.name.clone(), color }]
+            vec![Group { key: p.client_id.clone(), label: p.client.name.clone(), name: p.client.name.clone(), color }]
         }
-        (GroupBy::Project, Some(p)) => vec![Group { key: p.id.clone(), label: format!("{} · {}", p.client.name, p.name), color: p.color.clone() }],
+        (GroupBy::Project, Some(p)) => vec![Group { key: p.id.clone(), label: format!("{} · {}", p.client.name, p.name), name: p.name.clone(), color: p.color.clone() }],
     }
 }
 
@@ -178,12 +180,12 @@ impl Db {
         let mut order: Vec<String> = Vec::new();
         let mut rows: HashMap<String, ReportRow> = HashMap::new();
         let colors = self.client_colors(q)?;
-        let mut add = |Group { key, label, color }: Group, mins: i64, order: &mut Vec<String>| {
+        let mut add = |Group { key, label, name, color }: Group, mins: i64, order: &mut Vec<String>| {
             rows.entry(key.clone())
                 .and_modify(|r| r.total_minutes += mins)
                 .or_insert_with(|| {
                     order.push(key.clone());
-                    ReportRow { key, label, color: Some(color), total_minutes: mins }
+                    ReportRow { key, label, name, color: Some(color), total_minutes: mins }
                 });
         };
         let mut total = 0;
@@ -198,7 +200,7 @@ impl Db {
         let mut out: Vec<ReportRow> = order.into_iter().filter_map(|k| rows.remove(&k)).collect();
         if let Some(leave) = self.leave_in(q, from, to)?.filter(|m| *m > 0) {
             total += leave;
-            out.push(ReportRow { key: LEAVE_KEY.into(), label: "休暇".into(), color: Some(LEAVE_COLOR.into()), total_minutes: leave });
+            out.push(ReportRow { key: LEAVE_KEY.into(), label: "休暇".into(), name: "休暇".into(), color: Some(LEAVE_COLOR.into()), total_minutes: leave });
         }
         out.sort_by_key(|r| std::cmp::Reverse(r.total_minutes));
         Ok(ReportResponse { rows: out, total_minutes: total, range: DateSpan { from, to } })
@@ -250,7 +252,7 @@ impl Db {
             for (day, (_, leave)) in days.iter_mut().zip(self.leave_minutes(from, to)?) {
                 if leave > 0 {
                     day.minutes += leave;
-                    day.add(Group { key: LEAVE_KEY.into(), label: "休暇".into(), color: LEAVE_COLOR.into() }, leave);
+                    day.add(Group { key: LEAVE_KEY.into(), label: "休暇".into(), name: "休暇".into(), color: LEAVE_COLOR.into() }, leave);
                 }
             }
         }
