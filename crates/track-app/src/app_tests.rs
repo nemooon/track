@@ -89,11 +89,15 @@ fn retry_opens_a_db_that_could_not_be_opened(cx: &mut TestAppContext) {
     settle(cx);
     let loaded = |app: &gpui::Entity<crate::app::TrackApp>, cx: &mut gpui::VisualTestContext| app.read_with(cx, |a, cx| a.state.read(cx).data.is_some());
     assert!(!loaded(&app, cx));
+    // Tries follow each other no closer than this.
+    let a_moment = || std::thread::sleep(std::time::Duration::from_millis(600));
     let retry = cx.debug_bounds("retry").expect("retry button").center();
+    a_moment();
     cx.simulate_click(retry, gpui::Modifiers::none());
     settle(cx);
     assert!(!loaded(&app, cx) && cx.debug_bounds("retry").is_some(), "still in the way");
     std::fs::remove_dir(&in_the_way).unwrap();
+    a_moment();
     cx.simulate_click(retry, gpui::Modifiers::none());
     settle(cx);
     assert!(loaded(&app, cx));
