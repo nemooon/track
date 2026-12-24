@@ -155,9 +155,10 @@ fn tab_goes_from_top_to_bottom(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("project-list").is_some(), "Enter presses the project button");
     press(cx, "escape");
     assert!(cx.debug_bounds("project-list").is_none() && is_open(&app, cx));
-    // The project's own tag is passed by: the next one is 調査.
+    // The tags are one stop: their search.
     press(cx, "tab");
-    press(cx, "space");
+    cx.simulate_input("調");
+    press(cx, "enter");
     press(cx, "tab");
     cx.simulate_input("め");
     press(cx, "tab");
@@ -318,4 +319,92 @@ fn a_new_entry_picks_its_project_with_the_same_keys(cx: &mut TestAppContext) {
     wait_io(cx);
     let made = f.db().entries(at(0, 0), at(23, 0)).unwrap().into_iter().find(|e| e.title.as_deref() == Some("新しい作業")).expect("made");
     assert_eq!(made.project_id.as_deref(), Some("p4"));
+}
+
+/// Tags 会議 (g1), 調査 (g2) and 調整 (g3), beside 定例 (t1), which is Alpha's own.
+fn more_tags(db: &mut Db) {
+    let now = track_core::time::now_db();
+    for (id, name) in [("g1", "会議"), ("g2", "調査"), ("g3", "調整")] {
+        db.conn().execute(r##"INSERT INTO "Tag"(id, name, color, createdAt) VALUES (?1, ?2, '#64748b', ?3)"##, [id, name, &now]).unwrap();
+    }
+}
+
+fn tag_names(f: &Fixture) -> Vec<String> {
+    let tags = f.db().tags().unwrap();
+    let mut names: Vec<_> = stored(f).unwrap().tags.iter().map(|t| tags.iter().find(|x| x.id == t.tag_id).unwrap().name.clone()).collect();
+    names.sort();
+    names
+}
+
+#[gpui::test]
+fn typing_narrows_the_tags_and_enter_turns_one_on(cx: &mut TestAppContext) {
+    let (app, cx, f) = open_with(cx, more_tags);
+    click(cx, "edit-tag-query");
+    cx.simulate_input("調");
+    assert!(cx.debug_bounds("edit-tag-g1").is_none() && cx.debug_bounds("edit-tag-t1").is_none(), "only the matches");
+    let active = |cx: &mut VisualTestContext, s: &'static str| cx.debug_bounds(s).unwrap().contains(&cx.debug_bounds("edit-tag-active").unwrap().center());
+    // (In the order of their names' code points: 調整, 調査 as the DB sorts them.)
+    let (first, second) = if cx.debug_bounds("edit-tag-g2").unwrap().left() < cx.debug_bounds("edit-tag-g3").unwrap().left() { ("edit-tag-g2", "edit-tag-g3") } else { ("edit-tag-g3", "edit-tag-g2") };
+    assert!(active(cx, first));
+    press(cx, "down");
+    assert!(active(cx, second));
+    press(cx, "enter");
+    assert!(cx.debug_bounds("edit-tag-g1").is_some(), "the search starts over");
+    // Esc empties the search, and only then closes the dialog.
+    cx.simulate_input("会");
+    press(cx, "escape");
+    assert!(is_open(&app, cx) && cx.debug_bounds("edit-tag-g2").is_some());
+    click(cx, "edit-tag-g1");
+    press(cx, "secondary-enter");
+    wait_io(cx);
+    let picked = if second == "edit-tag-g2" { "調査" } else { "調整" };
+    assert_eq!(tag_names(&f), vec!["会議", "定例", picked]);
+}
+
+#[gpui::test]
+fn a_new_tag_is_made_from_what_was_typed(cx: &mut TestAppContext) {
+    let (app, cx, f) = open_with(cx, more_tags);
+    click(cx, "edit-tag-query");
+    cx.simulate_input("調査");
+    assert!(cx.debug_bounds("edit-tag-create").is_none(), "there is one called that");
+    press(cx, "secondary-a");
+    cx.simulate_input("調査の続き");
+    assert!(cx.debug_bounds("edit-tag-create").is_some());
+    press(cx, "enter");
+    wait_io(cx);
+    let made = f.db().tags().unwrap().into_iter().find(|t| t.name == "調査の続き").expect("made at once");
+    assert!(cx.debug_bounds(Box::leak(format!("edit-tag-{}", made.id).into_boxed_str())).is_some(), "among the tags now");
+    assert!(app.read_with(cx, |a, cx| a.state.read(cx).data.as_ref().unwrap().tags.iter().any(|t| t.id == made.id)), "and for the rest of the app");
+    press(cx, "secondary-enter");
+    wait_io(cx);
+    assert_eq!(tag_names(&f), vec!["定例", "調査の続き"]);
+}
+
+#[gpui::test]
+fn a_tag_that_cannot_be_made_is_said_in_the_dialog(cx: &mut TestAppContext) {
+    let (app, cx, f) = open(cx);
+    click(cx, "edit-tag-query");
+    cx.simulate_input(&"あ".repeat(51));
+    click(cx, "edit-tag-create");
+    wait_io(cx);
+    assert!(cx.debug_bounds("candidate-error").is_some() && is_open(&app, cx));
+    assert_eq!(f.db().tags().unwrap().len(), 1);
+}
+
+/// The project's own tags come first and cannot be taken off here.
+#[gpui::test]
+fn the_projects_own_tags_come_first(cx: &mut TestAppContext) {
+    let (_app, cx, f) = open_with(cx, more_tags);
+    let own = cx.debug_bounds("edit-tag-t1").unwrap();
+    for other in ["edit-tag-g1", "edit-tag-g2", "edit-tag-g3"] {
+        assert!(own.left() < cx.debug_bounds(other).unwrap().left());
+    }
+    click(cx, "edit-tag-t1");
+    click(cx, "edit-tag-query");
+    press(cx, "down");
+    press(cx, "enter");
+    click(cx, "edit-save");
+    wait_io(cx);
+    let names = tag_names(&f);
+    assert!(names.contains(&"定例".to_string()) && names.len() == 2, "the highlight passes it by: {names:?}");
 }

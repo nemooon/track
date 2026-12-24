@@ -1,7 +1,7 @@
 //! Icons beyond gpui-component's built-in set, served next to its assets.
 use gpui::{AssetSource, SharedString};
 
-gpui_kit_assets::icon_assets!(ExtraIcons, [Pipette, Archive, ArchiveRestore, Trash, CalendarCog, ClipboardList, Bell, EllipsisVertical, Github]);
+gpui_kit_assets::icon_assets!(ExtraIcons, [Pipette, Archive, ArchiveRestore, Trash, CalendarCog, ClipboardList, Bell, EllipsisVertical, Github, Pin]);
 
 /// gpui-component's assets plus the extra Lucide icons this app uses.
 pub struct AppAssets(pub gpui_kit_assets::Assets);
@@ -56,6 +56,11 @@ pub fn ellipsis_vertical() -> gpui_component::Icon {
 /// The repository link in 「Track について」 (Lucide `github`).
 pub fn github() -> gpui_component::Icon {
     gpui_component::Icon::empty().path(gpui_kit_assets::IconName::Github.path())
+}
+
+/// A tag that comes with the project (Lucide `pin`).
+pub fn pin() -> gpui_component::Icon {
+    gpui_component::Icon::empty().path(gpui_kit_assets::IconName::Pin.path())
 }
 
 /// The notice history in the status bar (Lucide `bell`).

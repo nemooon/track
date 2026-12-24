@@ -1,12 +1,12 @@
 //! EntryEditDialog.tsx 「予定を編集」 form, shown inside a gpui-component Dialog.
 use super::picker::{ListKey, ProjectList, project_list, tag_chip};
 use track_core::model::{Candidate, EntryPatch, NewEntry, Project, Tag, TimeEntry};
-use crate::core::picking::{locked_tag_ids, merged_tag_ids};
+use crate::core::picking::{filter_tags, locked_tag_ids, merged_tag_ids};
 use crate::ui::theme::*;
 use chrono::{DateTime, Local, NaiveTime, Timelike, Utc};
 use gpui::{
     App, AppContext, Context, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, KeyBinding,
-    KeyDownEvent, ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, Window, anchored, deferred, div, prelude::FluentBuilder, px,
+    KeyDownEvent, ParentElement, Render, ScrollHandle, StatefulInteractiveElement, Styled, Subscription, Window, anchored, deferred, div, prelude::FluentBuilder, px,
 };
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_component::popover::Popover;
@@ -91,6 +91,13 @@ pub struct EditForm {
     select_open: bool,
     select_query: Entity<InputState>,
     project_list: ProjectList,
+    /// Narrows the tags, and names a new one.
+    tag_query: Entity<InputState>,
+    /// The highlighted tag, counted over those that can be pressed (「…を作成」 is the last).
+    tag_active: Option<usize>,
+    tag_scroll: ScrollHandle,
+    /// A new tag is on its way.
+    creating_tag: bool,
     /// The project button: gets the focus back when its list closes.
     project_focus: FocusHandle,
     /// The delete confirmation is open.
@@ -170,6 +177,7 @@ impl EditForm {
         let break_min = cx.new(|cx| InputState::new(window, cx).default_value(entry.break_minutes.to_string()));
         let note = cx.new(|cx| TextareaState::new(window, cx).placeholder("メモ（任意）").rows(3).default_value(entry.note.clone().unwrap_or_default()));
         let select_query = cx.new(|cx| InputState::new(window, cx).placeholder("プロジェクトを検索"));
+        let tag_query = cx.new(|cx| InputState::new(window, cx).placeholder("絞り込み・新しいタグ"));
         // The title decides whether a candidate can be registered, and the times and the break
         // what the time row says: redraw as they change.
         let subs = vec![
@@ -181,6 +189,13 @@ impl EditForm {
                 cx.notify();
             }),
             cx.subscribe(&title, |_, _, _: &InputEvent, cx| cx.notify()),
+            cx.subscribe(&tag_query, |this, query, ev: &InputEvent, cx| {
+                if let InputEvent::Change = ev {
+                    // The first match is highlighted, so Enter takes it.
+                    this.tag_active = (!query.read(cx).value().trim().is_empty()).then_some(0);
+                }
+                cx.notify();
+            }),
             cx.subscribe(&break_min, |_, _, _: &InputEvent, cx| cx.notify()),
             cx.observe(&start, |_, _, cx| cx.notify()),
             cx.observe(&end, |_, _, cx| cx.notify()),
@@ -215,6 +230,10 @@ impl EditForm {
             select_open: false,
             select_query,
             project_list: ProjectList::default(),
+            tag_query,
+            tag_active: None,
+            tag_scroll: ScrollHandle::new(),
+            creating_tag: false,
             project_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             deleting: false,
             confirm_focus: cx.focus_handle().tab_index(0).tab_stop(true),
@@ -456,6 +475,83 @@ impl EditForm {
         cx.notify();
     }
 
+    /// The tags that can be pressed as narrowed now, and the name a new one would get.
+    fn tag_choices(&self, cx: &App) -> (Vec<String>, Option<String>) {
+        let locked = locked_tag_ids(self.selected_project());
+        let (tags, new) = filter_tags(&self.tags, &locked, &self.tag_query.read(cx).value());
+        (tags.into_iter().filter(|t| !locked.contains(&t.id)).map(|t| t.id.clone()).collect(), new)
+    }
+
+    /// In the tag search: ↑↓ move the highlight (round the ends), Enter turns that tag on or off,
+    /// or makes the new one, and starts over (runs before the text field; ignored during IME
+    /// composition).
+    fn on_tag_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if ev.keystroke.modifiers.modified() || self.tag_query.update(cx, |s, cx| s.marked_text_range(window, cx)).is_some() {
+            return;
+        }
+        let (ids, new) = self.tag_choices(cx);
+        let count = ids.len() + usize::from(new.is_some());
+        match (ev.keystroke.key.as_str(), self.tag_active) {
+            ("down" | "up", _) if count == 0 => return,
+            ("down", active) => self.tag_active = Some(active.map_or(0, |i| (i + 1) % count)),
+            ("up", active) => self.tag_active = Some(active.map_or(count - 1, |i| (i + count - 1) % count)),
+            ("enter", Some(i)) => {
+                match (ids.get(i), new) {
+                    (Some(id), _) => {
+                        self.toggle_tag(id, cx);
+                        self.clear_tag_query(window, cx);
+                    }
+                    (None, Some(name)) => self.create_tag(name, window, cx),
+                    (None, None) => {}
+                }
+                cx.stop_propagation();
+                return;
+            }
+            _ => return,
+        }
+        // The project's own tags are drawn before the ones the highlight goes through.
+        let own = filter_tags(&self.tags, &locked_tag_ids(self.selected_project()), &self.tag_query.read(cx).value()).0.len() - ids.len();
+        self.tag_scroll.scroll_to_item(own + self.tag_active.unwrap_or(0));
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn clear_tag_query(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.tag_query.update(cx, |s, cx| s.set_value("", window, cx));
+        self.tag_active = None;
+        cx.notify();
+    }
+
+    /// Makes the tag (it stays, whatever becomes of this form) and turns it on here. A failure is
+    /// said in the dialog, with the name still in the field.
+    fn create_tag(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.creating_tag {
+            return;
+        }
+        self.creating_tag = true;
+        self.error = None;
+        let color = track_core::edit::next_project_color(self.tags.len()).to_string();
+        let fut = self.state.read(cx).api.create_tag(name.clone(), color.clone());
+        cx.spawn_in(window, async move |this, cx| {
+            let result = fut.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.creating_tag = false;
+                match result {
+                    Ok(id) => {
+                        this.tags.push(Tag { id: id.clone(), name, color });
+                        this.tag_ids.push(id);
+                        this.clear_tag_query(window, cx);
+                        this.state.update(cx, |s, cx| s.refresh_all(cx));
+                    }
+                    Err(e) => this.error = Some(crate::settings::tags::name_error(e)),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     fn toggle_tag(&mut self, id: &str, cx: &mut Context<Self>) {
         if locked_tag_ids(self.selected_project()).iter().any(|l| l == id) {
             return;
@@ -507,6 +603,62 @@ impl EditForm {
 }
 
 impl EditForm {
+    /// The search over the tags, the matching ones, and a new one named as typed.
+    fn tag_field(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let locked = locked_tag_ids(self.selected_project());
+        let (tags, new) = filter_tags(&self.tags, &locked, &self.tag_query.read(cx).value());
+        let own = tags.iter().filter(|t| locked.contains(&t.id)).count();
+        let highlighted = self.tag_active.map(|i| i + own);
+        let mark = move |d: gpui::Stateful<gpui::Div>, i: usize| d.when(highlighted == Some(i), |d| d.border_color(p.accent).child(div().absolute().debug_selector(|| "edit-tag-active".into())));
+        let count = tags.len();
+        let chips: Vec<_> = tags
+            .into_iter()
+            .enumerate()
+            .map(|(i, tag)| {
+                let is_locked = locked.contains(&tag.id);
+                let on = is_locked || self.tag_ids.contains(&tag.id);
+                let id = tag.id.clone();
+                mark(tag_chip(p, format!("edit-tag-{}", tag.id).into(), tag, on, is_locked), i).on_click(cx.listener(move |this, _, _, cx| this.toggle_tag(&id, cx)))
+            })
+            .collect();
+        let create = new.map(|name| {
+            let label = format!("「{name}」を作成");
+            mark(
+                div()
+                    .id("edit-tag-create")
+                    .debug_selector(|| "edit-tag-create".into())
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .rounded_full()
+                    .border_1()
+                    .border_dashed()
+                    .border_color(p.border)
+                    .px_2()
+                    .py(px(2.))
+                    .text_size(px(11.))
+                    .text_color(p.text)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(p.hover)),
+                count,
+            )
+            .child(Icon::new(IconName::Plus).size(px(10.)))
+            .child(label)
+            .on_click(cx.listener(move |this, _, window, cx| this.create_tag(name.clone(), window, cx)))
+        });
+        field()
+            .gap_2()
+            .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, w, cx| this.on_tag_key(ev, w, cx)))
+            // Esc empties the search first; with nothing typed it is the dialog's.
+            .on_action(cx.listener(|this, _: &gpui_base::actions::Cancel, w, cx| {
+                if this.tag_query.read(cx).value().is_empty() { cx.propagate() } else { this.clear_tag_query(w, cx) }
+            }))
+            .child(field().child(label(p, "タグ")).child(div().debug_selector(|| "edit-tag-query".into()).child(Input::new(&self.tag_query))))
+            .when(count > 0 || create.is_some(), |d| {
+                d.child(div().id("edit-tags").flex().flex_wrap().gap_1p5().max_h(px(108.)).overflow_y_scroll().track_scroll(&self.tag_scroll).children(chips).children(create))
+            })
+    }
+
     /// 開始, 終了, 休憩 (typed, or one of the usual ones) and the time worked, or in its place
     /// what is wrong with the times.
     fn time_row(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
@@ -628,7 +780,6 @@ impl Render for EditForm {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
         let project = self.selected_project().cloned();
-        let locked = locked_tag_ids(project.as_ref());
         let q = self.select_query.read(cx).value().to_string();
         div()
             .id("edit-form")
@@ -713,17 +864,7 @@ impl Render for EditForm {
                     d.child(div().debug_selector(|| "candidate-guess-note".into()).text_xs().text_color(p.text_muted).child("プロジェクトは AI の推測です"))
                 }),
             )
-            .when(!self.tags.is_empty(), |d| {
-                d.child(field().child(label(p, "タグ")).child(div().flex().flex_wrap().gap_2().children(self.tags.iter().map(|tag| {
-                    let is_locked = locked.contains(&tag.id);
-                    let active = is_locked || self.tag_ids.contains(&tag.id);
-                    let id = tag.id.clone();
-                    tag_chip(p, format!("edit-tag-{}", tag.id).into(), tag, active, is_locked)
-                        // A tag that comes with the project cannot be pressed: Tab passes it by.
-                        .map(|d| if is_locked { d.opacity(0.7) } else { tab_stop_on(d, &p, if active { hex(&tag.color).into() } else { p.bg }) })
-                        .on_click(cx.listener(move |this, _, _, cx| this.toggle_tag(&id, cx)))
-                }))))
-            })
+            .child(self.tag_field(p, cx))
             .child(
                 field()
                     .key_context(MEMO_CONTEXT)

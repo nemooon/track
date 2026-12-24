@@ -358,9 +358,15 @@ pub fn project_list<V: 'static>(list: &ProjectList, of: fn(&mut V) -> &mut Proje
         .into_any_element()
 }
 
+/// A tag. One that comes with the project (`locked`) is on for good: a pin says so.
 pub fn tag_chip(p: Palette, id: gpui::SharedString, tag: &Tag, active: bool, locked: bool) -> gpui::Stateful<gpui::Div> {
+    let selector = id.clone();
     div()
         .id(id)
+        .debug_selector(move || selector.to_string())
+        .flex()
+        .items_center()
+        .gap_1()
         .rounded_full()
         .border_1()
         .px_2()
@@ -373,7 +379,15 @@ pub fn tag_chip(p: Palette, id: gpui::SharedString, tag: &Tag, active: bool, loc
                 d.border_color(p.border).bg(p.bg).text_color(p.text_muted).hover(|s| s.bg(p.hover))
             }
         })
-        .map(|d| if locked { d.cursor_default() } else { d.cursor_pointer() })
+        .map(|d| {
+            if locked {
+                d.cursor_default()
+                    .child(crate::ui::icons::pin().size(px(10.)))
+                    .tooltip(|window, cx| gpui_component::tooltip::Tooltip::new("プロジェクトに固定されたタグ").build(window, cx))
+            } else {
+                d.cursor_pointer()
+            }
+        })
         .child(tag.name.clone())
 }
 

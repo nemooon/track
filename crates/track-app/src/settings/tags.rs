@@ -45,6 +45,15 @@ fn api(state: &Entity<AppState>, cx: &gpui::App) -> DataClient {
     state.read(cx).api.clone()
 }
 
+/// A refused tag name, in words.
+pub fn name_error(e: crate::data::DataError) -> String {
+    match e.code.as_str() {
+        "tag_already_exists" => "同じ名前のタグが既にあります".into(),
+        "invalid_input" => "名前は50文字以内で入力してください".into(),
+        _ => e.message,
+    }
+}
+
 impl TagSettings {
     pub fn new(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
         // Restores and outside writes (CLI, AI) re-read everything; follow them.
@@ -106,12 +115,7 @@ impl TagSettings {
                         this.state.update(cx, |s, cx| s.refresh_all(cx));
                     }
                     Err(e) => {
-                        let message = match e.code.as_str() {
-                            "tag_already_exists" => "同じ名前のタグが既にあります".to_string(),
-                            "invalid_input" => "名前は50文字以内で入力してください".to_string(),
-                            _ => e.message,
-                        };
-                        this.row_error = Some((tag_id, message));
+                        this.row_error = Some((tag_id, name_error(e)));
                         this.reload(cx);
                     }
                 }

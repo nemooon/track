@@ -1,5 +1,5 @@
 //! Pure helpers for ProjectPickerPopover / ProjectSelectPopover / EntryEditDialog.
-use track_core::model::Project;
+use track_core::model::{Project, Tag};
 
 /// Case-insensitive match on project or client name, grouped by client name in first-seen order.
 pub fn filter_projects<'a>(projects: &'a [Project], query: &str) -> Vec<(String, Vec<&'a Project>)> {
@@ -44,6 +44,16 @@ pub fn title_suggestions(titles: &[String], input: &str) -> Vec<String> {
         .take(8)
         .cloned()
         .collect()
+}
+
+/// The tags matching `query` (case-insensitive), the project's own (`locked`) first, and the
+/// name a new tag would get: what was typed, unless a tag is called that already.
+pub fn filter_tags<'a>(tags: &'a [Tag], locked: &[String], query: &str) -> (Vec<&'a Tag>, Option<String>) {
+    let name = query.trim();
+    let q = name.to_lowercase();
+    let matching = |own: bool| tags.iter().filter(move |t| locked.contains(&t.id) == own).filter(|t| t.name.to_lowercase().contains(&q));
+    let new = (!name.is_empty() && !tags.iter().any(|t| t.name.to_lowercase() == q)).then(|| name.to_string());
+    (matching(true).chain(matching(false)).collect(), new)
 }
 
 /// `new Set([...locked, ...selected])`
@@ -103,6 +113,21 @@ mod tests {
         assert!(!s.contains(&"定例".to_string()));
         assert_eq!(title_suggestions(&titles, "").len(), 8);
         assert_eq!(title_suggestions(&["Daily".into()], "dai"), vec!["Daily".to_string()]);
+    }
+
+    #[test]
+    fn filter_tags_puts_the_projects_own_first_and_offers_a_new_name() {
+        let tag = |id: &str, name: &str| Tag { id: id.into(), name: name.into(), color: "#000000".into() };
+        let tags = [tag("1", "Review"), tag("2", "調査"), tag("3", "定例"), tag("4", "定例の準備")];
+        let ids = |q: &str| {
+            let (ts, new) = filter_tags(&tags, &["3".into()], q);
+            (ts.iter().map(|t| t.id.as_str()).collect::<Vec<_>>().join(","), new)
+        };
+        assert_eq!(ids(""), ("3,1,2,4".into(), None));
+        assert_eq!(ids(" 定例 "), ("3,4".into(), None), "there is a 定例 already");
+        assert_eq!(ids("定"), ("3,4".into(), Some("定".into())));
+        assert_eq!(ids("review"), ("1".into(), None), "whatever the case");
+        assert_eq!(ids("設計"), ("".into(), Some("設計".into())));
     }
 
     #[test]
