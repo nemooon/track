@@ -164,12 +164,12 @@ fn weekly_report_requires_template(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn weekly_copy_button_writes_clipboard(cx: &mut TestAppContext) {
+fn the_copy_button_writes_clipboard(cx: &mut TestAppContext) {
     let (app, cx, _f) = setup(cx);
     // Grouped by tag on screen; the copy is still per project.
     app.update(cx, |a, cx| a.reports.update(cx, |r, cx| r.set_group_by(GroupBy::Tag, cx)));
     wait_io(cx);
-    click(cx, "weekly-copy-totals");
+    click(cx, "copy-totals");
     wait_io(cx);
     assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()), Some("Alpha\t1.5\nプロジェクトなし\t0.5".into()));
 }
@@ -189,18 +189,72 @@ fn show_month(app: &gpui::Entity<crate::app::TrackApp>, cx: &mut gpui::VisualTes
 fn the_output_buttons_are_alike_and_stay_put(cx: &mut TestAppContext) {
     let (app, cx, _f) = setup(cx);
     let at = |cx: &mut gpui::VisualTestContext, id: &'static str| cx.debug_bounds(id).unwrap_or_else(|| panic!("{id} not rendered"));
-    let [weekly, copy, output] = ["weekly-open", "weekly-copy-totals", "output-open"].map(|id| at(cx, id));
+    let [weekly, copy, output] = ["weekly-open", "copy-totals", "output-open"].map(|id| at(cx, id));
     assert!(weekly.right() < copy.left() && copy.right() < output.left(), "{weekly:?} {copy:?} {output:?}");
     for b in [weekly, copy] {
         assert_eq!((b.top(), b.size.height), (output.top(), output.size.height), "one line, one height");
     }
     // 「コピーしました」 is shorter than the label it stands in for.
-    click(cx, "weekly-copy-totals");
+    click(cx, "copy-totals");
     wait_io(cx);
-    assert_eq!(["weekly-open", "weekly-copy-totals", "output-open"].map(|id| at(cx, id)), [weekly, copy, output], "nothing moves while it says so");
+    assert_eq!(["weekly-open", "copy-totals", "output-open"].map(|id| at(cx, id)), [weekly, copy, output], "nothing moves while it says so");
     show_month(&app, cx);
     assert!(cx.debug_bounds("weekly-open").is_none(), "a month has no weekly report");
-    assert_eq!(at(cx, "output-open"), output, "the same place in the month");
+    assert_eq!(["copy-totals", "output-open"].map(|id| at(cx, id)), [copy, output], "the same places in the month");
+}
+
+fn clipboard(cx: &mut gpui::VisualTestContext) -> Option<String> {
+    cx.read_from_clipboard().and_then(|c| c.text())
+}
+
+fn copied(app: &gpui::Entity<crate::app::TrackApp>, cx: &mut gpui::VisualTestContext) -> Option<String> {
+    app.read_with(cx, |a, cx| a.reports.read(cx).copied.clone())
+}
+
+#[gpui::test]
+fn the_month_copies_its_totals(cx: &mut TestAppContext) {
+    // The 1st to the 28th are in the month whatever the day; the middle keeps clear of its ends.
+    let mid = chrono::Datelike::with_day(&Local::now().date_naive(), 15).unwrap();
+    let (app, cx, _f) = open_app_db(cx, |db| {
+        insert_entry(db, "a", local(mid, 1, 0), local(mid, 2, 0), Some("p1"), "定例");
+        let other = mid - chrono::Duration::days(8);
+        insert_entry(db, "b", local(other, 1, 0), local(other, 1, 45), Some("p1"), "定例");
+    });
+    cx.simulate_keystrokes("secondary-2");
+    wait_io(cx);
+    show_month(&app, cx);
+    click(cx, "copy-totals");
+    wait_io(cx);
+    assert_eq!(clipboard(cx), Some("Alpha\t1.75".into()), "both weeks");
+}
+
+#[gpui::test]
+fn pressing_a_time_copies_it_and_says_so(cx: &mut TestAppContext) {
+    let (app, cx, _f) = setup(cx);
+    click(cx, "time-p1");
+    assert_eq!((clipboard(cx), copied(&app, cx)), (Some("1.5".into()), Some("time-p1".into())));
+    assert!(app.read_with(cx, |a, cx| a.reports.read(cx).expanded.is_empty()), "the row did not open");
+    click(cx, "time-total");
+    assert_eq!((clipboard(cx), copied(&app, cx)), (Some("2".into()), Some("time-total".into())));
+    // Said for two seconds from the last copy.
+    cx.executor().advance_clock(std::time::Duration::from_millis(1900));
+    assert!(copied(&app, cx).is_some());
+    cx.executor().advance_clock(std::time::Duration::from_millis(200));
+    assert_eq!(copied(&app, cx), None);
+}
+
+#[gpui::test]
+fn an_entrys_time_copies_in_decimal_hours_either_way_it_is_shown(cx: &mut TestAppContext) {
+    let (_app, cx, _f) = setup(cx);
+    click(cx, "duration-hm");
+    click(cx, "row-p1");
+    wait_io(cx);
+    click(cx, "time-p1-e1");
+    assert_eq!(clipboard(cx), Some("0.5".into()));
+    click(cx, "group-same-titles");
+    cx.run_until_parked();
+    click(cx, "time-p1-定例");
+    assert_eq!(clipboard(cx), Some("1.5".into()), "the group's sum");
 }
 
 #[gpui::test]
