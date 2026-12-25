@@ -964,6 +964,111 @@ fn dragging_to_the_top_edge_scrolls_up(cx: &mut TestAppContext) {
     cx.simulate_mouse_up(point(b.center().x, view.top() + px(5.)), MouseButton::Left, Modifiers::none());
 }
 
+/// Zooms in (or out) one level the way `how` says: the toolbar's button, the shortcut or the menu's action.
+fn zoom_by(cx: &mut gpui::VisualTestContext, how: &str, zoom_in: bool) {
+    match (how, zoom_in) {
+        ("button", true) => click(cx, "zoom-in"),
+        ("button", false) => click(cx, "zoom-out"),
+        ("shortcut", true) => cx.simulate_keystrokes("secondary-="),
+        ("shortcut", false) => cx.simulate_keystrokes("secondary--"),
+        ("menu", true) => cx.dispatch_action(crate::actions::ZoomIn),
+        ("menu", false) => cx.dispatch_action(crate::actions::ZoomOut),
+        _ => unreachable!("{how}"),
+    }
+    cx.run_until_parked();
+}
+
+/// The time of day (in hours) drawn in the middle of the view, told from entry "a" (10:00–11:00).
+fn middle_hour(app: &gpui::Entity<crate::app::TrackApp>, cx: &mut gpui::VisualTestContext) -> f32 {
+    let view = cx.debug_bounds("calendar-scroll").expect("scroll area");
+    let ten = cx.debug_bounds("entry-a").expect("entry block").top();
+    10. + (view.center().y - ten) / px(hour_px(app, cx))
+}
+
+fn hour_px(app: &gpui::Entity<crate::app::TrackApp>, cx: &mut gpui::VisualTestContext) -> f32 {
+    crate::core::geometry::ZOOM_LEVELS[app.read_with(cx, |a, cx| a.state.read(cx).persist.zoom_index)]
+}
+
+/// Scrolls so that `y` px of the day are above the view, and draws it.
+fn scroll_to(app: &gpui::Entity<crate::app::TrackApp>, cx: &mut gpui::VisualTestContext, y: f32) {
+    let now = -scroll_y(app, cx);
+    app.update(cx, |a, cx| {
+        a.calendar.update(cx, |c, cx| {
+            c.scroll_down(px(y - now));
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+}
+
+/// Zooming keeps the time in the middle of the view there, however it is done (the scroll used to
+/// stay where it was in pixels: zooming out from 9:00 showed 15:00 on).
+#[gpui::test]
+fn zooming_keeps_the_time_in_the_middle_of_the_view(cx: &mut TestAppContext) {
+    let (app, cx, _f) = setup(cx);
+    scroll_to(&app, cx, 32. + 9. * HOUR);
+    let start = middle_hour(&app, cx);
+    for how in ["button", "shortcut", "menu"] {
+        for zoom_in in [false, true, true, false] {
+            let before = hour_px(&app, cx);
+            zoom_by(cx, how, zoom_in);
+            let hour = hour_px(&app, cx);
+            assert_eq!(hour > before, zoom_in, "{how} zooms");
+            let middle = middle_hour(&app, cx);
+            // The entry's top sits within 2px of its time.
+            assert!((middle - start).abs() * hour <= 2., "{how}, {before} -> {hour}px an hour: {start} in the middle became {middle}");
+        }
+    }
+}
+
+/// Near the day's start and end the view stops at the edge, and zooming back returns to the time
+/// it was at; scrolling in between makes the new time the one to keep.
+#[gpui::test]
+fn zooming_at_the_ends_of_the_day_stops_there_and_comes_back(cx: &mut TestAppContext) {
+    let (app, cx, _f) = setup(cx);
+    let view_h = f32::from(cx.debug_bounds("calendar-scroll").expect("scroll area").size.height);
+    let end = |hour: f32| 32. * 2. + 24. * hour + 1. - view_h;
+    for (at, edge) in [(0., 0.), (end(HOUR), end(48.))] {
+        scroll_to(&app, cx, at);
+        assert_eq!(-scroll_y(&app, cx), at, "within the day");
+        zoom_by(cx, "shortcut", false);
+        assert!((-scroll_y(&app, cx) - edge).abs() <= 1., "stops at the edge: {} / {edge}", -scroll_y(&app, cx));
+        // Already the smallest: nothing moves.
+        zoom_by(cx, "shortcut", false);
+        assert!((-scroll_y(&app, cx) - edge).abs() <= 1., "stays at the edge");
+        zoom_by(cx, "shortcut", true);
+        assert!((-scroll_y(&app, cx) - at).abs() <= 1., "back to {at}: {}", -scroll_y(&app, cx));
+    }
+    // From the end of the day, out, then scrolled up a little.
+    zoom_by(cx, "shortcut", false);
+    scroll_to(&app, cx, end(48.) - 100.);
+    let middle = middle_hour(&app, cx);
+    zoom_by(cx, "shortcut", true);
+    assert!((middle_hour(&app, cx) - middle).abs() * HOUR <= 3., "keeps {middle}, not the end of the day: {}", middle_hour(&app, cx));
+}
+
+/// The project picker opened on a slot stays under that slot when the calendar is zoomed.
+#[gpui::test]
+fn an_open_picker_follows_its_slot_when_zooming(cx: &mut TestAppContext) {
+    let (app, cx, _f) = setup(cx);
+    // Wednesday 9:00–9:30, high enough that the picker fits under it.
+    let b = cx.debug_bounds("entry-a").expect("entry block");
+    let from = point(b.center().x - b.size.width - px(6.), b.top() - px(HOUR));
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(point(from.x, from.y + px(HOUR / 2.)), Some(MouseButton::Left), Modifiers::none());
+    cx.simulate_mouse_up(point(from.x, from.y + px(HOUR / 2.)), MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    let gap = |cx: &mut gpui::VisualTestContext| {
+        let DragState::Picking { end_min, .. } = app.read_with(cx, |a, cx| a.calendar.read(cx).drag.clone()) else { panic!("picker open") };
+        let slot_end = cx.debug_bounds("entry-a").expect("entry block").top() + px((end_min as f32 / 60. - 10.) * hour_px(&app, cx));
+        f32::from(cx.debug_bounds("project-picker").expect("picker").top() - slot_end)
+    };
+    let before = gap(cx);
+    zoom_by(cx, "menu", false);
+    let after = gap(cx);
+    assert!((after - before).abs() <= 2., "{before}px under its slot became {after}px");
+}
+
 /// Each day's total sits in a footer under the grid, in line with that day's column.
 #[gpui::test]
 fn day_totals_sit_in_a_footer_under_their_columns(cx: &mut TestAppContext) {

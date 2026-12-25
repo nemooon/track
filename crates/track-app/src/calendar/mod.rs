@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use track_core::model::{EntryPatch, NewEntry, TimeEntry};
 use crate::app::{AppState, StatusNote};
 use crate::core::interaction::{self, DragState, Edge, EntryCache};
-use crate::core::geometry::{BUFFER_PX, GUTTER_PX, ZOOM_LEVELS, at_minutes, edge_scroll_speed, minutes_to_y, y_to_minutes};
+use crate::core::geometry::{BUFFER_PX, GUTTER_PX, ZOOM_LEVELS, at_minutes, edge_scroll_speed, grid_height, minutes_to_y, y_to_minutes, zoom_scroll};
 use crate::core::holidays::holiday_name;
 use crate::core::layout::{day_total_minutes, entries_for_day, entry_span_minutes, layout_blocks};
 use crate::core::time::{DAY_MINUTES, DayCount, effective_day_count, format_duration, step_days, visible_days, weekday_ja};
@@ -153,6 +153,9 @@ pub struct CalendarView {
     column_bounds: Rc<RefCell<Vec<Bounds<Pixels>>>>,
     scroll: ScrollHandle,
     initial_scroll_done: bool,
+    /// The last zoom: the hour it kept in the middle of the view, and the hour that is there when
+    /// an end of the day stopped it short. Zooming on from there still goes by the first one.
+    zoom_middle: Option<(f32, f32)>,
     /// The entry the report asked for (`show_entry`), until it is loaded and scrolled to.
     revealing: Option<String>,
     /// Where the mouse last was during a drag, to redo the drag as the grid auto-scrolls.
@@ -204,6 +207,7 @@ impl CalendarView {
             column_bounds: Rc::default(),
             scroll: ScrollHandle::new(),
             initial_scroll_done: false,
+            zoom_middle: None,
             revealing: None,
             last_drag_pos: None,
             autoscroll: None,
@@ -216,11 +220,36 @@ impl CalendarView {
         self.nav.open
     }
 
+    /// Zooms the time axis by `delta` levels, keeping the time in the middle of the view there.
     pub fn zoom(&mut self, delta: i32, cx: &mut Context<Self>) {
+        let from_px = self.hour_px(cx);
         self.state.update(cx, |s, _| {
             s.update_persist(|p| p.zoom_index = (p.zoom_index as i32 + delta).clamp(0, ZOOM_LEVELS.len() as i32 - 1) as usize)
         });
+        self.keep_middle(from_px, self.hour_px(cx));
         cx.notify();
+    }
+
+    /// Scrolls so that the time in the middle of the view stays there as an hour goes from
+    /// `from_px` to `to_px`.
+    fn keep_middle(&mut self, from_px: f32, to_px: f32) {
+        // Already at the last level, or never drawn: the first scroll is still to come.
+        if from_px == to_px || !self.initial_scroll_done {
+            return;
+        }
+        let half = f32::from(self.scroll.bounds().size.height) / 2.;
+        let middle = |scrolled: f32, hour_px: f32| (scrolled + half - BUFFER_PX) / hour_px;
+        let old = self.scroll.offset();
+        let shown = middle(-f32::from(old.y), from_px);
+        // Not scrolled since the last zoom: what that one kept.
+        let keep = self.zoom_middle.filter(|(_, left)| ((left - shown) * from_px).abs() < 1.).map_or(shown, |(kept, _)| kept);
+        let to = zoom_scroll(keep, half * 2., to_px);
+        self.scroll.set_offset(point(old.x, px(-to)));
+        // The columns move with the content: an open picker is placed by them before they are drawn.
+        for b in self.column_bounds.borrow_mut().iter_mut() {
+            b.origin.y += px(-to) - old.y;
+        }
+        self.zoom_middle = Some((keep, middle(to, to_px)));
     }
 
     /// A duration as the reports show it (the user's 「1.5h」/「1h 30m」 choice).
@@ -523,7 +552,7 @@ impl CalendarView {
     }
 
     fn render_gutter(&self, p: Palette, hour_px: f32) -> impl IntoElement {
-        let height = 24. * hour_px + 1. + BUFFER_PX * 2.;
+        let height = grid_height(hour_px);
         let label = |top: f32, text: String, half: bool| {
             div()
                 .absolute()

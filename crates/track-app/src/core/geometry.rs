@@ -40,6 +40,17 @@ pub fn minutes_to_y(minutes: i64, hour_px: f32) -> f32 {
     minutes as f32 / 60. * hour_px
 }
 
+/// The whole time grid's height: 24 hours, the 24:00 line and the buffers.
+pub fn grid_height(hour_px: f32) -> f32 {
+    24. * hour_px + 1. + BUFFER_PX * 2.
+}
+
+/// How far to scroll the grid (px above the view) for `hour` (0–24) to be in the middle of a view
+/// `view_h` tall, as far as the ends of the grid allow.
+pub fn zoom_scroll(hour: f32, view_h: f32, hour_px: f32) -> f32 {
+    (BUFFER_PX + hour * hour_px - view_h / 2.).clamp(0., (grid_height(hour_px) - view_h).max(0.))
+}
+
 /// Minutes from `day` 00:00 to `t`; the next day's 00:00 yields 1440.
 pub fn minutes_of_day(t: DateTime<Local>, day: NaiveDate) -> i64 {
     (t - at_minutes(day, 0)).num_minutes()
@@ -70,6 +81,14 @@ mod tests {
         assert_eq!(t, Local.with_ymd_and_hms(2026, 11, 12, 10, 15, 0).unwrap());
         assert_eq!(minutes_of_day(t, day), 615);
         assert_eq!(minutes_of_day(at_minutes(day, 1440), day), 1440);
+    }
+
+    #[test]
+    fn zoom_scroll_centers_the_hour_within_the_grid() {
+        assert_eq!(zoom_scroll(12., 600., 48.), 32. + 12. * 48. - 300.);
+        assert_eq!(zoom_scroll(1., 600., 48.), 0., "not above the top");
+        assert_eq!(zoom_scroll(23., 600., 48.), grid_height(48.) - 600., "not below the bottom");
+        assert_eq!(zoom_scroll(12., 2000., 48.), 0., "a view taller than the grid");
     }
 
     #[test]
