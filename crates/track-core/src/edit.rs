@@ -2,7 +2,7 @@
 //! can be undone from the conversation or the app.
 use crate::ai_registration::AiRegistrationInput;
 use crate::error::{CoreError, Result};
-use crate::model::{Client, ClientPatch, EntryPatch, NewEntry, Project, ProjectPatch, Tag, TagPatch, TimeEntry};
+use crate::model::{Client, ClientPatch, EntryKind, EntryPatch, NewEntry, Project, ProjectPatch, Tag, TagPatch, TimeEntry};
 use crate::ops::{Operation, Table};
 use crate::Db;
 use chrono::{DateTime, Utc};
@@ -117,6 +117,10 @@ impl Db {
                     .collect::<std::result::Result<_, _>>()?;
                 for r in regs {
                     rec.watch(db, Table::AiRegistration, "requestId", &r)?;
+                }
+                // Deleting a 終日 can give a holiday's leave back (the day's `Leave` row goes).
+                if let Some(e) = db.entry(id)?.filter(|e| e.kind == EntryKind::Direct) {
+                    rec.watch(db, Table::Leave, "date", &e.start.with_timezone(&chrono::Local).date_naive().to_string())?;
                 }
                 db.delete_entry(id)?;
             }

@@ -213,6 +213,11 @@ impl DataClient {
         self.call("update_entry", move |db| db.update_entry(&id, patch))
     }
 
+    /// 「元に戻す」 for a deleted entry (see `Db::recreate_entry`).
+    pub fn recreate_entry(&self, removed: TimeEntry) -> impl Future<Output = DataResult<TimeEntry>> + Send + 'static {
+        self.call("create_entry", move |db| db.recreate_entry(removed))
+    }
+
     pub fn delete_entry(&self, id: &str) -> impl Future<Output = DataResult<()>> + Send + 'static {
         let id = id.to_string();
         self.call("delete_entry", move |db| db.delete_entry(&id))

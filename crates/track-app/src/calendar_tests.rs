@@ -624,6 +624,33 @@ fn direct_blocks_never_move(cx: &mut TestAppContext) {
     assert_eq!((now.start, now.end), (e.start, e.end));
 }
 
+/// Deleting a holiday's 終日 with the key shows the day as leave again; ⌘Z brings the 終日 back
+/// as a 終日.
+#[gpui::test]
+fn deleting_and_undoing_a_holidays_all_day(cx: &mut TestAppContext) {
+    let (app, cx, f) = setup(cx);
+    app.update(cx, |a, cx| a.calendar.update(cx, |c, cx| {
+        c.anchor = day(24);
+        cx.notify();
+    }));
+    let e = f.db().set_direct(day(23), Some("p1")).unwrap();
+    app.update(cx, |a, cx| a.calendar.update(cx, |c, cx| c.reload(cx)));
+    wait_io(cx);
+    let leave = |f: &Fixture| f.db().leave_minutes(day(23), day(24)).unwrap()[0].1;
+    let shown = |app: &gpui::Entity<crate::app::TrackApp>, cx: &mut gpui::VisualTestContext| app.read_with(cx, |a, cx| a.calendar.read(cx).leaves.get(&day(23)).copied());
+    assert_eq!((leave(&f), shown(&app, cx)), (0, Some(track_core::model::LeaveKind::None)));
+    click_id(cx, format!("entry-{}", e.id));
+    cx.simulate_keystrokes("delete");
+    wait_io(cx);
+    assert!(f.db().direct_entry(day(23)).unwrap().is_none());
+    assert_eq!((leave(&f), shown(&app, cx)), (450, None), "勤労感謝の日 is leave again");
+    cx.simulate_keystrokes("secondary-z");
+    wait_io(cx);
+    let back = f.db().direct_entry(day(23)).unwrap().expect("a 終日 again");
+    assert_eq!((back.start, back.end, back.project_id), (e.start, e.end, e.project_id));
+    assert_eq!((leave(&f), shown(&app, cx)), (0, Some(track_core::model::LeaveKind::None)));
+}
+
 #[gpui::test]
 fn direct_edit_dialog_has_no_times(cx: &mut TestAppContext) {
     let (app, cx, f) = setup(cx);

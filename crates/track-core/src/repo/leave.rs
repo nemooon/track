@@ -1,10 +1,10 @@
 //! 休暇: one `Leave` row per local date, plus the automatic full-day leave of a holiday on a work
 //! day. A day's leave is counted from the current work schedule, less a fixed one-hour break.
-use crate::error::Result;
+use crate::error::{CoreError, Result};
 use crate::holidays::holiday_name;
 use crate::model::{EntryKind, Leave, LeaveDay, LeaveDayKind, LeaveKind, NewEntry, Settings, TimeEntry};
 use crate::{Db, ids, time};
-use chrono::{Datelike, NaiveDate};
+use chrono::{DateTime, Datelike, Local, NaiveDate, Utc};
 use rusqlite::params;
 
 /// The break taken out of a working day (fixed; there is no setting for it).
@@ -17,6 +17,11 @@ pub fn scheduled_minutes(s: &Settings) -> i64 {
 
 fn is_work_day(s: &Settings, d: NaiveDate) -> bool {
     s.work_days.contains(&d.weekday().num_days_from_sunday())
+}
+
+/// The local day an entry starts on.
+fn local_date(t: DateTime<Utc>) -> NaiveDate {
+    t.with_timezone(&Local).date_naive()
 }
 
 /// A holiday on a work day: full leave unless a row says otherwise.
@@ -99,28 +104,48 @@ impl Db {
         self.ensure_writable()?;
         let settings = self.settings()?;
         let at = |minutes: i64| crate::dates::local_at(date.and_hms_opt(0, 0, 0).unwrap() + chrono::Duration::minutes(minutes)).to_utc();
-        self.in_savepoint(|db| {
-            db.remove_direct_inner(date)?;
-            let e = db.create_entry(NewEntry { start: at(settings.work_start), end: at(settings.work_end), break_minutes: BREAK_MINUTES, external_event_id: None, external_event_source: None, ..input })?;
-            db.conn().execute(r#"UPDATE "TimeEntry" SET kind = ?1 WHERE id = ?2"#, params![EntryKind::Direct.as_db(), e.id])?;
-            db.write_leave_row(date, is_auto_leave(&settings, date).then_some(LeaveKind::None))?;
-            Ok(TimeEntry { kind: EntryKind::Direct, ..e })
-        })
+        self.in_savepoint(|db| db.write_direct(date, NewEntry { start: at(settings.work_start), end: at(settings.work_end), break_minutes: BREAK_MINUTES, external_event_id: None, external_event_source: None, ..input }))
+    }
+
+    /// Replaces the day's 終日 with `input` as given; the day's leave goes.
+    fn write_direct(&mut self, date: NaiveDate, input: NewEntry) -> Result<TimeEntry> {
+        let settings = self.settings()?;
+        self.remove_direct_inner(date)?;
+        let e = self.create_entry(input)?;
+        self.conn().execute(r#"UPDATE "TimeEntry" SET kind = ?1 WHERE id = ?2"#, params![EntryKind::Direct.as_db(), e.id])?;
+        self.write_leave_row(date, is_auto_leave(&settings, date).then_some(LeaveKind::None))?;
+        Ok(TimeEntry { kind: EntryKind::Direct, ..e })
+    }
+
+    /// Makes a deleted entry again (「元に戻す」): the same content under a new id. A 終日 is a 終日
+    /// again, and takes the day's leave away as it did when it was made; it never replaces another
+    /// 終日 made since.
+    pub fn recreate_entry(&mut self, e: TimeEntry) -> Result<TimeEntry> {
+        self.ensure_writable()?;
+        let (kind, date) = (e.kind, local_date(e.start));
+        let input = NewEntry {
+            project_id: e.project_id,
+            start: e.start,
+            end: e.end,
+            title: e.title,
+            note: e.note,
+            tag_ids: e.tags.into_iter().map(|t| t.tag_id).collect(),
+            external_event_id: e.external_event_id,
+            external_event_source: e.external_event_source,
+            break_minutes: e.break_minutes,
+        };
+        match kind {
+            EntryKind::Normal => self.create_entry(input),
+            EntryKind::Direct if self.direct_entry(date)?.is_some() => Err(CoreError::code_msg("direct_exists", "この日には、もう終日の予定があります。")),
+            EntryKind::Direct => self.in_savepoint(|db| db.write_direct(date, input)),
+        }
     }
 
     /// Removes the day's 終日, if any. On a holiday the `none` the all-day entry left goes too,
     /// so the day is the holiday's leave again.
     pub fn remove_direct(&mut self, date: NaiveDate) -> Result<()> {
         self.ensure_writable()?;
-        let settings = self.settings()?;
-        self.in_savepoint(|db| {
-            let had = db.direct_entry(date)?.is_some();
-            db.remove_direct_inner(date)?;
-            if had && is_auto_leave(&settings, date) && db.leaves(date, date + chrono::Duration::days(1))?.first().map(|l| l.kind) == Some(LeaveKind::None) {
-                db.write_leave_row(date, None)?;
-            }
-            Ok(())
-        })
+        self.remove_direct_inner(date)
     }
 
     fn remove_direct_inner(&mut self, date: NaiveDate) -> Result<()> {
@@ -128,6 +153,22 @@ impl Db {
             self.delete_entry(&e.id)?;
         }
         Ok(())
+    }
+
+    /// Deletes an entry. A 終日 on a holiday takes the `none` it left with it, so the day is the
+    /// holiday's leave again.
+    pub fn delete_entry(&mut self, id: &str) -> Result<()> {
+        self.ensure_writable()?;
+        let e = self.entry(id)?.ok_or_else(|| CoreError::code_msg("not_found", "稼働が見つかりません。"))?;
+        let settings = self.settings()?;
+        self.in_savepoint(|db| {
+            db.conn().execute(r#"DELETE FROM "TimeEntry" WHERE id = ?1"#, [id])?;
+            let date = local_date(e.start);
+            if e.kind == EntryKind::Direct && is_auto_leave(&settings, date) && db.leaves(date, date + chrono::Duration::days(1))?.first().map(|l| l.kind) == Some(LeaveKind::None) {
+                db.write_leave_row(date, None)?;
+            }
+            Ok(())
+        })
     }
 
     /// Upserts (or, for `None`, deletes) the day's row.

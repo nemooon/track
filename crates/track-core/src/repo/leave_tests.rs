@@ -173,6 +173,49 @@ fn removing_a_holidays_direct_brings_its_leave_back() {
     assert_eq!(minutes(&db, day(11, 3)), 450, "文化の日 is leave again");
 }
 
+/// Deleted like any entry (the Delete key, the edit dialog, the CLI), a holiday's 終日 also brings
+/// the leave back; made again it is a 終日 with the same times, and the leave goes.
+#[test]
+fn deleting_and_remaking_a_holidays_direct_moves_its_leave() {
+    let (_d, mut db) = db();
+    schedule(&mut db);
+    let d = day(11, 3);
+    let e = db.set_direct(d, None).unwrap();
+    db.delete_entry(&e.id).unwrap();
+    assert_eq!(minutes(&db, d), 450, "文化の日 is leave again");
+    db.update_settings(SettingsPatch { work_start: Some(540), ..Default::default() }).unwrap();
+    let back = db.recreate_entry(e.clone()).unwrap();
+    assert_eq!((back.kind, back.start, back.end, back.break_minutes), (EntryKind::Direct, e.start, e.end, 60));
+    assert_eq!(db.direct_entry(d).unwrap().map(|x| x.id), Some(back.id));
+    assert_eq!(minutes(&db, d), 0);
+    assert_eq!(db.recreate_entry(e).unwrap_err().code(), "direct_exists", "never replaces another 終日");
+}
+
+#[test]
+fn deleting_an_ordinary_entry_leaves_a_cancelled_holiday_alone() {
+    let (_d, mut db) = db();
+    schedule(&mut db);
+    let d = day(11, 3);
+    db.set_leave(d, None).unwrap();
+    let e = db.create_entry(NewEntry { start: at(d, 600), end: at(d, 660), ..Default::default() }).unwrap();
+    db.delete_entry(&e.id).unwrap();
+    assert_eq!(minutes(&db, d), 0, "still 休暇にしない");
+}
+
+/// The CLI's delete, undone, puts the 終日 and the cancelled leave back together.
+#[test]
+fn undoing_the_deletion_of_a_holidays_direct_cancels_its_leave_again() {
+    let (_d, mut db) = db();
+    schedule(&mut db);
+    let d = day(11, 3);
+    let e = db.set_direct(d, None).unwrap();
+    db.remove_entries("codex", std::slice::from_ref(&e.id)).unwrap();
+    assert_eq!(minutes(&db, d), 450);
+    db.undo_operation(None).unwrap();
+    assert_eq!(db.direct_entry(d).unwrap().map(|x| x.id), Some(e.id));
+    assert_eq!(minutes(&db, d), 0);
+}
+
 #[test]
 fn a_direct_visit_can_have_no_project() {
     let (_d, mut db) = db();
