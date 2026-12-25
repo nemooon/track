@@ -6,7 +6,7 @@ use crate::data::AiStreamEvent;
 use track_core::report::aggregation::{AiAggregationRow, aggregate_ai_result, build_report_aggregation_prompt};
 use track_core::report::cache::{CacheKeyInput, CachedOutput, load_output, output_cache_key, save_output};
 use track_core::report::copy::{aggregation_column_value, build_aggregation_copy_text, report_copy_column_header, report_copy_format_uses_ai};
-use track_core::report::view::{child_query, display_label};
+use track_core::report::view::child_query;
 use track_core::report::weekly::period_label;
 use crate::core::time::format_duration_report;
 use crate::ui::{date_nav::below, theme::*};
@@ -206,7 +206,7 @@ impl CustomOutput {
                     for r in &rows {
                         let child = api.report_entries(&child_query(&q, group_by, &r.key)).await.map_err(|e| e.message)?;
                         out.push(AiAggregationRow {
-                            label: display_label(group_by, &r.label),
+                            label: r.name.clone(),
                             summary: String::new(),
                             minutes: r.total_minutes,
                             entry_count: child.entries.len() as i64,

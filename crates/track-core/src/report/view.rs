@@ -51,11 +51,6 @@ pub fn child_query(base: &ReportQuery, kind: GroupBy, key: &str) -> ReportQuery 
     q
 }
 
-/// Project rows are labelled "Client · Project"; the summary shows just the project.
-pub fn display_label(group_by: GroupBy, label: &str) -> String {
-    if group_by == GroupBy::Project { label.rsplit(" · ").next().unwrap_or(label).to_string() } else { label.to_string() }
-}
-
 pub fn group_key(g: GroupBy) -> &'static str {
     match g {
         GroupBy::Client => "client",
@@ -85,7 +80,7 @@ pub fn decimal_hours(minutes: i64) -> String {
 
 /// One `name\thours` line per project row of a project-grouped report, for pasting into a timesheet.
 pub fn weekly_copy_text(rows: &[ReportRow]) -> String {
-    rows.iter().map(|r| format!("{}\t{}", display_label(GroupBy::Project, &r.label), decimal_hours(r.total_minutes))).collect::<Vec<_>>().join("\n")
+    rows.iter().map(|r| format!("{}\t{}", r.name, decimal_hours(r.total_minutes))).collect::<Vec<_>>().join("\n")
 }
 
 #[cfg(test)]
@@ -152,8 +147,6 @@ mod tests {
 
     #[test]
     fn row_labels_and_paths() {
-        assert_eq!(display_label(GroupBy::Project, "Acme · Alpha"), "Alpha");
-        assert_eq!(display_label(GroupBy::Client, "Acme · X"), "Acme · X");
         assert_eq!(row_path(GroupBy::Tag, "t1"), "tag:t1");
         assert_eq!(percent(30, 90), 33);
         assert_eq!(percent(1, 0), 0);
