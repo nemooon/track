@@ -52,10 +52,18 @@ CLI はアプリを起動していなくても使えるので、終了時にも�
 ## パッケージとリリース
 
 ```bash
-scripts/package.sh    # target/package/Track.app と Track.dmg を作る（その場の署名。この Mac 用。DMG のボリューム名は「Track <版>」）
-scripts/release.sh notes.md   # Windows 版を Actions で作らせ、Track.dmg と Track-setup.exe の 2 つを GitHub Release v<版> に 1 回で公開（ファイル名はどの版も同じ）
-scripts/release.sh --dry-run  # 公開の手前まで通す（5 つのファイルがそろうかを確かめる。同じ版の Release があっても警告だけで続ける）
+scripts/package.sh    # target/package/Track.app と Track.dmg を作る（その場の署名。DMG のボリューム名は「Track <版>」）
 ```
+
+リリースは GitHub Actions（`.github/workflows/release.yml`）が下書きまで作り、公開だけを人がする。Mac での作業は要らない。
+
+1. 版を上げる PR を出す（`Cargo.toml`・`Cargo.lock`・この文書の版の番号と、リリースノート `docs/releases/<版>.md`）。PR では Mac 版だけを作って中身を確かめ、`Track.dmg` を artifact（`mac-<版>`、7 日）に残す
+2. `main` に入ると、タグ `v<版>` がまだなければ Mac 版と Windows 版を作り、両方そろったら Release の下書きに `Track.dmg` と `Track-setup.exe` を載せる（ファイル名はどの版も同じ）。どちらかが失敗したら下書きは作らない。リリースノートの最後に README への案内を足す
+3. 下書きの `Track.dmg` を開いてウインドウの見た目とアプリを確かめ、下書きの編集画面で「Publish release」を押す。公開した Release はファイルもタグも変えられない
+
+- 下書きを作り直すとき：下書きを消してから、Actions の「リリースの下書き」を `main` で動かす（Run workflow）。下書きが残っているあいだは、新しいコミットが入っても差し替えずに失敗で知らせる
+- Release に書き込めるのは下書きを作るジョブだけ。そこではビルドもリポジトリのスクリプトも動かさない
+- GitHub で作れないときの予備：Mac で `scripts/release.sh docs/releases/<版>.md`（Windows 版を Actions で作らせ、2 つを 1 回で公開する）。`--dry-run` は公開の手前まで。下書きがあると止まるので、先に消す
 
 - 版は `Cargo.toml` の `[workspace.package] version`（今は `0.10.0`）。名前と ID は Tauri 版と同じ `Track` / `com.nemooon.track` で、置き換えて使う
 - `track-core` の `real-data` を付けてビルドするので、開発用ガードが外れて本物の `~/.track` を開く。普段のビルドとテストは付けないので、コピー DB しか触れない
@@ -126,7 +134,7 @@ powershell -ExecutionPolicy Bypass -File scripts/package-windows.ps1   # -SkipIn
 - `target\package\` にインストーラー `Track-setup.exe`（`Track.exe`・`track-cli.exe`・ライセンス文を入れる。名前はどの版も同じ）を作る。署名はしない。zip は作らない
 - インストーラーは Inno Setup 6（`winget install JRSoftware.InnoSetup`）の `packaging/windows/track.iss`。管理者の権限なしで `%LOCALAPPDATA%\Programs\Track` に入れ、ユーザーの PATH に足す。`AppId` は変えない（更新とアンインストールの目印）。日本語を含むので UTF-8（BOM 付き）で保存する
 - exe のアイコンと版の情報は `packaging/windows/track.rc` を `crates/track-app/build.rs` が埋め込む（`embed-resource`。Windows SDK の `rc.exe` を使う）。アイコンは `scripts/build-ico.ps1` が `packaging/icon.icns` の 1024px の画像から時計だけを丸く切り出して `packaging/windows/icon.ico` を作る（macOS の暗いタイルは暗いタスクバーに溶けて、時計が小さく見えるため）
-- `scripts/release.sh` が `.github/workflows/windows-release.yml` を呼び、そのコミットからインストーラーを作らせて artifact（`windows-<版>`）で受け取り、Mac 版と一緒に 1 回で公開する（公開した Release にはあとからファイルを足せない。Windows のアップデートは最新の Release の `Track-setup.exe` を取るので、公開した時点でそろっている必要がある）
+- `.github/workflows/release.yml` が `windows-release.yml` を呼び、そのコミットから作ったインストーラーを artifact（`windows-<版>`）で受け取って、Mac 版と一緒に下書きに載せる（公開した Release にはあとからファイルを足せない。Windows のアップデートは最新の Release の `Track-setup.exe` を取るので、公開した時点でそろっている必要がある）
 - Windows のアップデート：インストーラーで入れた Track（隣に `unins000.exe` がある）は、「アップデート」でリリースの `Track-setup.exe` をダウンロードし、「再起動」でそれを `/SILENT /relaunch=1` で起動して終わる。インストーラーは Track を入れ替え、最後（`ssDone`）に開き直す。インストーラーで入れていないもの（以前の zip など）はインストーラーで入れ直すよう案内する
 
 #### アプリからの更新を手元で試す

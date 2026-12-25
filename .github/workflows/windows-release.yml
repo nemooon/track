@@ -1,10 +1,16 @@
 name: Windows release assets
 
-# Called by scripts/release.sh on the Mac before it publishes: builds the Windows installer
-# (Track-setup.exe) from the given commit and keeps it as the artifact windows-<version>. release.sh
-# downloads it and publishes it together with Track.dmg in one release, since a published release
-# cannot take more assets (immutable releases).
+# Builds the Windows installer (Track-setup.exe) from the given commit and keeps it as the artifact
+# windows-<version>. Called by release.yml, which puts it in the draft release together with Track.dmg,
+# and by scripts/release.sh (the fallback, run on a Mac). Both files go out in one release, since a
+# published release cannot take more assets (immutable releases).
 on:
+  workflow_call:
+    inputs:
+      ref:
+        description: "ビルドするコミット（release.yml が渡す）"
+        required: true
+        type: string
   workflow_dispatch:
     inputs:
       ref:
