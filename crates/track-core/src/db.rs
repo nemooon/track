@@ -30,6 +30,15 @@ impl Db {
         Ok(db)
     }
 
+    /// An empty DB that lives only as long as the page (the browser demo).
+    pub fn open_in_memory() -> Result<Db> {
+        let conn = Connection::open_in_memory()?;
+        let state = migrate::run(&conn)?;
+        let db = Db { conn, path: PathBuf::new(), read_only: false, applied_now: state.applied_now, released: false };
+        db.ensure_settings_row()?;
+        Ok(db)
+    }
+
     pub fn conn(&self) -> &Connection {
         &self.conn
     }

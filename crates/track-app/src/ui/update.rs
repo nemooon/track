@@ -267,7 +267,7 @@ impl UpdateWindow {
         // A thread of its own: a download can take minutes and must not hold a shared worker.
         let (tx, rx) = async_channel::bounded(1);
         std::thread::spawn(move || {
-            let _ = tx.send_blocking(install(&r));
+            let _ = tx.try_send(install(&r));
         });
         cx.spawn(async move |this, cx| {
             let result = rx.recv().await.unwrap_or_else(|_| Err("アップデートが途中で止まりました。".to_string()));

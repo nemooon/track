@@ -3,12 +3,21 @@ use gpui::{AssetSource, SharedString};
 
 gpui_kit_assets::icon_assets!(ExtraIcons, [Pipette, Archive, ArchiveRestore, Trash, CalendarCog, ClipboardList, Bell, EllipsisVertical, Github, Pin]);
 
+// In the browser gpui-component would download each of its icons the first time it is drawn; the
+// demo carries the ones the app and the components name instead.
+#[cfg(target_family = "wasm")]
+gpui_kit_assets::icon_assets!(ComponentIcons, [ArrowDown, ArrowUp, Asterisk, Ban, BookOpen, Bot, Calendar, CaseSensitive, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, ChevronsUpDown, CircleCheck, CircleX, Close, Copy, Delete, Ellipsis, ExternalLink, Eye, EyeOff, File, FileText, Folder, HardDrive, Inbox, Info, Inspector, Loader, LoaderCircle, Maximize, Mic, Minimize, Minus, PanelBottom, PanelBottomOpen, PanelLeft, PanelLeftClose, PanelLeftOpen, PanelRight, PanelRightClose, PanelRightOpen, Plus, RefreshCw, Replace, Search, SortAscending, SortDescending, Square, Star, StarFill, TriangleAlert, Undo2, User, WindowClose, WindowMaximize, WindowMinimize, WindowRestore]);
+
 /// gpui-component's assets plus the extra Lucide icons this app uses.
 pub struct AppAssets(pub gpui_kit_assets::Assets);
 
 impl AssetSource for AppAssets {
     fn load(&self, path: &str) -> gpui::Result<Option<std::borrow::Cow<'static, [u8]>>> {
         if let Some(bytes) = ExtraIcons.load(path)? {
+            return Ok(Some(bytes));
+        }
+        #[cfg(target_family = "wasm")]
+        if let Some(bytes) = ComponentIcons.load(path)? {
             return Ok(Some(bytes));
         }
         self.0.load(path)

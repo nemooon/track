@@ -15,9 +15,11 @@ fn base36(mut n: u128, width: usize) -> String {
 }
 
 pub fn cuid() -> String {
-    let millis = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis();
+    let millis = chrono::Utc::now().timestamp_millis().max(0) as u128;
     let count = COUNTER.fetch_add(1, Ordering::Relaxed) as u128 % (36u128.pow(4));
-    let fingerprint = (std::process::id() as u128) % (36u128.pow(4));
+    // A browser page has no process id.
+    let pid = if cfg!(target_family = "wasm") { 0 } else { std::process::id() };
+    let fingerprint = (pid as u128) % (36u128.pow(4));
     let random: u128 = rand::rng().random_range(0..36u128.pow(8));
     format!("c{}{}{}{}", base36(millis, 8), base36(count, 4), base36(fingerprint, 4), base36(random, 8))
 }

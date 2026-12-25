@@ -32,7 +32,11 @@ pub fn render(app: &TrackApp, cx: &mut Context<TrackApp>) -> AnyElement {
             });
         })
         .trigger(Trigger::new(button));
-    if app.app_menu_open {
+    // The browser shows one window per page, and settings, updates and the rest are windows of
+    // their own: the demo's menu only has what it can do.
+    if app.app_menu_open && cfg!(target_family = "wasm") {
+        pop = pop.w(px(220.)).p_1().child(div().text_size(px(13.)).child(item("app-menu-report", "問題を報告…", None, p, cx, |_, window, cx| window.dispatch_action(Box::new(crate::actions::ReportIssue), cx))));
+    } else if app.app_menu_open {
         let integrations = if track_core::guard::GUARDED { "スキルのインストール…（開発用）" } else { "スキルのインストール…" };
         pop = pop.w(px(220.)).p_1().child(
             div()
