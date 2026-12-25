@@ -1,16 +1,23 @@
 """Fills an empty demo home with made-up clients, projects, tags and entries, for the README's
-screenshots: the week of 2026-11-16 to 19 by hand, and the 81 weeks before it (from 2025-04-28) made up
-with a fixed random seed so the report's heatmap is filled. No real data.
+screenshots: this week's Monday to Thursday by hand (last week's until Friday comes), the 81 weeks before
+it made up with a fixed random seed so the report's heatmap is filled, and two made-up Claude Code
+conversations on that Thursday afternoon, which the calendar offers as candidates. No real data.
 
     cargo build --workspace
     python3 scripts/seed-demo.py /tmp/demohome
     HOME=/tmp/demohome TRACK_DATA_DIR=/tmp/demohome/.track-gpui TRACK_GPUI_WINDOW=1440x900 \
       TRACK_GPUI_APPEARANCE=light ./target/debug/track-gpui        # then scripts/winshot.sh
-For the report, go back to the week of 2026-02-08 (the \"<\" button): at 1440 wide the heatmap has 82
-weeks, and from there all of them are filled.
+The candidates are named by the AI of the settings (Apple Intelligence on a Mac that has it); without one
+they show the conversations' own titles.
+For the report, go back 40 weeks (the \"<\" button; the script prints that week): at 1440 wide the heatmap
+has 82 weeks, and from there all of them are filled.
 """
-import json, os, subprocess, sys
-D = sys.argv[1]
+import datetime, json, os, subprocess, sys, uuid
+D = os.path.abspath(sys.argv[1])
+TODAY = datetime.date.today()
+MONDAY = TODAY - datetime.timedelta(days=TODAY.weekday())
+if TODAY.weekday() < 4:
+    MONDAY -= datetime.timedelta(days=7)
 CLI = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "target", "debug", "track-cli")
 env = dict(os.environ, HOME=D, TRACK_DATA_DIR=D + "/.track-gpui")
 def cli(*a):
@@ -41,7 +48,7 @@ for key, client, name, color in [
 ]:
     projects[key] = find_id(cli("project", "create", "--client-id", clients[client], "--name", name, "--color", color, "--confirmed"))
 E = [
-    # (day, start, end, project, title, tag)
+    # (day of November 2026, moved to the week shown; start, end, project, title, tag)
     (16, "10:00", "10:30", "in", "朝会", "打合せ"),
     (16, "10:30", "12:30", "web", "トップページのワイヤー作成", "デザイン"),
     (16, "13:30", "15:00", "web", "お知らせ一覧のコーディング", "開発"),
@@ -58,16 +65,44 @@ E = [
     (18, "15:00", "18:30", "rec", "募集要項ページのデザイン", "デザイン"),
     (19, "10:00", "10:30", "in", "朝会", "打合せ"),
     (19, "10:30", "12:30", "sys", "在庫画面の検索を速くする", "開発"),
-    (19, "13:30", "15:30", "web", "フォームの入力チェック", "開発"),
-    (19, "15:30", "16:30", "rec", "写真の選定", "デザイン"),
+    # Thursday afternoon is left to the conversations below.
 ]
+def on(day, time):
+    return f"{MONDAY + datetime.timedelta(days=day - 16)}T{time}:00+09:00"
+# (day, start, end, folder, title, what was said, project and title of the entry already registered from it)
+TALKS = [
+    (16, "13:30", "15:00", "corporate-site", "お知らせ一覧のコーディング", "お知らせ一覧のページを作って", ("web", "お知らせ一覧のコーディング")),
+    (16, "16:00", "18:00", "order-system", "発注 CSV の取込み修正", "発注 CSV の取込みで落ちる行を直して", ("sys", "発注 CSV の取込み修正")),
+    (19, "13:30", "15:30", "corporate-site", "お問い合わせフォームの入力チェック", "お問い合わせフォームに入力チェックを付けて", None),
+    (19, "16:00", "17:30", "order-system", "帳票の印刷プレビューの崩れを直す", "帳票の印刷プレビューが崩れるので直して", None),
+]
+registered = {}
+for day, s, e, folder, title, said, entry in TALKS:
+    session = str(uuid.uuid5(uuid.NAMESPACE_URL, title))
+    if entry:
+        registered[(day, *entry)] = session
+    at, end = (datetime.datetime.fromisoformat(on(day, t)) for t in (s, e))
+    lines = [{"type": "custom-title", "customTitle": title, "sessionId": session}]
+    replies = [said, "分かりました。今の作りを確かめます。", "その形で進めて", "直しました。テストも通っています。", "表示も確かめて", "確かめました。崩れていません。"]
+    i = 0
+    while at <= end:
+        role = ("user", "assistant")[i % 2]
+        lines.append({"type": role, "sessionId": session, "cwd": f"/Users/demo/{folder}", "timestamp": at.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z"),
+                      "message": {"role": role, "content": replies[i % len(replies)]}})
+        at, i = at + datetime.timedelta(minutes=10), i + 1
+    d = os.path.join(D, ".claude", "projects", f"-Users-demo-{folder}")
+    os.makedirs(d, exist_ok=True)
+    with open(os.path.join(d, session + ".jsonl"), "w") as f:
+        f.writelines(json.dumps(line, ensure_ascii=False) + "\n" for line in lines)
 for day, s, e, p, title, tag in E:
-    args = ["create", "--start", f"2026-11-{day}T{s}:00+09:00", "--end", f"2026-11-{day}T{e}:00+09:00", "--title", title, "--project-id", projects[p], "--confirmed"]
+    args = ["create", "--start", on(day, s), "--end", on(day, e), "--title", title, "--project-id", projects[p], "--confirmed"]
+    if session := registered.get((day, p, title)):
+        args += ["--source", "claude", "--session-id", session, "--request-id", str(uuid.uuid4())]
     if tag: args += ["--tag-id", tags[tag]]
     cli(*args)
 # Made-up weekdays before that week, so the heatmap is filled. One project leads for a few weeks at
 # a time, as work does.
-import datetime, random
+import random
 rng = random.Random(7)
 TITLES = {
     "web": [("ページのコーディング", "開発"), ("デザインレビュー", "打合せ"), ("画像の書き出し", "デザイン")],
@@ -75,10 +110,10 @@ TITLES = {
     "rec": [("ページのデザイン", "デザイン"), ("原稿の確認", "打合せ")],
     "in": [("社内定例", "打合せ"), ("経費精算", "事務")],
 }
-FIRST = datetime.date(2025, 4, 28)
+FIRST = MONDAY - datetime.timedelta(weeks=81)
 LEADS = ["web", "sys", "rec", "web", "in", "sys"]
 day = FIRST
-while day < datetime.date(2026, 11, 16):
+while day < MONDAY:
     weekend = day.weekday() >= 5
     if weekend:
         minutes = rng.choice([60, 90, 120]) if rng.random() < 0.06 else 0
@@ -99,3 +134,5 @@ while day < datetime.date(2026, 11, 16):
         t, minutes = e, minutes - length
     day += datetime.timedelta(days=1)
 print(cli("status"))
+shown = MONDAY - datetime.timedelta(weeks=40, days=1)
+print(f"レポートの画像は {shown:%-m月%-d日} からの週で撮る")
