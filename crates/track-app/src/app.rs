@@ -645,16 +645,6 @@ impl TrackApp {
     pub fn with_state(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let view = cx.entity().downgrade();
         cx.set_global(MainWindow { window: window.window_handle(), view, state: state.clone() });
-        // The page or popover with the focus left the screen: in the browser demo what was around it
-        // takes it, or the shortcuts would have nowhere to go.
-        #[cfg(target_family = "wasm")]
-        cx.on_focus_lost(window, |this, window, cx| {
-            let target = window.focus_lost_restore_target(cx).unwrap_or_else(|| this.focus.clone());
-            window.focus(&target, cx);
-            // GPUI doesn't draw again for a focus moved here, and would miss the next loss.
-            window.defer(cx, |window, _| window.refresh());
-        })
-        .detach();
         cx.observe(&state, |this, state, cx| {
             let notices = state.read(cx).notices;
             if notices > this.notices_seen {

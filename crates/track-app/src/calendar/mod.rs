@@ -331,7 +331,9 @@ impl CalendarView {
         let Some(data) = self.state.read(cx).data.as_ref() else { return };
         let now = Local::now();
         let now_min = (now.hour() * 60 + now.minute()) as i64;
-        let target = (data.settings.work_start.min(now_min) - 60).max(0);
+        // The browser demo opens on its made-up entries, whatever time the visitor comes.
+        let from = if cfg!(target_family = "wasm") { data.settings.work_start } else { data.settings.work_start.min(now_min) };
+        let target = (from - 60).max(0);
         self.scroll.set_offset(point(px(0.), -px(BUFFER_PX + minutes_to_y(target, hour_px))));
         self.initial_scroll_done = true;
     }
