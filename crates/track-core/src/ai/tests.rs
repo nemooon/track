@@ -80,7 +80,38 @@ fn codex_jsonl_parsing() {
     let mut f = codex::Fold::default();
     let err = f.push(r#"{"type":"turn.failed","error":{"message":"quota"}}"#, &mut |_| {}).unwrap_err();
     assert_eq!(err, "quota");
-    assert_eq!(f.push(r#"{"type":"error","message":"boom"}"#, &mut |_| {}).unwrap_err(), "boom");
+}
+
+/// A stand-in for `codex` that prints `lines` and exits with `code`.
+#[cfg(unix)]
+fn fake_codex(dir: &std::path::Path, lines: &[&str], code: i32) -> codex::Codex {
+    use std::os::unix::fs::PermissionsExt;
+    let exe = dir.join("codex");
+    let body: String = lines.iter().map(|l| format!("echo '{l}'\n")).collect();
+    std::fs::write(&exe, format!("#!/bin/sh\ncat > /dev/null\n{body}exit {code}\n")).unwrap();
+    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    codex::Codex::new(Some(exe), None)
+}
+
+/// Codex says 「error」 while it reconnects and then answers: that is no failure.
+#[cfg(unix)]
+#[test]
+fn codex_goes_on_after_a_reconnect_notice() {
+    const NOTICE: &str = r#"{"type":"error","message":"Reconnecting... 1/5"}"#;
+    let dir = tempfile::tempdir().unwrap();
+    let answer = r#"{"type":"item.completed","item":{"id":"i","type":"agent_message","text":"答え"}}"#;
+    let mut progress = vec![];
+    let text = fake_codex(dir.path(), &[r#"{"type":"turn.started"}"#, NOTICE, answer, r#"{"type":"turn.completed"}"#], 0).generate(AiMode::WeeklyReport, "x", &mut |p| progress.push(p.message));
+    assert_eq!(text.unwrap(), "答え");
+    assert!(progress.contains(&"Codexへの接続をやり直しています…".to_string()), "{progress:?}");
+    // Without an answer the last error is the reason, whatever the exit code.
+    for code in [0, 1] {
+        let err = fake_codex(dir.path(), &[NOTICE, r#"{"type":"error","message":"boom"}"#], code).generate(AiMode::WeeklyReport, "x", &mut |_| {}).unwrap_err();
+        assert!(err.to_string().contains("boom"), "{err}");
+    }
+    let failed = r#"{"type":"turn.failed","error":{"message":"quota"}}"#;
+    let err = fake_codex(dir.path(), &[NOTICE, failed], 1).generate(AiMode::WeeklyReport, "x", &mut |_| {}).unwrap_err();
+    assert!(err.to_string().contains("quota"), "{err}");
 }
 
 #[test]
