@@ -1,6 +1,6 @@
 //! Time entries: overlap query, create/update/delete with validation.
 use crate::error::{CoreError, Result};
-use crate::model::{Client, EntryPatch, NewEntry, Project, Tag, TagLink, TimeEntry};
+use crate::model::{Client, EntryKind, EntryPatch, NewEntry, Project, Tag, TagLink, TimeEntry};
 use crate::validate::{check_break, check_same_day, check_text, invalid, normalize_tag_ids, snap_to_quarter};
 use crate::{Db, ids, time};
 use chrono::{DateTime, Utc};
@@ -101,11 +101,17 @@ impl Db {
         }
         let start = patch.start.map(snap_to_quarter).unwrap_or(existing.start);
         let end = patch.end.map(snap_to_quarter).unwrap_or(existing.end);
-        check_same_day(start, end)?;
+        let break_minutes = patch.break_minutes.unwrap_or(existing.break_minutes);
+        if existing.kind == EntryKind::Direct && (start, end, break_minutes) != (existing.start, existing.end, existing.break_minutes) {
+            return Err(CoreError::code_msg("direct_times_fixed", "終日の予定の時刻と休憩は変えられません。"));
+        }
+        // Only when the times change: an entry saved with odd times before can still be renamed.
+        if (start, end) != (existing.start, existing.end) {
+            check_span(start, end)?;
+        }
         let project_id = patch.project_id.clone().unwrap_or(existing.project_id.clone());
         let title = patch.title.clone().unwrap_or(existing.title.clone());
         let note = patch.note.clone().unwrap_or(existing.note.clone());
-        let break_minutes = patch.break_minutes.unwrap_or(existing.break_minutes);
         let tx = self.conn_mut().savepoint()?;
         tx.execute(
             r#"UPDATE "TimeEntry" SET projectId = ?2, start = ?3, "end" = ?4, title = ?5, note = ?6, breakMinutes = ?7, updatedAt = ?8 WHERE id = ?1"#,
@@ -191,11 +197,20 @@ pub(crate) fn check_new_entry(input: &NewEntry) -> Result<(DateTime<Utc>, DateTi
     check_text(&input.title, &input.note)?;
     check_break(input.break_minutes)?;
     let (start, end) = (snap_to_quarter(input.start), snap_to_quarter(input.end));
+    check_span(start, end)?;
+    Ok((start, end))
+}
+
+/// The snapped times an entry is saved with, new or changed: within one day, longer than nothing.
+fn check_span(start: DateTime<Utc>, end: DateTime<Utc>) -> Result<()> {
+    if end < start {
+        return Err(invalid("終了は開始より後にしてください。"));
+    }
     check_same_day(start, end)?;
-    if end <= start {
+    if end == start {
         return Err(CoreError::code_msg("invalid_rounded_interval", "15分単位に丸めると長さが0になります。"));
     }
-    Ok((start, end))
+    Ok(())
 }
 
 pub(crate) fn insert_entry(tx: &rusqlite::Connection, input: &NewEntry, start: DateTime<Utc>, end: DateTime<Utc>) -> Result<String> {

@@ -85,6 +85,43 @@ fn create_rejects_cross_day_but_allows_midnight_end() {
     assert_eq!(db.create_entry(brk).unwrap_err().code(), "invalid_input");
 }
 
+/// Changed times are checked like a new entry's, whichever of them is given.
+#[test]
+fn update_checks_the_times_it_saves() {
+    let (_d, mut db) = db();
+    let e = db.create_entry(new_entry(local(12, 10, 0), local(12, 11, 0))).unwrap();
+    let mut code = |start, end| db.update_entry(&e.id, EntryPatch { start, end, ..Default::default() }).map(|_| ()).map_err(|e| e.code().to_string());
+    assert_eq!(code(Some(local(12, 15, 0)), None), Err("invalid_input".into()), "a start after the end");
+    assert_eq!(code(None, Some(local(12, 9, 0))), Err("invalid_input".into()), "an end before the start");
+    assert_eq!(code(Some(local(12, 11, 0)), None), Err("invalid_rounded_interval".into()));
+    assert_eq!(code(Some(local(12, 10, 1)), Some(local(12, 10, 6))), Err("invalid_rounded_interval".into()));
+    assert_eq!(code(None, Some(local(16, 0, 0))), Err("entry_must_be_same_day".into()), "midnight, but days later");
+    let now = db.entry(&e.id).unwrap().unwrap();
+    assert_eq!((now.start, now.end), (e.start, e.end), "nothing was saved");
+    db.update_entry(&e.id, EntryPatch { end: Some(local(13, 0, 0)), ..Default::default() }).expect("24:00 is fine");
+}
+
+/// Entries saved with a zero length before this was checked can still be renamed (and repaired).
+#[test]
+fn an_entry_with_odd_times_can_be_renamed() {
+    let (_d, mut db) = db();
+    let e = db.create_entry(new_entry(local(12, 10, 0), local(12, 11, 0))).unwrap();
+    db.conn().execute(r#"UPDATE "TimeEntry" SET "end" = start"#, []).unwrap();
+    db.update_entry(&e.id, EntryPatch { title: Some(Some("x".into())), ..Default::default() }).unwrap();
+    db.update_entry(&e.id, EntryPatch { end: Some(local(12, 12, 0)), ..Default::default() }).unwrap();
+}
+
+/// 終日 is the day's work hours: its times never move (it could land on another day's leave).
+#[test]
+fn a_direct_entrys_times_are_fixed() {
+    let (_d, mut db) = db();
+    let e = db.set_direct(chrono::NaiveDate::from_ymd_opt(2026, 11, 12).unwrap(), None).unwrap();
+    let err = db.update_entry(&e.id, EntryPatch { start: Some(local(13, 10, 0)), end: Some(local(13, 18, 30)), ..Default::default() }).unwrap_err();
+    assert_eq!(err.code(), "direct_times_fixed");
+    assert_eq!(db.update_entry(&e.id, EntryPatch { break_minutes: Some(0), ..Default::default() }).unwrap_err().code(), "direct_times_fixed");
+    db.update_entry(&e.id, EntryPatch { title: Some(Some("客先".into())), start: Some(e.start), end: Some(e.end), ..Default::default() }).unwrap();
+}
+
 #[test]
 fn update_replaces_tags_and_checks_same_day() {
     let (_d, mut db) = db();
