@@ -37,6 +37,18 @@ pub fn candidate_span(c: &Candidate, day: NaiveDate) -> Option<(i64, i64)> {
     Some((from, (from + (c.end - c.start).num_minutes()).min(DAY_MINUTES)))
 }
 
+/// A line of a candidate's text (`text_xs` at GPUI's own line height), and the space under its letters.
+const LINE: f32 = 12. * 1.618;
+const UNDER_LETTERS: f32 = 3.;
+
+/// Whether the project's line fits under the title without its letters being cut (`open`: 「作業中」
+/// has a line of its own where the duration goes under the title).
+fn project_fits(look: &BlockLook, open: bool) -> bool {
+    let under_title = if look.beside { 0. } else { 15. + if open { LINE } else { 0. } };
+    // The border and the padding above; the letters may use the padding below.
+    5. + look.title_top + LINE + under_title + LINE - UNDER_LETTERS <= look.height - 1.
+}
+
 /// `project`: the one last registered from the candidate's folder, where one is known, else the
 /// one the AI guessed (`guessed`, shown with 「？」).
 pub fn render_candidate(p: Palette, c: &Candidate, project: Option<&Project>, guessed: bool, look: BlockLook) -> Stateful<Div> {
@@ -109,8 +121,9 @@ pub fn render_candidate(p: Palette, c: &Candidate, project: Option<&Project>, gu
                         .when(open, |d| d.child(div().debug_selector(sel("open")).flex_shrink_0().text_color(p.text_muted).child("作業中")))
                         .child(div().debug_selector(sel("duration")).flex_shrink_0().text_size(px(11.)).line_height(px(15.)).font_family(MONO).text_color(p.text_muted).child(duration)),
                 )
-                // The project it will be registered to unless changed, with its colour as on entries.
-                .when_some(project, |d, pr| {
+                // The project it will be registered to unless changed, with its colour as on entries
+                // (left out where it would be cut).
+                .when_some(project.filter(|_| project_fits(&look, open)), |d, pr| {
                     d.child(
                         div()
                             .debug_selector(sel("project"))
@@ -125,4 +138,21 @@ pub fn render_candidate(p: Palette, c: &Candidate, project: Option<&Project>, gu
                     )
                 }),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::persist::DurationStyle;
+
+    #[test]
+    fn the_project_is_left_out_where_it_would_be_cut() {
+        let fits = |height: f32, title_top: f32, beside: bool| project_fits(&BlockLook { style: DurationStyle::Decimal, height, title_top, beside }, false);
+        // At the smallest zoom: an hour is 43px, 45 minutes 31px.
+        assert!(fits(43., 0., true));
+        assert!(!fits(31., 0., true));
+        assert!(!fits(43., 0., false), "the duration has taken the line");
+        assert!(!fits(43., 6., true), "the title is pushed down");
+        assert!(fits(55., 0., true));
+    }
 }
