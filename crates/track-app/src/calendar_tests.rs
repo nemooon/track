@@ -295,6 +295,55 @@ fn edit_dialog_saves_changes(cx: &mut TestAppContext) {
     assert_eq!(app.read_with(cx, |a, cx| a.calendar.read(cx).editing.clone()), None);
 }
 
+fn open_entry_a(cx: &mut gpui::VisualTestContext) {
+    let position = cx.debug_bounds("entry-a").expect("entry block").center();
+    cx.simulate_mouse_move(position, None, Modifiers::none());
+    cx.simulate_event(gpui::MouseDownEvent { button: MouseButton::Left, position, modifiers: Modifiers::none(), click_count: 2, first_mouse: false });
+    cx.simulate_event(gpui::MouseUpEvent { button: MouseButton::Left, position, modifiers: Modifiers::none(), click_count: 2 });
+}
+
+/// Alpha's own tag (定例) goes on an entry with the project, and off again with it; a tag chosen
+/// by hand stays.
+#[gpui::test]
+fn moving_an_entry_to_another_project_drops_the_old_ones_own_tags(cx: &mut TestAppContext) {
+    let (app, cx, f) = setup(cx);
+    let tag = f.db().create_tag("調査", "#64748b").unwrap();
+    f.db().update_entry("a", track_core::model::EntryPatch { tag_ids: Some(vec!["t1".into(), tag.clone()]), ..Default::default() }).unwrap();
+    app.update(cx, |a, cx| a.calendar.update(cx, |c, cx| c.reload(cx)));
+    wait_io(cx);
+    let tags = |f: &Fixture| stored(f, "a").unwrap().tags.into_iter().map(|t| t.tag_id).collect::<Vec<_>>();
+    // Saved under the same project, both stay.
+    open_entry_a(cx);
+    click(cx, "edit-save");
+    wait_io(cx);
+    assert_eq!(tags(&f).len(), 2);
+    open_entry_a(cx);
+    click(cx, "edit-project-button");
+    click(cx, "project-p2");
+    click(cx, "edit-save");
+    wait_io(cx);
+    assert_eq!(stored(&f, "a").unwrap().project_id.as_deref(), Some("p2"));
+    assert_eq!(tags(&f), vec![tag]);
+}
+
+/// The project list leaves archived projects out, but an entry of one still says which it is and
+/// keeps that project's own tag.
+#[gpui::test]
+fn an_entry_of_an_archived_project_still_shows_it(cx: &mut TestAppContext) {
+    let (app, cx, f) = setup(cx);
+    f.db().update_entry("a", track_core::model::EntryPatch { tag_ids: Some(vec!["t1".into()]), ..Default::default() }).unwrap();
+    f.db().update_project("p1", track_core::model::ProjectPatch { archived: Some(true), ..Default::default() }).unwrap();
+    app.update(cx, |a, cx| a.state.update(cx, |s, cx| s.refresh_all(cx)));
+    wait_io(cx);
+    open_entry_a(cx);
+    let form = app.read_with(cx, |a, cx| a.calendar.read(cx).edit_form.clone()).expect("the open form");
+    assert_eq!(form.read_with(cx, |f, _| f.project_label()), "Acme / Alpha");
+    click(cx, "edit-save");
+    wait_io(cx);
+    let e = stored(&f, "a").unwrap();
+    assert_eq!((e.project_id.as_deref(), e.tags.len()), (Some("p1"), 1));
+}
+
 #[gpui::test]
 fn changing_period_mid_drag_cancels_instead_of_saving_elsewhere(cx: &mut TestAppContext) {
     let (app, cx, f) = setup(cx);
@@ -1925,6 +1974,28 @@ fn name_with_ai_saves_for_a_saved_candidate(cx: &mut TestAppContext) {
     assert_eq!(names_stored(&f), 1);
     let shown = app.read_with(cx, |a, cx| a.state.read(cx).candidates[0].name.clone());
     assert_eq!(shown.map(|n| n.title), Some("設計の見直し".to_string()), "the block shows it too");
+}
+
+/// The AI's name stays with the candidate, so only what was typed by hand is asked about.
+#[gpui::test]
+fn closing_a_candidate_asks_only_about_what_was_typed(cx: &mut TestAppContext) {
+    let (app, cx, _f, id) = setup_with_logged_candidate(cx, ANSWER);
+    press(cx, format!("candidate-{id}"));
+    wait_io(cx);
+    click(cx, "candidate-name-with-ai");
+    wait_io(cx);
+    let is_open = |cx: &mut gpui::VisualTestContext| app.read_with(cx, |a, cx| a.calendar.read(cx).candidate_form.is_some());
+    cx.simulate_keystrokes("escape");
+    assert!(!is_open(cx), "the name alone is not lost");
+    wait_io(cx);
+    press(cx, format!("candidate-{id}"));
+    wait_io(cx);
+    assert_eq!(form_text(&app, cx).0, "設計の見直し");
+    cx.simulate_input("題");
+    cx.simulate_keystrokes("escape");
+    assert!(is_open(cx) && cx.debug_bounds("edit-leave-popover").is_some());
+    click(cx, "edit-leave-confirm");
+    assert!(!is_open(cx));
 }
 
 #[gpui::test]

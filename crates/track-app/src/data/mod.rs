@@ -352,6 +352,10 @@ impl DataClient {
         self.call("update_project", move |db| db.update_project(&id, patch))
     }
 
+    pub fn recent_projects(&self, limit: usize) -> impl Future<Output = DataResult<Vec<String>>> + Send + 'static {
+        self.call("recent_projects", move |db| db.recent_projects(limit))
+    }
+
     pub fn projects_with_entries(&self) -> impl Future<Output = DataResult<Vec<String>>> + Send + 'static {
         self.call("projects_with_entries", |db| db.projects_with_entries())
     }

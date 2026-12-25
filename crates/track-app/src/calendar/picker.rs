@@ -1,11 +1,11 @@
 //! ProjectPickerPopover (create flow) and the shared project list used by the edit dialog.
 use track_core::model::{Project, Tag};
 use crate::data::DataClient;
-use crate::core::picking::{filter_projects, locked_tag_ids, merged_tag_ids, title_suggestions};
+use crate::core::picking::{RECENT_HEADING, RECENT_PROJECTS, locked_tag_ids, merged_tag_ids, project_sections, title_suggestions};
 use crate::ui::theme::*;
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement,
-    IntoElement, KeyDownEvent, ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, Window, div,
+    IntoElement, KeyDownEvent, ParentElement, Render, ScrollHandle, StatefulInteractiveElement, Styled, Subscription, Window, div,
     prelude::FluentBuilder, px,
 };
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
@@ -36,6 +36,7 @@ pub struct ProjectPicker {
     tags: Vec<Tag>,
     api: DataClient,
     picked: Option<Picked>,
+    list: ProjectList,
     query: Entity<InputState>,
     title: Entity<InputState>,
     note: Entity<TextareaState>,
@@ -55,7 +56,13 @@ impl ProjectPicker {
         let title = cx.new(|cx| InputState::new(window, cx).placeholder("タイトル（例: 定例ミーティング）"));
         let note = cx.new(|cx| TextareaState::new(window, cx).placeholder("メモ（任意）").rows(2));
         let subs = vec![
-            cx.subscribe(&query, |_, _, _: &InputEvent, cx| cx.notify()),
+            cx.subscribe(&query, |this, query, ev: &InputEvent, cx| {
+                if let InputEvent::Change = ev {
+                    let q = query.read(cx).value();
+                    this.list.typed(&this.projects, &q);
+                }
+                cx.notify();
+            }),
             cx.subscribe_in(&title, window, |this, _, ev: &InputEvent, _, cx| match ev {
                 InputEvent::Change => {
                     this.show_suggestions = true;
@@ -72,11 +79,13 @@ impl ProjectPicker {
             }),
         ];
         query.update(cx, |s, cx| s.focus(window, cx));
+        ProjectList::load_recent(&api, |this: &mut Self| &mut this.list, cx);
         Self {
             projects,
             tags,
             api,
             picked: None,
+            list: ProjectList::default(),
             query,
             title,
             note,
@@ -140,6 +149,23 @@ impl ProjectPicker {
         cx.notify();
     }
 
+    /// ↑↓ and Enter in the project search.
+    fn on_query_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.query.update(cx, |s, cx| s.marked_text_range(window, cx)).is_some() {
+            return;
+        }
+        let q = self.query.read(cx).value();
+        match self.list.key(ev, &self.projects, &q) {
+            ListKey::Ignored => return,
+            ListKey::Moved => cx.notify(),
+            ListKey::Pick(id) => {
+                let project = id.and_then(|id| self.projects.iter().find(|p| p.id == id).cloned());
+                self.pick(project.as_ref(), window, cx);
+            }
+        }
+        cx.stop_propagation();
+    }
+
     /// Runs before the text field handles the key (capture phase). Ignored during IME composition.
     fn on_title_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let composing = self.title.update(cx, |s, cx| s.marked_text_range(window, cx)).is_some();
@@ -199,15 +225,92 @@ impl ProjectPicker {
     }
 }
 
+/// What the project list keeps between draws, in the picker and the edit dialog alike.
+#[derive(Default)]
+pub struct ProjectList {
+    /// Recently used projects, newest first (read once, when the list is made).
+    recent: Vec<String>,
+    /// The highlighted row, counted from the top (「プロジェクトなし」 is the last).
+    active: Option<usize>,
+    scroll: ScrollHandle,
+}
+
+/// What a key in the search field did.
+pub enum ListKey {
+    Ignored,
+    Moved,
+    Pick(Option<String>),
+}
+
+impl ProjectList {
+    /// Reads the recently used projects into the list `of` picks out of the view.
+    pub fn load_recent<V: 'static>(api: &DataClient, of: fn(&mut V) -> &mut ProjectList, cx: &mut Context<V>) {
+        let fut = api.recent_projects(RECENT_PROJECTS);
+        cx.spawn(async move |this, cx| {
+            // Without them the list is only longer to go through.
+            let Ok(recent) = fut.await else { return };
+            let _ = this.update(cx, |this, cx| {
+                of(this).recent = recent;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Something was typed: the first match is highlighted, so Enter takes it.
+    pub fn typed(&mut self, projects: &[Project], query: &str) {
+        self.active = (!query.is_empty() && !project_sections(projects, &self.recent, query).is_empty()).then_some(0);
+        self.scroll.set_offset(Default::default());
+    }
+
+    /// The rows from the top: each project's id, then `None` for 「プロジェクトなし」.
+    fn rows(&self, projects: &[Project], query: &str) -> Vec<Option<String>> {
+        project_sections(projects, &self.recent, query).iter().flat_map(|(_, ps)| ps).map(|p| Some(p.id.clone())).chain([None]).collect()
+    }
+
+    /// ↑↓ move the highlight (round the ends), Enter picks it. Ask only outside IME composition.
+    pub fn key(&mut self, ev: &KeyDownEvent, projects: &[Project], query: &str) -> ListKey {
+        let ks = &ev.keystroke;
+        if ks.modifiers.modified() {
+            return ListKey::Ignored;
+        }
+        let rows = self.rows(projects, query);
+        let last = rows.len() - 1;
+        self.active = match ks.key.as_str() {
+            "down" => Some(self.active.map_or(0, |i| if i < last { i + 1 } else { 0 })),
+            "up" => Some(self.active.map_or(last, |i| if i > 0 { i - 1 } else { last })),
+            "enter" => return self.active.and_then(|i| rows.get(i).cloned()).map_or(ListKey::Ignored, ListKey::Pick),
+            _ => return ListKey::Ignored,
+        };
+        // Headings and rows are the scrolled element's children in one line.
+        let mut child = self.active.unwrap_or(0);
+        let mut seen = 0;
+        for (i, (_, ps)) in project_sections(projects, &self.recent, query).iter().enumerate() {
+            child = self.active.unwrap_or(0) + i + 1;
+            seen += ps.len();
+            if self.active.unwrap_or(0) < seen {
+                break;
+            }
+        }
+        self.scroll.scroll_to_item(child);
+        ListKey::Moved
+    }
+}
+
 /// Client-grouped project list with a trailing 「プロジェクトなし」 row (ProjectPickerPopover /
-/// ProjectSelectPopover).
-pub fn project_list<V: 'static>(projects: &[Project], query: &str, on_pick: PickFn<V>, cx: &mut Context<V>) -> AnyElement {
+/// ProjectSelectPopover). `of` picks the list out of the view.
+pub fn project_list<V: 'static>(list: &ProjectList, of: fn(&mut V) -> &mut ProjectList, projects: &[Project], query: &str, on_pick: PickFn<V>, cx: &mut Context<V>) -> AnyElement {
     let p = palette(cx);
-    let groups = filter_projects(projects, query);
-    let row = |id: gpui::SharedString, color: gpui::Hsla, label: String| {
+    let sections = project_sections(projects, &list.recent, query);
+    let row = |index: usize, id: String, color: gpui::Hsla, label: String, pick: Option<String>, cx: &mut Context<V>| {
+        let on_pick = on_pick.clone();
+        let selector = id.clone();
+        let active = list.active == Some(index);
         div()
-            .id(id)
+            .id(gpui::SharedString::from(id))
+            .debug_selector(move || selector.clone())
             .flex()
+            .flex_shrink_0()
             .w_full()
             .items_center()
             .gap_2()
@@ -215,46 +318,55 @@ pub fn project_list<V: 'static>(projects: &[Project], query: &str, on_pick: Pick
             .py(px(6.))
             .text_sm()
             .cursor_pointer()
-            .hover(|s| s.bg(p.hover))
+            .when(active, |d| d.bg(p.selected).child(div().absolute().debug_selector(|| "project-active".into())))
+            // The mouse moves the same highlight.
+            .on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                if *over {
+                    of(this).active = Some(index);
+                    cx.notify();
+                }
+            }))
             .child(div().size(px(10.)).flex_shrink_0().rounded_full().bg(color))
             .child(label)
+            .on_click(cx.listener(move |this, _, w, cx| on_pick(this, pick.clone(), w, cx)))
     };
+    let mut items: Vec<AnyElement> = Vec::new();
+    let mut index = 0;
+    for (heading, ps) in &sections {
+        items.push(div().flex_shrink_0().px_3().pb_1().pt_2().text_size(px(10.)).font_weight(FontWeight::MEDIUM).text_color(p.text_faint).child(heading.to_uppercase()).into_any_element());
+        let recent = heading == RECENT_HEADING;
+        for proj in ps {
+            // Away from its client's heading, a project says whose it is.
+            let client = recent.then(|| div().ml_auto().flex_shrink_0().text_xs().text_color(p.text_faint).child(proj.client.name.clone()));
+            let id = format!("{}-{}", if recent { "project-recent" } else { "project" }, proj.id);
+            items.push(row(index, id, hex(&proj.color).into(), proj.name.clone(), Some(proj.id.clone()), cx).children(client).into_any_element());
+            index += 1;
+        }
+    }
     div()
         .id("project-list")
+        .debug_selector(|| "project-list".into())
+        .flex()
+        .flex_col()
         .max_h(px(320.))
         .overflow_y_scroll()
+        .track_scroll(&list.scroll)
         .py_1()
-        .when(groups.is_empty(), |d| d.child(div().px_3().py_4().flex().justify_center().text_xs().text_color(p.text_faint).child("プロジェクトがありません")))
-        .children(groups.into_iter().map(|(client, ps)| {
-            div()
-                .child(div().px_3().pb_1().pt_2().text_size(px(10.)).font_weight(FontWeight::MEDIUM).text_color(p.text_faint).child(client.to_uppercase()))
-                .children(ps.into_iter().map(|proj| {
-                    let pid = proj.id.clone();
-                    let on_pick = on_pick.clone();
-                    row(format!("pick-project-{}", proj.id).into(), hex(&proj.color).into(), proj.name.clone())
-                        .debug_selector({
-                            let pid = pid.clone();
-                            move || format!("project-{pid}")
-                        })
-                        .on_click(cx.listener(move |this, _, w, cx| on_pick(this, Some(pid.clone()), w, cx)))
-                }))
-        }))
-        .child({
-            let on_pick = on_pick.clone();
-            row("pick-project-none".into(), p.text_faint, "プロジェクトなし".into())
-                .mt_1()
-                .border_t_1()
-                .border_color(p.border)
-                .text_color(p.text_muted)
-                .debug_selector(|| "project-none".into())
-                .on_click(cx.listener(move |this, _, w, cx| on_pick(this, None, w, cx)))
-        })
+        .when(sections.is_empty(), |d| d.child(div().px_3().py_4().flex().justify_center().text_xs().text_color(p.text_faint).child("プロジェクトがありません")))
+        .children(items)
+        .child(row(index, "project-none".into(), p.text_faint, "プロジェクトなし".into(), None, cx).mt_1().border_t_1().border_color(p.border).text_color(p.text_muted))
         .into_any_element()
 }
 
+/// A tag. One that comes with the project (`locked`) is on for good: a pin says so.
 pub fn tag_chip(p: Palette, id: gpui::SharedString, tag: &Tag, active: bool, locked: bool) -> gpui::Stateful<gpui::Div> {
+    let selector = id.clone();
     div()
         .id(id)
+        .debug_selector(move || selector.to_string())
+        .flex()
+        .items_center()
+        .gap_1()
         .rounded_full()
         .border_1()
         .px_2()
@@ -267,7 +379,15 @@ pub fn tag_chip(p: Palette, id: gpui::SharedString, tag: &Tag, active: bool, loc
                 d.border_color(p.border).bg(p.bg).text_color(p.text_muted).hover(|s| s.bg(p.hover))
             }
         })
-        .map(|d| if locked { d.cursor_default() } else { d.cursor_pointer() })
+        .map(|d| {
+            if locked {
+                d.cursor_default()
+                    .child(crate::ui::icons::pin().size(px(10.)))
+                    .tooltip(|window, cx| gpui_component::tooltip::Tooltip::new("プロジェクトに固定されたタグ").build(window, cx))
+            } else {
+                d.cursor_pointer()
+            }
+        })
         .child(tag.name.clone())
 }
 
@@ -306,8 +426,14 @@ impl Render for ProjectPicker {
                 this.pick(p.as_ref(), w, cx);
             });
             return shell
-                .child(div().border_b_1().border_color(p.border).child(Input::new(&self.query).appearance(false).px_3().py_2()))
-                .child(project_list(&projects, &q, on_pick, cx));
+                .child(
+                    div()
+                        .border_b_1()
+                        .border_color(p.border)
+                        .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, w, cx| this.on_query_key(ev, w, cx)))
+                        .child(Input::new(&self.query).appearance(false).px_3().py_2()),
+                )
+                .child(project_list(&self.list, |this| &mut this.list, &projects, &q, on_pick, cx));
         };
         let matches = self.matches(cx);
         let visible = self.show_suggestions && !matches.is_empty();

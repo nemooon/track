@@ -140,3 +140,17 @@ fn tag_usage_counts_projects_and_entries_per_tag() {
     assert_eq!(get(&red), Some((1, 2)));
     assert_eq!(get(&blue), Some((0, 0)), "unused tags are listed too");
 }
+
+#[test]
+fn recent_projects_follow_the_newest_entries() {
+    let (_d, mut db) = db();
+    let client = db.create_client("C").unwrap();
+    let ids: Vec<String> = ["A", "B", "C", "D"].iter().map(|n| db.create_project(&client, n, "#000000").unwrap()).collect();
+    for (day, project) in [(1, 0), (2, 1), (3, 2), (4, 0)] {
+        db.create_entry(NewEntry { project_id: Some(ids[project].clone()), start: local(day, 10, 0), end: local(day, 11, 0), ..Default::default() }).unwrap();
+    }
+    assert_eq!(db.recent_projects(3).unwrap(), vec![ids[0].clone(), ids[2].clone(), ids[1].clone()]);
+    assert_eq!(db.recent_projects(1).unwrap(), vec![ids[0].clone()]);
+    db.update_project(&ids[2], ProjectPatch { archived: Some(true), ..Default::default() }).unwrap();
+    assert_eq!(db.recent_projects(3).unwrap(), vec![ids[0].clone(), ids[1].clone()], "archived ones are left out");
+}
