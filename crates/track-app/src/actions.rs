@@ -46,6 +46,7 @@ pub fn bind_keys(cx: &mut App) {
         key("secondary-shift-z", gpui_component::input::Redo, Some("Calendar"), cx),
     ];
     cx.bind_keys(keys);
+    cx.bind_keys(crate::calendar::edit_dialog_keys(mac_keys()));
     cx.on_action(|_: &ReportIssue, cx| cx.open_url(&issue_url(env!("CARGO_PKG_VERSION"), "ブラウザ版デモ")));
 }
 
