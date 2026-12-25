@@ -185,10 +185,16 @@ impl Db {
     /// Replaces `track.db` with `path`: validate, save the current DB to `safety_dir` (abort if
     /// that fails), swap the file in, migrate and reopen. `self` is the reopened DB afterwards.
     pub fn restore(&mut self, path: &Path, safety_dir: &Path, dev_root: &Path) -> Result<RestoreResult> {
-        self.ensure_writable()?;
+        // Allowed on a DB newer than this Track too: going back to an older backup is the way out.
         dev_guard_dir(path, dev_root)?;
         dev_guard_dir(safety_dir, dev_root)?;
         let counts = validate_snapshot(path).map_err(|reason| CoreError::with_details("invalid_snapshot", reason.clone(), serde_json::json!({ "reason": reason })))?;
+        // It would open read-only, with no way to record anything.
+        let snapshot = rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        if crate::migrate::has_unknown(&snapshot)? {
+            return Err(CoreError::code_msg("snapshot_too_new", "新しいバージョンの Track で作られたバックアップです。Track を更新してから復元してください。"));
+        }
+        drop(snapshot);
         let safety = self.snapshot(safety_dir, false, dev_root)?;
         let target = self.path.clone();
         let data_dir = target.parent().map(Path::to_path_buf).unwrap_or_default();

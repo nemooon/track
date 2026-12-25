@@ -32,6 +32,16 @@ pub struct MigrationState {
     pub unknown: Vec<String>,
 }
 
+/// Whether the DB has migrations this binary does not know (it was made by a newer Track).
+pub fn has_unknown(conn: &Connection) -> Result<bool> {
+    let table: i64 = conn.query_row(r#"SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = '_local_migrations'"#, [], |r| r.get(0))?;
+    if table == 0 {
+        return Ok(false);
+    }
+    let names: Vec<String> = conn.prepare(r#"SELECT name FROM "_local_migrations""#)?.query_map([], |r| r.get(0))?.collect::<std::result::Result<_, _>>()?;
+    Ok(names.iter().any(|n| !MIGRATIONS.iter().any(|(m, _)| m == n)))
+}
+
 pub fn run(conn: &Connection) -> Result<MigrationState> {
     conn.execute_batch(
         r#"PRAGMA foreign_keys = OFF;

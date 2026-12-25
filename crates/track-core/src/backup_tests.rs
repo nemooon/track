@@ -110,6 +110,31 @@ fn restore_replaces_and_reopens() {
     assert_eq!(titles(&db).len(), 2);
 }
 
+/// Marks the DB file as one a newer Track has migrated.
+fn mark_newer(path: &std::path::Path) {
+    rusqlite::Connection::open(path).unwrap().execute(r#"INSERT INTO "_local_migrations"(name) VALUES ('9999_future.sql')"#, []).unwrap();
+}
+
+/// A newer Track's backup is refused before anything changes; on a DB that is already newer (it
+/// opens read-only) an older backup can be restored.
+#[test]
+fn a_newer_tracks_backup_is_refused_and_an_older_one_is_the_way_back() {
+    let (root, mut db, dir) = setup();
+    add(&mut db, "いま");
+    let newer = db.snapshot(&dir, false, root.path()).unwrap();
+    mark_newer(&newer.path);
+    assert_eq!(db.restore(&newer.path, &dir, root.path()).unwrap_err().code(), "snapshot_too_new");
+    add(&mut db, "書ける");
+    let old = db.snapshot(&dir, false, root.path()).unwrap();
+    mark_newer(&root.path().join("data/track.db"));
+    drop(db);
+    let mut db = Db::open(&root.path().join("data")).unwrap();
+    assert!(db.read_only);
+    db.restore(&old.path, &dir, root.path()).unwrap();
+    assert!(!db.read_only);
+    assert_eq!(titles(&db), vec!["いま".to_string(), "書ける".to_string()]);
+}
+
 #[cfg(unix)]
 #[test]
 fn restore_aborts_when_safety_backup_fails() {
