@@ -64,12 +64,33 @@ pub fn block_duration(entry: &TimeEntry, style: DurationStyle) -> String {
     if entry.kind == track_core::model::EntryKind::Direct { worked } else { format!("{worked}{}", break_label(entry.break_minutes, style)) }
 }
 
-/// How a block is drawn: the duration style, how far its title is pushed down to stay in view,
-/// and whether the duration fits beside the title.
+/// How a block is drawn: the duration style, its height, how far its title is pushed down to stay
+/// in view, and whether the duration fits beside the title.
 pub struct BlockLook {
     pub style: DurationStyle,
+    pub height: f32,
     pub title_top: f32,
     pub beside: bool,
+}
+
+/// The height of the title's line (the duration has the same).
+const TITLE_LINE: f32 = 15.;
+const PROJECT_LINE: f32 = 14.;
+const TAG_LINE: f32 = 13.;
+/// Above each line of tags.
+const TAG_GAP: f32 = 2.;
+
+/// Which lines fit whole under the title: the project's, and how many lines of tags. A line that
+/// does not fit is left out rather than cut; the tags come before the project, whose colour the
+/// block has.
+fn lines_under_title(look: &BlockLook, has_tags: bool) -> (bool, usize) {
+    // Inside the border and the padding, under the title (and the duration, when it is below).
+    let room = look.height - 10. - look.title_top - if look.beside { TITLE_LINE } else { TITLE_LINE * 2. };
+    let tag_row = TAG_GAP + TAG_LINE;
+    let tags = has_tags && room >= tag_row;
+    let project = room - (if tags { tag_row } else { 0. }) >= PROJECT_LINE;
+    let tag_rows = if tags { ((room - if project { PROJECT_LINE } else { 0. }) / tag_row) as usize } else { 0 };
+    (project, tag_rows)
 }
 
 pub fn render_block(p: Palette, entry: &TimeEntry, selected: bool, ghost: bool, hovered_id: &str, look: BlockLook) -> Stateful<Div> {
@@ -88,6 +109,7 @@ pub fn render_block(p: Palette, entry: &TimeEntry, selected: bool, ghost: bool, 
     let direct = entry.kind == track_core::model::EntryKind::Direct;
     let project_name = entry.project.as_ref().map(|p| p.name.clone()).unwrap_or_else(|| "プロジェクトなし".into());
     let title = entry.title.clone().filter(|t| !t.is_empty());
+    let (show_project, tag_rows) = lines_under_title(&look, !entry.tags.is_empty());
     let mut shadows = vec![];
     if selected {
         shadows.push(BoxShadow { color: with_alpha(accent, 0.22), offset: point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(2.), inset: false });
@@ -125,10 +147,10 @@ pub fn render_block(p: Palette, entry: &TimeEntry, selected: bool, ghost: bool, 
                 move || format!("entry-{id}-{part}")
             };
             // Title with its duration at the right end, then project and tags, left-aligned. Short
-            // entries show as many lines as fit (a 15-minute one shows the title line).
+            // entries show the lines that fit whole (a 15-minute one shows the title line).
             // A long block scrolled past its top keeps its title in view (pushed down by title_top);
             // a narrow one puts the duration under the title so the title keeps the width.
-            let duration = div().debug_selector(sel("duration")).flex_shrink_0().text_size(px(11.)).line_height(px(15.)).font_family(MONO).text_color(p.text_muted).child(dur);
+            let duration = div().debug_selector(sel("duration")).flex_shrink_0().text_size(px(11.)).line_height(px(TITLE_LINE)).font_family(MONO).text_color(p.text_muted).child(dur);
             // Beside the duration the title takes the row's free width; stacked, it keeps its line
             // (a grow in a column would squeeze it to nothing in a short block).
             let title_el = div()
@@ -138,7 +160,7 @@ pub fn render_block(p: Palette, entry: &TimeEntry, selected: bool, ghost: bool, 
                 .when(look.beside, |d| d.flex_1())
                 .truncate()
                 .font_weight(FontWeight::SEMIBOLD)
-                .line_height(px(15.))
+                .line_height(px(TITLE_LINE))
                 .child(title.clone().unwrap_or(project_name.clone()));
             div()
                 .flex()
@@ -153,20 +175,25 @@ pub fn render_block(p: Palette, entry: &TimeEntry, selected: bool, ghost: bool, 
                         d.child(title_el).child(duration)
                     }
                 })
-                .when(title.is_some(), |d| {
-                    d.child(div().debug_selector(sel("project")).truncate().text_size(px(11.)).line_height(px(14.)).text_color(p.text_muted).child(project_name.clone()))
+                .when(title.is_some() && show_project, |d| {
+                    d.child(div().debug_selector(sel("project")).truncate().text_size(px(11.)).line_height(px(PROJECT_LINE)).text_color(p.text_muted).child(project_name.clone()))
                 })
-                .when(!entry.tags.is_empty(), |d| {
+                .when(tag_rows > 0, |d| {
                     d.child(
                         div()
-                            .mt(px(2.))
+                            .debug_selector(sel("tags"))
+                            .mt(px(TAG_GAP))
+                            // Tags wrapped past the last whole line are left out too.
+                            .max_h(px(tag_rows as f32 * (TAG_GAP + TAG_LINE) - TAG_GAP))
+                            .overflow_hidden()
+                            .flex_shrink_0()
                             .flex()
                             .flex_wrap()
                             .items_center()
                             .gap_x(px(6.))
-                            .gap_y(px(2.))
+                            .gap_y(px(TAG_GAP))
                             .text_size(px(10.))
-                            .line_height(px(13.))
+                            .line_height(px(TAG_LINE))
                             .text_color(p.text_muted)
                             .children(entry.tags.iter().map(|t| {
                                 div()
@@ -202,6 +229,21 @@ mod tests {
         assert_eq!(sticky_title_offset(100., 300., 50.), 0., "block top visible");
         assert_eq!(sticky_title_offset(100., 300., 180.), 80., "scrolled into the block");
         assert_eq!(sticky_title_offset(100., 300., 390.), 300. - TITLE_ROW, "never below the block");
+    }
+
+    #[test]
+    fn only_whole_lines_show_under_the_title() {
+        let lines = |height: f32, title_top: f32, beside: bool, tags: bool| {
+            lines_under_title(&BlockLook { style: DurationStyle::Decimal, height, title_top, beside }, tags)
+        };
+        // An hour at the smallest zoom is 43px: one line fits under the title, the tags' if it has any.
+        assert_eq!(lines(43., 0., true, true), (false, 1));
+        assert_eq!(lines(43., 0., true, false), (true, 0));
+        assert_eq!(lines(43., 0., false, true), (false, 0), "the duration has taken that line");
+        assert_eq!(lines(55., 0., true, true), (true, 1), "half an hour at the default zoom");
+        assert_eq!(lines(55., 12., true, true), (false, 1), "the title is pushed down");
+        assert_eq!(lines(25., 0., true, true), (false, 0));
+        assert_eq!(lines(84., 0., true, true), (true, 3), "wrapped tags fill the rest");
     }
 
     #[test]

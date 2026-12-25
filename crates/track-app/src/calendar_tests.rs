@@ -473,6 +473,55 @@ fn a_narrow_short_block_still_shows_its_title(cx: &mut TestAppContext) {
     assert!(title.size.height >= px(10.), "{:?}", title.size);
 }
 
+/// A line under the title that does not fit is left out, never cut (`entry-…-project` used to be
+/// squeezed to its letters' tops), at every zoom and however far the calendar is scrolled.
+#[gpui::test]
+fn lines_under_a_title_are_whole_or_left_out(cx: &mut TestAppContext) {
+    let (app, cx, f) = setup(cx);
+    // Wednesday, one under another: 15 minutes to 2 hours, all with a tag.
+    let ids = [("w15", "entry-w15", 9, 15), ("w30", "entry-w30", 10, 30), ("w45", "entry-w45", 11, 45), ("w60", "entry-w60", 12, 60), ("w90", "entry-w90", 13, 90), ("w120", "entry-w120", 15, 120)];
+    for (id, _, hour, minutes) in ids {
+        insert_entry(&f.db(), id, at(11, hour, 0), at(11, hour, 0) + chrono::Duration::minutes(minutes), Some("p1"), "作業");
+        f.db().conn().execute(r#"INSERT INTO "TagOnEntry"(id, tagId, entryId) VALUES ('l-' || ?1, 't1', ?1)"#, [id]).unwrap();
+    }
+    app.update(cx, |a, cx| a.calendar.update(cx, |c, cx| c.reload(cx)));
+    wait_io(cx);
+    let bounds = |cx: &mut gpui::VisualTestContext, s: String| cx.debug_bounds(Box::leak(s.into_boxed_str()));
+    for zoom in 0..crate::core::geometry::ZOOM_LEVELS.len() {
+        app.update(cx, |a, cx| a.state.update(cx, |s, _| s.update_persist(|p| p.zoom_index = zoom)));
+        // From the morning, then a little further each time, so titles are pushed down in their blocks.
+        for scrolled in (0..180).step_by(7) {
+            app.update(cx, |a, cx| {
+                a.calendar.update(cx, |c, cx| {
+                    c.pin_daytime_scroll(cx);
+                    c.scroll_down(px(scrolled as f32));
+                    cx.notify();
+                })
+            });
+            cx.run_until_parked();
+            for (id, block, _, minutes) in ids {
+                let Some(b) = cx.debug_bounds(block) else { continue };
+                for (part, height) in [("project", 14.), ("tags", 13.)] {
+                    let Some(line) = bounds(cx, format!("{block}-{part}")) else { continue };
+                    assert!((line.size.height - px(height)).abs() <= px(1.), "{id}, zoom {zoom}, scrolled {scrolled}: {part} is cut to {:?}", line.size.height);
+                    assert!(line.bottom() <= b.bottom(), "{id}, zoom {zoom}, scrolled {scrolled}: {part} runs out of its block");
+                }
+                if scrolled > 0 {
+                    continue;
+                }
+                let shown = |cx: &mut gpui::VisualTestContext, part: &str| bounds(cx, format!("{block}-{part}")).is_some();
+                if zoom == 0 && minutes == 60 {
+                    assert!(shown(cx, "tags"), "the tag has the one line there is");
+                    assert!(!shown(cx, "project"), "no strip of the project's name");
+                }
+                if zoom > 0 && minutes >= 30 {
+                    assert!(shown(cx, "project") && shown(cx, "tags"), "{id}, zoom {zoom}: room for all the lines");
+                }
+            }
+        }
+    }
+}
+
 fn click_id(cx: &mut gpui::VisualTestContext, id: String) {
     let sel: &'static str = Box::leak(id.into_boxed_str());
     let b = cx.debug_bounds(sel).unwrap_or_else(|| panic!("{sel} not rendered"));
