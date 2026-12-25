@@ -29,20 +29,11 @@ start() { # window size, page, zoom
 }
 stop() { kill $app; wait $app 2>/dev/null; sleep 1; }
 
-start 1440x900 calendar 1
-screencapture -x "$out/screen.png"
-shot hero
-/tmp/ui click 1020 760; /tmp/ui out; sleep 1.5
-for i in 1 2 3 4; do shot name-$i; sleep .3; done
-stop
+# #91 の確認: 縮めた表示の候補と登録後だけを撮る。
 start 1458x639 calendar 0
 /tmp/ui scroll 700 400 3000; sleep .5; /tmp/ui scroll 700 400 -590; sleep .5; /tmp/ui move 700 632; sleep .3; /tmp/ui out; sleep 1
 shot candidates
 /tmp/ui click 1369 69; sleep 1; shot register-popover
 /tmp/ui click 1408 153; /tmp/ui move 700 632; sleep .3; /tmp/ui out; sleep 4; shot registered
-stop
-start 1440x900 reports 1
-shot reports
-/tmp/ui click ${WEEKLY:-1160 323}; /tmp/ui out; sleep 4; shot weekly
 stop
 tail -20 "$out/app.log"
