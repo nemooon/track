@@ -1,0 +1,6 @@
+display 1 main=1 bounds=0,0 1024x768 pixels=1024x768
+apply=1 id=2
+configure=0 picked=0
+display 2 main=1 bounds=0,0 1920x1200 pixels=0x0
+display 1 main=0 bounds=1920,0 1920x1080 pixels=1920x1080
+ready
