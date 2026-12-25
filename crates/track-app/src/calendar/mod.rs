@@ -1300,6 +1300,32 @@ impl CalendarView {
         self.open_picker(window, cx);
     }
 
+    /// Stops a drag or closes the picker, whichever is going on.
+    fn cancel_drag(&mut self) {
+        self.picker = None;
+        self.all_day = false;
+        self.drag = DragState::Idle;
+    }
+
+    /// The shown days are about to change under a drag or an open picker (a resized window, other
+    /// work days). Those keep a column index: a pick moves on with its day, or closes when that day
+    /// is no longer shown; a drag stops.
+    fn follow_days(&mut self, days: &[NaiveDate], window: &mut Window, cx: &mut Context<Self>) {
+        if self.drag == DragState::Idle || self.rendered_days == days {
+            return;
+        }
+        if let DragState::Picking { day_index, .. } = &mut self.drag
+            && let Some(i) = self.rendered_days.get(*day_index).and_then(|d| days.iter().position(|x| x == d))
+        {
+            *day_index = i;
+            return;
+        }
+        self.stop_autoscroll();
+        self.cancel_drag();
+        // The closed picker's field had the focus.
+        cx.defer_in(window, |this, window, cx| this.focus.focus(window, cx));
+    }
+
     fn close_picker(&mut self, cx: &mut Context<Self>) {
         self.picker = None;
         self.all_day = false;
@@ -1464,10 +1490,7 @@ impl HasDateNav for CalendarView {
     fn on_nav(&mut self, ev: NavEvent, window: &mut Window, cx: &mut Context<Self>) {
         // A drag or pending pick refers to column indexes of the current range: cancel it.
         self.stop_autoscroll();
-        if self.drag != DragState::Idle {
-            self.picker = None;
-            self.drag = DragState::Idle;
-        }
+        self.cancel_drag();
         let step = step_days(self.effective(window));
         self.anchor = match ev {
             NavEvent::Prev => self.anchor - Duration::days(step),
@@ -1484,6 +1507,7 @@ impl Render for CalendarView {
         let p = palette(cx);
         let eff = self.effective(window);
         let days = self.days(window, cx);
+        self.follow_days(&days, window, cx);
         self.ensure_loaded(&days, cx);
         let hour_px = self.hour_px(cx);
         self.initial_scroll(hour_px, cx);
