@@ -163,7 +163,7 @@ fn history_row(i: usize, item: &HistoryItem, p: Palette, cx: &mut Context<TrackA
                             return;
                         }
                         if let Some(entries) = this.state.update(cx, |s, cx| s.undo_from_history(id, cx)) {
-                            this.calendar.update(cx, |c, cx| c.restore_deleted(entries, window, cx));
+                            this.calendar.update(cx, |c, cx| c.restore_deleted(id, entries, window, cx));
                         }
                     }))
                     .into_any_element(),

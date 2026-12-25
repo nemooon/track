@@ -397,12 +397,12 @@ impl AppState {
     }
 
     /// 「元に戻す」 on a history row. A deletion's entries are handed back for the calendar to make
-    /// again (the row is then done); an AI operation is undone here.
+    /// again and tell how it went (`finish_restore`); an AI operation is undone here.
     pub fn undo_from_history(&mut self, id: u64, cx: &mut Context<Self>) -> Option<Vec<track_core::model::TimeEntry>> {
         let item = self.history.get_mut(id).filter(|i| matches!(i.undo, UndoState::Open | UndoState::Failed(_)))?;
         match item.action.clone()? {
             HistoryAction::Restore(entries) => {
-                item.undo = UndoState::Done;
+                item.undo = UndoState::Busy;
                 cx.notify();
                 Some(entries)
             }
@@ -430,6 +430,19 @@ impl AppState {
                 None
             }
         }
+    }
+
+    /// How the 「元に戻す」 of a deletion went: `left` are the entries that could not be made again.
+    /// The row keeps those, so they can be tried again.
+    pub fn finish_restore(&mut self, id: u64, left: Vec<track_core::model::TimeEntry>, cx: &mut Context<Self>) {
+        let Some(item) = self.history.get_mut(id) else { return };
+        if left.is_empty() {
+            item.undo = UndoState::Done;
+        } else {
+            item.undo = UndoState::Failed(format!("{}件を戻せませんでした", left.len()));
+            item.action = Some(HistoryAction::Restore(left));
+        }
+        cx.notify();
     }
 
     /// Saves settings; on success everything is refreshed. The task resolves with the result.
