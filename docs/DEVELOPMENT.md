@@ -57,7 +57,7 @@ scripts/release.sh notes.md   # Windows 版を Actions で作らせ、Track.dmg 
 scripts/release.sh --dry-run  # 公開の手前まで通す（5 つのファイルがそろうかを確かめる。同じ版の Release があっても警告だけで続ける）
 ```
 
-- 版は `Cargo.toml` の `[workspace.package] version`（今は `0.9.1`）。名前と ID は Tauri 版と同じ `Track` / `com.nemooon.track` で、置き換えて使う
+- 版は `Cargo.toml` の `[workspace.package] version`（今は `0.10.0`）。名前と ID は Tauri 版と同じ `Track` / `com.nemooon.track` で、置き換えて使う
 - `track-core` の `real-data` を付けてビルドするので、開発用ガードが外れて本物の `~/.track` を開く。普段のビルドとテストは付けないので、コピー DB しか触れない
 - DMG を開いたときのウインドウは、背景（`packaging/dmg/background.png` と `@2x`）と、大きさ・アイコンの位置を書いた `.DS_Store`（`scripts/dmg-dsstore.py`）で決まる。`package.sh` がステージのフォルダに置いてから固めるので、Finder の操作や AppleScript は要らない。背景は `.DS_Store` の中でボリューム名を含むエイリアスで指すため、版ごとに作り直す。macOS 26.2 以降で背景が白くなるので、ブックマーク（`pBBk`）は書かない。背景を変えるときは `scripts/dmg-background.py` を直して `scripts/build-dmg-background.sh`
 - `Contents/MacOS/` にアプリと `track-cli`、`Contents/Resources/` に Apple Intelligence ヘルパー（macOS 26 SDK が要る）とアイコン（`packaging/`）

@@ -6,7 +6,7 @@ default-members = ["crates/track-app"]
 
 [workspace.package]
 edition = "2024"
-version = "0.9.1"
+version = "0.10.0"
 publish = false
 
 [workspace.dependencies]
