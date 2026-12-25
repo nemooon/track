@@ -153,7 +153,15 @@ impl Db {
             file = dir.join(format!("{prefix}{stamp}-{n}{SUFFIX}"));
             n += 1;
         }
-        self.conn().execute("VACUUM INTO ?1", [file.to_string_lossy()])?;
+        // Written under another name first: a backup that failed halfway (a full disk) must not be
+        // listed as the newest one.
+        let staged = file.with_extension("db.tmp");
+        let _ = std::fs::remove_file(&staged);
+        if let Err(e) = self.conn().execute("VACUUM INTO ?1", [staged.to_string_lossy()]) {
+            let _ = std::fs::remove_file(&staged);
+            return Err(e.into());
+        }
+        std::fs::rename(&staged, &file)?;
         info(&file).ok_or_else(|| CoreError::code_msg("backup_failed", "バックアップを作成できませんでした。"))
     }
 
