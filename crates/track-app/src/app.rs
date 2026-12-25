@@ -677,6 +677,7 @@ impl TrackApp {
         let reports = cx.new(|cx| ReportsView::new(state.clone(), window, cx));
         let focus = cx.focus_handle();
         focus.focus(window, cx);
+        cx.on_focus_lost(window, Self::keep_focus).detach();
         // Dev convenience: TRACK_GPUI_PAGE=reports opens the Reports screen first.
         let page = if std::env::var("TRACK_GPUI_PAGE").as_deref() == Ok("reports") { Page::Reports } else { Page::Calendar };
         state.update(cx, |s, cx| s.read_ops_baseline(cx));
@@ -711,6 +712,16 @@ impl TrackApp {
             _changes: changes,
             _candidates: candidates,
         }
+    }
+
+    /// The page or popover with the focus left the screen: what was around it takes the focus, or
+    /// the shortcuts would have nowhere to go. A dialog is outside this view and gives the focus
+    /// back itself once it has faded out.
+    fn keep_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(target) = window.focus_lost_restore_target(cx).filter(|t| self.focus.contains(t, window)) else { return };
+        window.focus(&target, cx);
+        // GPUI doesn't draw again for a focus moved here, and would miss the next loss.
+        window.defer(cx, |window, _| window.refresh());
     }
 
     /// Whenever an operation changes data: sparkles the header's dots and reads the candidates
