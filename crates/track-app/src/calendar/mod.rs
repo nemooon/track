@@ -306,6 +306,12 @@ impl CalendarView {
         self.initial_scroll_done = true;
     }
 
+    #[cfg(test)]
+    pub(crate) fn scroll_down(&mut self, by: gpui::Pixels) {
+        let at = self.scroll.offset();
+        self.scroll.set_offset(point(at.x, at.y - by));
+    }
+
     /// Minutes recorded on the shown days (the same per-day totals as the day headers).
     pub fn visible_total_minutes(&self, days: &[NaiveDate]) -> i64 {
         days.iter().map(|d| day_total_minutes(self.cache.entries(), *d)).sum()
@@ -609,7 +615,7 @@ impl CalendarView {
                 let block_top = minutes_to_y(g.start_min, hour_px) + 2.;
                 let block_h = (minutes_to_y(g.end_min - g.start_min, hour_px) - 5.).max(14.);
                 let width = col_width * g.span.max(1) as f32 / g.lane_count.max(1) as f32 - 6.;
-                let look = BlockLook { style, title_top: sticky_title_offset(block_top, block_h, visible_top), beside: duration_beside_title(width) };
+                let look = BlockLook { style, height: block_h, title_top: sticky_title_offset(block_top, block_h, visible_top), beside: duration_beside_title(width) };
                 let find = |id: &String| state.data.as_ref()?.projects.iter().find(|p| &p.id == id);
                 // The folder's project; failing that, the one the AI guessed (marked as a guess).
                 let known = c.project_id.as_ref().and_then(find);
@@ -633,7 +639,7 @@ impl CalendarView {
                 let block_top = minutes_to_y(g.start_min, hour_px) + 2.;
                 let block_h = (minutes_to_y(g.end_min - g.start_min, hour_px) - 5.).max(14.);
                 let width = col_width * g.span.max(1) as f32 / g.lane_count.max(1) as f32 - 6.;
-                let look = BlockLook { style, title_top: sticky_title_offset(block_top, block_h, visible_top), beside: duration_beside_title(width) };
+                let look = BlockLook { style, height: block_h, title_top: sticky_title_offset(block_top, block_h, visible_top), beside: duration_beside_title(width) };
                 let ghost = ghost_id == Some(e.id.as_str());
                 let selected = !ghost && self.selected.contains(&e.id);
                 let (id_hover, id_down, id_click, id_top, id_bottom) = (e.id.clone(), e.id.clone(), e.id.clone(), e.id.clone(), e.id.clone());
