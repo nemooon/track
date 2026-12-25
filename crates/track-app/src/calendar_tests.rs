@@ -371,6 +371,19 @@ fn choosing_full_leave_marks_the_day(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("day-mark-2026-11-12").is_some(), "the header says 休暇");
 }
 
+/// A leave that could not be saved is told in a notice (the day just looked unchanged).
+#[gpui::test]
+fn a_failed_leave_save_is_told(cx: &mut TestAppContext) {
+    let (app, cx, f) = setup(cx);
+    f.data.fail_ops(&["set_leave"]);
+    click_id(cx, "day-menu-2026-11-12".into());
+    click_id(cx, "day-leave-full".into());
+    wait_io(cx);
+    let (text, error) = app.read_with(cx, |a, cx| a.state.read(cx).history.items.iter().next().map(|i| (i.text.clone(), i.error))).expect("a notice");
+    assert!(error && text.starts_with("休暇・終日を保存できませんでした"), "{text}");
+    assert!(cx.debug_bounds("status-history-error-0").is_some(), "shown in the panel");
+}
+
 /// The day menu's 「予定」 has a 「終日」 button: it closes the menu, frames the work hours on that
 /// day and opens the same picker new entries use.
 fn start_all_day(app: &gpui::Entity<crate::app::TrackApp>, cx: &mut gpui::VisualTestContext) {
