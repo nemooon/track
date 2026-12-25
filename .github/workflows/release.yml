@@ -1,0 +1,184 @@
+name: リリースの下書き
+
+# 新しい版が main に入ったら、Mac 版（Track.dmg）と Windows 版（Track-setup.exe）を作り、両方そろったときだけ
+# Release の下書きに載せる。公開はしない。下書きの Track.dmg を開いて確かめ、「Publish release」を押すのは人。
+# （公開した Release にはあとからファイルを足せない: immutable releases。下書きのうちは作り直せる）
+#
+# 版は Cargo.toml、リリースノートは docs/releases/<版>.md。タグ v<版> がもうあれば何もしない。
+# PR では Mac 版を作って確かめるところまで。artifact に残すだけで、下書きは作らない。
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "Cargo.toml"
+      - "docs/releases/**"
+      - ".github/workflows/release.yml"
+  pull_request:
+    paths:
+      - "Cargo.toml"
+      - "scripts/package.sh"
+      - "scripts/build-ai-helper.sh"
+      - "scripts/dmg-dsstore.py"
+      - "helpers/**"
+      - "packaging/*"
+      - "packaging/dmg/**"
+      - ".github/workflows/release.yml"
+  # 下書きを消して作り直すとき（main でだけ動く）。
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  plan:
+    name: 版を確かめる
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      release: ${{ steps.plan.outputs.release }}
+    steps:
+      - name: チェックアウト
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: 下書きを作る版か
+        id: plan
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Cargo.toml の版を読めません: $version"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          release=false
+          tag=$(git ls-remote origin "refs/tags/v$version")
+          if [[ -n "$tag" ]]; then
+            echo "::notice::v$version は公開済みなので、下書きは作りません。"
+          elif [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            [[ -f "docs/releases/$version.md" ]] || echo "::warning::リリースノートがまだありません: docs/releases/$version.md"
+          elif [[ "$GITHUB_REF" == refs/heads/main ]]; then
+            [[ -f "docs/releases/$version.md" ]] || { echo "::error::リリースノートがありません: docs/releases/$version.md"; exit 1; }
+            release=true
+          fi
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+
+  mac:
+    name: Mac 版
+    needs: plan
+    if: github.event_name == 'pull_request' || needs.plan.outputs.release == 'true'
+    # Apple Intelligence ヘルパーに Apple Silicon と macOS 26 SDK が要る。中身の変わる macos-latest は使わない。
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - name: チェックアウト
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: cargo-about を入れる
+        run: cargo install --locked cargo-about --features cli
+
+      - name: Track.dmg を作る
+        run: scripts/package.sh
+
+      # アプリの更新（track-core/src/self_update.rs）が確かめることと同じものを、配る前に見る。
+      - name: Track.dmg の中身を確かめる
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          mount="$RUNNER_TEMP/dmg"
+          hdiutil attach -quiet -nobrowse -readonly -noautoopen -mountpoint "$mount" target/package/Track.dmg
+          app="$mount/Track.app"
+          ls -lA "$mount" "$mount/.background" "$app/Contents/MacOS" "$app/Contents/Resources"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          test "$(plutil -extract CFBundleShortVersionString raw -o - "$app/Contents/Info.plist")" = "$VERSION"
+          test "$(plutil -extract CFBundleIdentifier raw -o - "$app/Contents/Info.plist")" = com.nemooon.track
+          test "$(readlink "$mount/Applications")" = /Applications
+          test -s "$mount/.DS_Store"
+          test -s "$mount/.background/background.tiff"
+          test -s "$app/Contents/Resources/THIRD_PARTY_LICENSES.html"
+          for bin in "$app"/Contents/MacOS/track-{gpui,cli} "$app/Contents/Resources/TrackAIHelper.app/Contents/MacOS/TrackAIHelper"; do
+            test "$(lipo -archs "$bin")" = arm64
+            vtool -show-build "$bin" | grep -E 'minos|sdk'
+          done
+          hdiutil detach -quiet "$mount" || hdiutil detach -force "$mount"
+          shasum -a 256 target/package/Track.dmg
+
+      - name: artifact に置く
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: mac-${{ needs.plan.outputs.version }}
+          path: target/package/Track.dmg
+          if-no-files-found: error
+          retention-days: 7
+
+  windows:
+    name: Windows 版
+    needs: plan
+    if: needs.plan.outputs.release == 'true'
+    uses: ./.github/workflows/windows-release.yml
+    with:
+      ref: ${{ github.sha }}
+
+  # Release に書き込める唯一のジョブ。依存クレートのコードもリポジトリのスクリプトも動かさず、
+  # できたファイルを下書きに載せるだけにする。
+  draft:
+    name: 下書きに載せる
+    needs: [plan, mac, windows]
+    if: needs.plan.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - name: リリースノートを取り出す
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          sparse-checkout: docs/releases
+          persist-credentials: false
+
+      - name: Mac 版を受け取る
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: mac-${{ needs.plan.outputs.version }}
+          path: files
+
+      - name: Windows 版を受け取る
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: windows-${{ needs.plan.outputs.version }}
+          path: files
+
+      - name: 下書きを作る
+        run: |
+          tag="v$VERSION"
+          test -s files/Track.dmg && test -s files/Track-setup.exe
+          # 見ている途中の下書きを差し替えない。作り直すときは、人が消してから動かす。
+          existing=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq ".[] | select(.tag_name == \"$tag\") | .html_url")
+          if [[ -n "$existing" ]]; then
+            echo "::error::$tag の下書きか Release がもうあります: $existing 作り直すときは、下書きを消してからこのワークフローを動かしてください。"
+            exit 1
+          fi
+          footer="インストールとアップデートの方法は [README](https://github.com/$GH_REPO#インストール) にあります。"
+          printf '%s\n\n---\n\n%s\n' "$(cat "docs/releases/$VERSION.md")" "$footer" > body.md
+          if ! url=$(gh release create "$tag" files/Track.dmg files/Track-setup.exe --draft --target "$GITHUB_SHA" --title "Track $VERSION" --notes-file body.md); then
+            # ファイルがそろわない下書きを残さない（タグはまだ無い）。
+            gh release delete "$tag" --yes || true
+            exit 1
+          fi
+          {
+            echo "## Track $VERSION の下書きができました"
+            echo
+            echo "1. [下書き]($url) の Track.dmg をダウンロードして開き、ウインドウの見た目とアプリを確かめる"
+            echo "2. よければ、下書きの編集画面で「Publish release」を押す（公開すると、ファイルもタグも変えられない）"
+            echo
+            echo '```'
+            (cd files && sha256sum Track.dmg Track-setup.exe)
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

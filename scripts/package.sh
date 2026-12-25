@@ -1,6 +1,7 @@
 #!/bin/sh
-# Builds Track.app and Track.dmg into target/package/ (ad-hoc signed: for this Mac). The DMG keeps
-# the same name in every release; its volume is named "Track <version>".
+# Builds Track.app and Track.dmg into target/package/ (ad-hoc signed). Releases are built by this script
+# on GitHub's Mac runner (.github/workflows/release.yml). The DMG keeps the same name in every release;
+# its volume is named "Track <version>".
 #   Track.app/Contents/MacOS/track-gpui        the app (built with track-core/real-data: opens ~/.track)
 #   Track.app/Contents/MacOS/track-cli         the CLI the AI skills call (runtime.json points here)
 #   Track.app/Contents/Resources/TrackAIHelper.app   Apple Intelligence helper (needs the macOS 26 SDK)
@@ -42,7 +43,13 @@ VOLUME="Track $VERSION"
 mkdir "$STAGE/.background"
 tiffutil -cathidpicheck packaging/dmg/background.png packaging/dmg/background@2x.png -out "$STAGE/.background/background.tiff"
 python3 scripts/dmg-dsstore.py "$VOLUME" .background/background.tiff "$STAGE/.DS_Store"
-hdiutil create -quiet -volname "$VOLUME" -srcfolder "$STAGE" -ov -fs HFS+ -format UDZO "$DMG"
+# hdiutil now and then fails with "Resource busy", mostly on CI runners; a later attempt succeeds.
+attempt=1
+until hdiutil create -quiet -volname "$VOLUME" -srcfolder "$STAGE" -ov -fs HFS+ -format UDZO "$DMG"; do
+  [ "$attempt" -lt 5 ] || { echo "Track.dmg を作れませんでした（hdiutil が $attempt 回失敗）" >&2; exit 1; }
+  attempt=$((attempt + 1))
+  sleep 5
+done
 rm -rf "$STAGE"
 echo "$APP"
 echo "$DMG"

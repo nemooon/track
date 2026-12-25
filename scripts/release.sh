@@ -1,4 +1,6 @@
 #!/bin/bash
+# The fallback for when .github/workflows/release.yml cannot be used: that workflow builds both files
+# on GitHub and leaves a draft release to publish by hand. Run this on a Mac.
 # Publishes the GitHub Release v<version> with the Mac and Windows files together, in one
 # `gh release create` (a published release cannot take more assets: immutable releases).
 #   1. asks .github/workflows/windows-release.yml to build the Windows installer from HEAD

@@ -31,7 +31,7 @@
 - `cargo clippy --workspace --all-targets` — 警告ゼロを保つ（`--features track-core/real-data` を付けた形でも）
 - `scripts/package.sh` — アルファ版の `Track.app` と DMG を `target/package/` に作る。これだけが開発用ガードを外して本物の `~/.track` を開く
 - `scripts/build-web.sh` — ブラウザ版のデモを `target/web-demo/` に作る（要 `rustup target add wasm32-unknown-unknown` と、`Cargo.lock` と同じ版の `wasm-bindgen-cli`）。紹介ページに埋め込んだ状態は `ln -s ../target/web-demo site/demo` のあと `python3 -m http.server -d site` で見る
-- `scripts/release.sh [--dry-run] [ノート.md]` — Windows 版を GitHub Actions（`windows-release.yml`）でビルドさせながら、`package.sh` で `Track.dmg` を作り、`Track.dmg` と `Track-setup.exe` の 2 つをそろえて GitHub Release `v<版>` を 1 回で公開する（ファイル名はどの版も同じ。公開した Release にはあとからファイルを足せない）。Windows のビルドが失敗したら何も公開しない。`--dry-run` は公開の手前で止める。公開は必ず確認してから
+- リリース — 版を上げてリリースノート `docs/releases/<版>.md` を足した PR が `main` に入ると、`.github/workflows/release.yml` が Mac 版と Windows 版を作り、GitHub Release `v<版>` の下書きに載せる（ファイル名はどの版も同じ。公開した Release にはあとからファイルを足せない）。公開は、人が下書きの `Track.dmg` を確かめて「Publish release」を押したときだけ。GitHub で作れないときの予備は `scripts/release.sh [--dry-run] [ノート.md]`（Mac で動かし、その場で公開する。必ず確認してから）
 
 ## 守ること
 
