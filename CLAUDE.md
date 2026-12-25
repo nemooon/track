@@ -14,7 +14,7 @@
 - `database/migrations/` — 手書き SQL。`track-core/src/migrate.rs` が `include_str!` で埋め込み、起動時とリストア後に当てる
 - `integrations/` — Codex スキルと Claude Code コマンドの元の文面（`track-core/src/integrations.rs` が埋め込む）
 - `helpers/apple-intelligence/` — Apple Intelligence で生成するためのヘルパーアプリ（Swift）
-- `packaging/` — `.app` の `Info.plist` とアイコン（`icon.svg` から `scripts/build-icon.sh` で作る）
+- `packaging/` — `.app` の `Info.plist` とアイコン（`icon.svg` から `scripts/build-icon.sh` で作る）。`dmg/` は `Track.dmg` を開いたときのウインドウの背景（`scripts/dmg-background.py` で描き、`scripts/build-dmg-background.sh` で PNG にする）。ウインドウの大きさとアイコンの位置は `scripts/dmg-dsstore.py`（`package.sh` が呼ぶ）
 - `scripts/` — `package.sh`（アルファ版を作る）、`prepare-db.sh`（コピー DB を作る）、`winshot.sh`（アプリのウインドウだけを撮る）、`build-ai-helper.sh`（ヘルパーをアプリの隣の `target/debug/` にビルド）、`build-icon.sh`（`icon.py` で描いたアイコンを `packaging/` の icns と PNG にする）
 - `site/` — 紹介ページ（ビルドなしの `index.html` 1 枚）。`main` に入ると `.github/workflows/pages.yml` が GitHub Pages に出す。画像は `docs/images/` と `packaging/` へのリンク
 - `README.md` — 利用者向け（インストール・使い方）。開発向けの説明は `docs/DEVELOPMENT.md`
