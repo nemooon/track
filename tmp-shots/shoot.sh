@@ -29,7 +29,7 @@ start() { # window size, page, zoom
 }
 stop() { kill $app; wait $app 2>/dev/null; sleep 1; }
 
-start 1440x899 calendar 1
+start 1440x900 calendar 1
 screencapture -x "$out/screen.png"
 shot hero
 /tmp/ui click 1020 760; /tmp/ui out; sleep 1.5
@@ -41,7 +41,7 @@ shot candidates
 /tmp/ui click 1369 69; sleep 1; shot register-popover
 /tmp/ui click 1408 153; /tmp/ui move 700 632; sleep .3; /tmp/ui out; sleep 4; shot registered
 stop
-start 1440x899 reports 1
+start 1440x900 reports 1
 shot reports
 /tmp/ui click ${WEEKLY:-1160 323}; /tmp/ui out; sleep 4; shot weekly
 stop

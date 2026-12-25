@@ -1,63 +1,14 @@
 name: （一時）紹介ページの画像を Mac で撮る
-
-# 一時的なブランチだけで動かす。main には入れない。架空のデータだけを使う。
 on:
   push:
     branches: [tmp/mac-screenshots]
-
-permissions:
-  contents: read
-
+permissions: {}
 concurrency:
   group: tmp-mac-screenshots
   cancel-in-progress: true
-
 jobs:
-  shoot:
-    runs-on: macos-26
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-      - id: built
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            target/debug/track-gpui
-            target/debug/track-cli
-          key: tmp-shots-app-${{ hashFiles('Cargo.lock', 'crates/**', 'database/migrations/**') }}
-      - if: steps.built.outputs.cache-hit != 'true'
-        run: cargo build --workspace
-      # デバッグ版は部品のアイコンをクレートのソースから読むので、ビルドしないときも要る。
-      - run: cargo fetch --locked
-      - run: tmp-shots/shoot.sh
-      - if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: shots
-          path: shots
-          retention-days: 3
-
-  # 書き込めるのはこのジョブだけ。撮れた画像を一時的なブランチに置く。
-  keep:
-    needs: shoot
-    if: always()
+  stop:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: write
+    timeout-minutes: 1
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: shots
-          path: shots
-      - env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          cd shots
-          git init -q -b tmp/mac-screenshots-out
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A && git commit -q -m "tmp: Mac で撮った画像（run $GITHUB_RUN_ID）"
-          git push -q -f "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY" HEAD:tmp/mac-screenshots-out
+      - run: echo 撮影は終わり
