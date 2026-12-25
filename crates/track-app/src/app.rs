@@ -675,6 +675,13 @@ impl TrackApp {
         .detach();
         let calendar = cx.new(|cx| CalendarView::new(state.clone(), window, cx));
         let reports = cx.new(|cx| ReportsView::new(state.clone(), window, cx));
+        cx.subscribe(&reports, |this, _, ev: &crate::reports::ReportsEvent, cx| match ev {
+            crate::reports::ReportsEvent::ShowEntry { id, start } => {
+                this.calendar.update(cx, |c, cx| c.show_entry(id, *start, cx));
+                this.show(Page::Calendar, cx);
+            }
+        })
+        .detach();
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         cx.on_focus_lost(window, Self::keep_focus).detach();
@@ -799,6 +806,10 @@ impl TrackApp {
     }
 
     pub fn show(&mut self, page: Page, cx: &mut Context<Self>) {
+        // What the calendar saved meanwhile does not reload the report by itself.
+        if page == Page::Reports && self.page != page {
+            self.reports.update(cx, |r, cx| r.reload_if_shown(cx));
+        }
         self.page = page;
         cx.notify();
     }

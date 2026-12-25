@@ -16,8 +16,12 @@ use gpui::{
     Render, StatefulInteractiveElement, Styled, Subscription, Task, Window, div, prelude::FluentBuilder, px,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::tooltip::Tooltip;
 use gpui_component::{Icon, IconName};
 use std::collections::{HashMap, HashSet};
+
+/// The button that copies the period's totals (its id, and its key in `ReportsView::copied`).
+const COPY_TOTALS: &str = "copy-totals";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FilterKind {
@@ -84,6 +88,15 @@ fn fetch_children(api: &crate::data::DataClient, q: &track_core::model::ReportQu
     }
 }
 
+/// What the report asks of the window around it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ReportsEvent {
+    /// An entry's row was pressed: show it in the calendar.
+    ShowEntry { id: String, start: chrono::DateTime<chrono::Utc> },
+}
+
+impl gpui::EventEmitter<ReportsEvent> for ReportsView {}
+
 pub struct ReportsView {
     pub state: Entity<AppState>,
     pub anchor: NaiveDate,
@@ -123,7 +136,9 @@ pub struct ReportsView {
     filter_query: Entity<InputState>,
     pub output: Option<Entity<custom_output::CustomOutput>>,
     pub weekly: Option<Entity<weekly_report::WeeklyReport>>,
-    totals_copied: bool,
+    /// What was copied a moment ago (the id of the button or the time): it says so in its place.
+    pub copied: Option<String>,
+    copied_task: Option<Task<()>>,
     copy_task: Option<Task<()>>,
     _subs: Vec<Subscription>,
 }
@@ -166,7 +181,8 @@ impl ReportsView {
             filter_query,
             output: None,
             weekly: None,
-            totals_copied: false,
+            copied: None,
+            copied_task: None,
             copy_task: None,
             _subs: subs,
         }
@@ -301,8 +317,18 @@ impl ReportsView {
         self.data.as_ref().filter(|_| !self.loading).map(|d| d.rows.iter().filter(|r| r.key != track_core::reports::LEAVE_KEY).count())
     }
 
+    /// Whether a row on screen is open. `expanded` also remembers rows of other periods.
+    fn any_open(&self) -> bool {
+        self.data.iter().flat_map(|d| &d.rows).any(|r| self.expanded.contains(&row_path(self.group_by, &r.key)))
+    }
+
+    /// What `toggle_all` does now, for its tooltip.
+    pub fn toggle_all_label(&self) -> &'static str {
+        if self.any_open() { "すべて閉じる" } else { "すべて開く" }
+    }
+
     pub fn toggle_all(&mut self, cx: &mut Context<Self>) {
-        if !self.expanded.is_empty() {
+        if self.any_open() {
             self.expanded.clear();
             self.expand_all = false;
         } else {
@@ -327,33 +353,68 @@ impl ReportsView {
         format_duration(minutes, self.style(cx))
     }
 
-    /// Copies "project<TAB>hours" lines for the shown week, for pasting into a timesheet.
-    pub fn copy_weekly_totals(&mut self, cx: &mut Context<Self>) {
+    /// Copies "project<TAB>hours" lines for the shown week or month, for pasting into a timesheet.
+    pub fn copy_totals(&mut self, cx: &mut Context<Self>) {
         let fut = self.state.read(cx).api.weekly_copy(&self.current_query());
         self.copy_task = Some(cx.spawn(async move |this, cx| {
             let result = fut.await;
-            let ok = this
-                .update(cx, |this, cx| {
-                    match result {
-                        Ok(text) => {
-                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
-                            this.totals_copied = true;
-                            this.error = None;
-                        }
-                        Err(e) => this.error = Some(e.message),
-                    }
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(text) => {
+                    this.error = None;
+                    this.copy(COPY_TOTALS.into(), text, cx);
+                }
+                Err(e) => {
+                    this.error = Some(e.message);
                     cx.notify();
-                    this.totals_copied
-                })
-                .unwrap_or(false);
-            if ok {
-                cx.background_executor().timer(std::time::Duration::from_secs(2)).await;
-                let _ = this.update(cx, |this, cx| {
-                    this.totals_copied = false;
-                    cx.notify();
-                });
-            }
+                }
+            });
         }));
+    }
+
+    /// Puts `text` on the clipboard, and has the thing pressed (`id`) say so for two seconds.
+    fn copy(&mut self, id: String, text: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+        self.copied = Some(id);
+        self.copied_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_secs(2)).await;
+            let _ = this.update(cx, |this, cx| {
+                this.copied = None;
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    /// A time in the table. A press copies it as decimal hours without a unit, like 「合計をコピー」,
+    /// whichever way it is shown; the press stops here, so the row under it does not open.
+    fn time_cell(&self, id: String, minutes: i64, cx: &mut Context<Self>) -> AnyElement {
+        let p = palette(cx);
+        let hours = decimal_hours(minutes);
+        let tip = format!("{hours} をコピー");
+        let sel = id.clone();
+        div()
+            .id(gpui::SharedString::from(id.clone()))
+            .debug_selector(move || sel.clone())
+            .rounded(RADIUS_SM)
+            // Room around the figure when hovered, without moving it off the column's edge.
+            .px_1()
+            .mx(px(-4.))
+            .whitespace_nowrap()
+            .cursor_pointer()
+            .hover(move |s| s.bg(with_alpha(p.border, 0.7)))
+            .map(|d| {
+                if self.copied.as_ref() == Some(&id) {
+                    d.text_xs().text_color(p.success).child("コピー済み")
+                } else {
+                    d.font_family(MONO).child(format_duration(minutes, self.style(cx)))
+                }
+            })
+            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.copy(id.clone(), hours.clone(), cx);
+            }))
+            .into_any_element()
     }
 
     pub fn set_group_by(&mut self, g: GroupBy, cx: &mut Context<Self>) {
@@ -610,10 +671,22 @@ impl ReportsView {
             })
     }
 
-    fn render_details(&self, data: &ReportResponse, cx: &mut Context<Self>) -> AnyElement {
+    /// How wide the table's 時間 column is, for every row alike: what any time up to the total can
+    /// take (so opening a row does not change it), and never narrower than usual.
+    fn time_column_width(&self, data: &ReportResponse, window: &Window, cx: &gpui::App) -> gpui::Pixels {
+        // No time in the table is over the total, and 59 minutes take the most room either way
+        // (「1.98h」, 「1h 59m」).
+        let longest = format_duration(data.total_minutes / 60 * 60 + 59, self.style(cx));
+        let run = gpui::TextRun { len: longest.len(), font: gpui::font(MONO), color: palette(cx).text, background_color: None, underline: None, strikethrough: None };
+        // `text_sm`, and `px_3` on both sides.
+        let text = window.text_system().shape_line(longest.into(), window.rem_size() * 0.875, &[run], None).width;
+        (text.ceil() + px(24.)).max(px(96.))
+    }
+
+    fn render_details(&self, data: &ReportResponse, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let p = palette(cx);
+        let time_width = self.time_column_width(data, window, cx);
         let group_same = self.state.read(cx).persist.group_same_titles;
-        let style = self.style(cx);
         let total = data.total_minutes;
         let cols = |content: AnyElement, date: AnyElement, tags: AnyElement, time: AnyElement, pct: AnyElement| {
             div()
@@ -622,7 +695,7 @@ impl ReportsView {
                 .child(div().flex_1().min_w_0().px_3().child(content))
                 .child(div().w(px(160.)).flex_shrink_0().px_3().child(date))
                 .child(div().w(px(112.)).flex_shrink_0().px_3().child(tags))
-                .child(div().w(px(96.)).flex_shrink_0().px_3().flex().justify_end().child(time))
+                .child(div().w(time_width).flex_shrink_0().px_3().flex().justify_end().child(time))
                 .child(div().w(px(80.)).flex_shrink_0().px_3().flex().justify_end().child(pct))
         };
         let e = || div().into_any_element();
@@ -641,18 +714,10 @@ impl ReportsView {
                     .items_center()
                     .gap(px(6.))
                     .child(
-                        div()
-                            .id("toggle-all")
+                        controls::icon_button_sized(&p, "toggle-all", Icon::new(IconName::ChevronsUpDown), px(12.), self.toggle_all_label())
                             .debug_selector(|| "toggle-all".into())
-                            .size_4()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(RADIUS_SM)
-                            .text_color(p.text_faint)
-                            .cursor_pointer()
-                            .hover(|s| s.bg(with_alpha(p.border, 0.7)).text_color(p.text_muted))
-                            .child(Icon::new(IconName::ChevronsUpDown).size_3())
+                            // As wide as the rows' chevrons, so they line up.
+                            .mx(px(-2.))
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_all(cx))),
                     )
                     .child("内容")
@@ -687,7 +752,7 @@ impl ReportsView {
                     .into_any_element(),
                 div().child("日時").into_any_element(),
                 div().child("タグ").into_any_element(),
-                div().child("時間").into_any_element(),
+                div().debug_selector(|| "time-column".into()).w_full().flex().justify_end().child("時間").into_any_element(),
                 div().child("割合").into_any_element(),
             ));
         let tag_pills = |tags: &[track_core::model::Tag]| -> AnyElement {
@@ -725,12 +790,12 @@ impl ReportsView {
                             .gap_2()
                             .child(div().size_4().flex_shrink_0().flex().items_center().justify_center().text_color(p.text_faint).child(Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }).size_3()))
                             .child(div().size_3().flex_shrink_0().rounded(RADIUS_SM).bg(hex(r.color.as_deref().unwrap_or(NO_PROJECT))))
-                            .child(div().min_w_0().truncate().child(r.label.clone()))
+                            .child(title(format!("title-{}", r.key), Some(&r.label), p))
                             .into_any_element(),
                         e(),
                         e(),
-                        div().font_family(MONO).child(format_duration(r.total_minutes, style)).into_any_element(),
-                        share_cell(p, &r.key, r.total_minutes, total),
+                        self.time_cell(format!("time-{}", r.key), r.total_minutes, cx),
+                        share_cell(p.text_muted, &r.key, r.total_minutes, total),
                     ))
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle_row(p2.clone(), k2.clone(), cx)))
                     .into_any_element(),
@@ -738,8 +803,12 @@ impl ReportsView {
             if !open {
                 continue;
             }
-            let child_row = |content: AnyElement, date: AnyElement, tags: AnyElement, minutes: i64| {
+            // `child` names the row among the open row's own, for its time's id.
+            let child_row = |child: &str, content: AnyElement, date: AnyElement, tags: AnyElement, minutes: i64, cx: &mut Context<Self>| {
+                let sel = format!("row-{}-{child}", r.key);
                 div()
+                    .id(gpui::SharedString::from(sel.clone()))
+                    .debug_selector(move || sel.clone())
                     .border_b_1()
                     .border_color(p.border_subtle)
                     .py(px(6.))
@@ -749,10 +818,10 @@ impl ReportsView {
                         div().pl(px(20.)).flex().items_center().gap_2().child(div().size_4().flex_shrink_0()).child(content).into_any_element(),
                         date,
                         tags,
-                        div().font_family(MONO).child(format_duration(minutes, style)).into_any_element(),
-                        div().text_color(p.text_faint).child(format!("{}%", percent(minutes, r.total_minutes))).into_any_element(),
+                        self.time_cell(format!("time-{}-{child}", r.key), minutes, cx),
+                        // Of the whole period, like the row above: what a row holds adds up to it.
+                        share_cell(p.text_faint, &format!("{}-{child}", r.key), minutes, total),
                     ))
-                    .into_any_element()
             };
             let note_row = |text: &'static str| div().py_2().pl(px(32.)).px_3().text_xs().text_color(p.text_faint).child(text).into_any_element();
             match self.children.get(&path) {
@@ -765,6 +834,7 @@ impl ReportsView {
                     if group_same {
                         for g in group_leave_days(days) {
                             body.push(child_row(
+                                &g.label.clone(),
                                 div()
                                     .flex()
                                     .min_w_0()
@@ -777,55 +847,56 @@ impl ReportsView {
                                 dash(),
                                 dash(),
                                 g.minutes,
-                            ));
+                                cx,
+                            ).into_any_element());
                         }
                     } else {
                         for d in days {
                             body.push(child_row(
+                                &d.date.to_string(),
                                 div().flex().min_w_0().items_center().gap_2().child(leave_dot()).child(div().min_w_0().truncate().child(d.kind.label())).into_any_element(),
                                 div().text_xs().text_color(p.text_muted).whitespace_nowrap().child(format!("{} ({})", d.date.format("%m/%d"), crate::core::time::weekday_ja(d.date))).into_any_element(),
                                 dash(),
                                 d.minutes,
-                            ));
+                                cx,
+                            ).into_any_element());
                         }
                     }
                 }
                 Some(Children::Loaded(es)) if group_same => {
                     for g in group_entries_by_title(es) {
                         body.push(child_row(
+                            &g.key,
                             div()
                                 .flex()
                                 .min_w_0()
                                 .items_center()
                                 .gap_2()
                                 .child(div().size_2().flex_shrink_0().rounded_full().bg(g.project.as_ref().map(|pr| gpui::Hsla::from(hex(&pr.color))).unwrap_or(p.text_faint)))
-                                .child(div().min_w_0().truncate().map(|d| match &g.title {
-                                    Some(t) if !t.is_empty() => d.child(t.clone()),
-                                    _ => d.text_color(p.text_faint).child("（タイトルなし）"),
-                                }))
+                                .child(title(format!("title-{}-{}", r.key, g.key), g.title.as_deref(), p))
                                 .child(div().text_size(px(10.)).text_color(p.text_faint).child(format!("×{}", g.count)))
                                 .into_any_element(),
                             div().text_xs().text_color(p.text_faint).child("—").into_any_element(),
                             tag_pills(&g.tags),
                             g.minutes,
-                        ));
+                            cx,
+                        ).into_any_element());
                     }
                 }
                 Some(Children::Loaded(es)) => {
                     for en in es {
                         let s = en.start.with_timezone(&Local);
                         let end = en.end.with_timezone(&Local);
-                        body.push(child_row(
+                        let (id, start) = (en.id.clone(), en.start);
+                        let row = child_row(
+                            &en.id,
                             div()
                                 .flex()
                                 .min_w_0()
                                 .items_center()
                                 .gap_2()
                                 .child(div().size_2().flex_shrink_0().rounded_full().bg(en.project.as_ref().map(|pr| gpui::Hsla::from(hex(&pr.color))).unwrap_or(p.text_faint)))
-                                .child(div().min_w_0().truncate().map(|d| match &en.title {
-                                    Some(t) if !t.is_empty() => d.child(t.clone()),
-                                    _ => d.text_color(p.text_faint).child("（タイトルなし）"),
-                                }))
+                                .child(title(format!("title-{}-{}", r.key, en.id), en.title.as_deref(), p))
                                 .into_any_element(),
                             div()
                                 .text_xs()
@@ -835,7 +906,14 @@ impl ReportsView {
                                 .into_any_element(),
                             tag_pills(&en.tags),
                             en.minutes,
-                        ));
+                            cx,
+                        );
+                        body.push(
+                            row.cursor_pointer()
+                                .hover(|s| s.bg(p.hover))
+                                .on_click(cx.listener(move |_, _, _, cx| cx.emit(ReportsEvent::ShowEntry { id: id.clone(), start })))
+                                .into_any_element(),
+                        );
                     }
                 }
             }
@@ -870,54 +948,53 @@ impl ReportsView {
                     div().child("合計").into_any_element(),
                     e(),
                     e(),
-                    div().font_family(MONO).child(format_duration(total, style)).into_any_element(),
+                    self.time_cell("time-total".into(), total, cx),
                     div().child("100%").into_any_element(),
                 )),
             )
             .into_any_element()
     }
 
+    /// The 明細 bar's actions, all drawn alike. 「週報を生成」 is only for a week, so it comes first:
+    /// the row ends on the right, and the others stay where they are when it goes.
     fn render_output_buttons(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = palette(cx);
-        let small = |id: &'static str| div().id(id).debug_selector(move || id.into()).flex().items_center().gap(px(6.)).rounded_md().border_1().px(px(10.)).py_1().text_xs().font_weight(FontWeight::MEDIUM).cursor_pointer();
+        let button = |id: &'static str, icon: IconName| {
+            div()
+                .id(id)
+                .debug_selector(move || id.into())
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .gap(px(6.))
+                .rounded_md()
+                .border_1()
+                .border_color(p.border)
+                .bg(p.bg)
+                .px(px(10.))
+                .py_1()
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(p.text)
+                .cursor_pointer()
+                .hover(move |s| s.bg(p.hover))
+                .child(Icon::new(icon).size_3p5())
+        };
+        let week = self.range == ReportRange::Week;
+        let copied = self.copied.as_deref() == Some(COPY_TOTALS);
         div()
             .flex()
             .flex_wrap()
             .items_center()
             .justify_end()
             .gap_3()
-            .when(self.range == ReportRange::Week, |d| {
-                d.child(
-                    small("weekly-copy-totals")
-                        .border_color(p.border)
-                        .bg(p.bg)
-                        .text_color(p.text)
-                        .hover(|s| s.bg(p.hover))
-                        .child(Icon::new(if self.totals_copied { IconName::Check } else { IconName::Copy }).size_3p5())
-                        .child(if self.totals_copied { "コピーしました" } else { "週の合計をコピー" })
-                        .on_click(cx.listener(|this, _, _, cx| this.copy_weekly_totals(cx))),
-                )
-                .child(
-                    small("weekly-open")
-                        .border_color(p.success_border)
-                        .bg(p.success_bg)
-                        .text_color(p.success)
-                        .hover(move |s| s.bg(p.success_hover))
-                        .child(Icon::new(IconName::Bot).size_3p5())
-                        .child("週報を生成")
-                        .on_click(cx.listener(|this, _, w, cx| this.open_weekly(w, cx))),
-                )
-            })
+            .when(week, |d| d.child(button("weekly-open", IconName::Bot).child("週報を生成").on_click(cx.listener(|this, _, w, cx| this.open_weekly(w, cx)))))
             .child(
-                small("output-open")
-                    .border_color(p.info_border)
-                    .bg(p.info_bg)
-                    .text_color(p.info)
-                    .hover(move |s| s.bg(p.info_hover))
-                    .child(Icon::new(IconName::FileText).size_3p5())
-                    .child("出力を作成")
-                    .on_click(cx.listener(|this, _, w, cx| this.open_output(w, cx))),
+                button(COPY_TOTALS, if copied { IconName::Check } else { IconName::Copy })
+                    .child(steady_label(if week { "週の合計をコピー" } else { "月の合計をコピー" }, copied.then_some("コピーしました")))
+                    .on_click(cx.listener(|this, _, _, cx| this.copy_totals(cx))),
             )
+            .child(button("output-open", IconName::FileText).child("出力を作成").on_click(cx.listener(|this, _, w, cx| this.open_output(w, cx))))
             .into_any_element()
     }
 
@@ -990,7 +1067,7 @@ impl Render for ReportsView {
             (Some(d), _) if d.rows.is_empty() => div().flex_1().flex().items_center().justify_center().text_color(p.text_faint).child("この期間にデータがありません").into_any_element(),
             (Some(d), _) => {
                 let d = d.clone();
-                self.render_details(&d, cx)
+                self.render_details(&d, window, cx)
             }
         };
         div()
@@ -1015,10 +1092,52 @@ impl Render for ReportsView {
     }
 }
 
-/// Share of the period, as a percentage.
-fn share_cell(p: Palette, key: &str, minutes: i64, total: i64) -> AnyElement {
+/// A row's name on one line. When it is cut short, the pointer over it shows all of it.
+fn title(id: String, text: Option<&str>, p: Palette) -> AnyElement {
+    let Some(text) = text.filter(|t| !t.is_empty()) else {
+        return div().min_w_0().truncate().text_color(p.text_faint).child("（タイトルなし）").into_any_element();
+    };
+    let full = gpui::SharedString::from(text.to_string());
+    let line = gpui::StyledText::new(full.clone());
+    let layout = line.layout().clone();
+    let sel = id.clone();
+    div()
+        .id(gpui::SharedString::from(id))
+        .debug_selector(move || sel.clone())
+        .min_w_0()
+        .truncate()
+        .child(line)
+        .tooltip(move |window, cx| {
+            // What was drawn ends in 「…」 when it did not fit.
+            if layout.text() == full.as_ref() {
+                return cx.new(|_| gpui::EmptyView).into();
+            }
+            let full = full.clone();
+            Tooltip::element(move |_, _| div().debug_selector(|| "title-tooltip".into()).max_w(px(480.)).child(full.clone())).build(window, cx)
+        })
+        .into_any_element()
+}
+
+/// `label`, or `instead` in the room `label` takes, so a button keeps its width while it says
+/// something else for a moment.
+fn steady_label(label: &'static str, instead: Option<&'static str>) -> gpui::Div {
+    div()
+        .relative()
+        .child(div().when(instead.is_some(), |d| d.invisible()).child(label))
+        .children(instead.map(|text| div().absolute().top_0().left_0().whitespace_nowrap().child(text)))
+}
+
+/// Share of the period, as a percentage. A little is 「<1%」, not nothing.
+pub fn share_text(minutes: i64, total: i64) -> String {
+    match percent(minutes, total) {
+        0 if minutes > 0 && total > 0 => "<1%".into(),
+        n => format!("{n}%"),
+    }
+}
+
+fn share_cell(color: gpui::Hsla, key: &str, minutes: i64, total: i64) -> AnyElement {
     let sel = format!("share-{key}");
-    div().debug_selector(move || sel.clone()).font_family(MONO).text_color(p.text_muted).child(format!("{}%", percent(minutes, total))).into_any_element()
+    div().debug_selector(move || sel.clone()).font_family(MONO).text_color(color).child(share_text(minutes, total)).into_any_element()
 }
 
 #[cfg(test)]

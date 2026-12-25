@@ -153,6 +153,8 @@ pub struct CalendarView {
     column_bounds: Rc<RefCell<Vec<Bounds<Pixels>>>>,
     scroll: ScrollHandle,
     initial_scroll_done: bool,
+    /// The entry the report asked for (`show_entry`), until it is loaded and scrolled to.
+    revealing: Option<String>,
     /// Where the mouse last was during a drag, to redo the drag as the grid auto-scrolls.
     last_drag_pos: Option<Point<Pixels>>,
     /// Scrolls the grid while a drag is held near its top or bottom edge.
@@ -202,6 +204,7 @@ impl CalendarView {
             column_bounds: Rc::default(),
             scroll: ScrollHandle::new(),
             initial_scroll_done: false,
+            revealing: None,
             last_drag_pos: None,
             autoscroll: None,
             _ticker: ticker,
@@ -1254,6 +1257,35 @@ impl CalendarView {
         out
     }
 
+    /// Moves to an entry's day (pressed in the report), selects it and scrolls to it.
+    pub fn show_entry(&mut self, id: &str, start: chrono::DateTime<chrono::Utc>, cx: &mut Context<Self>) {
+        let day = start.with_timezone(&Local).date_naive();
+        // A picker left open belongs to the days shown before.
+        self.close_picker(cx);
+        self.anchor = day;
+        // 「稼働日」 leaves out days off: show the whole week for work on one.
+        let work_days = self.state.read(cx).data.as_ref().map(|d| d.settings.work_days.clone()).unwrap_or_default();
+        if self.day_count == DayCount::Workdays && !visible_days(day, self.day_count, &work_days).contains(&day) {
+            self.day_count = DayCount::Seven;
+        }
+        self.selected = vec![id.to_string()];
+        self.revealing = Some(id.to_string());
+        cx.notify();
+    }
+
+    /// Scrolls to the entry `show_entry` asked for, once it is loaded and the grid has a size.
+    fn reveal_shown_entry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.revealing.clone() else { return };
+        let Some(b) = self.nav_blocks().into_iter().find(|b| b.id == id) else { return };
+        if self.scroll.bounds().size.height <= px(0.) {
+            // The calendar has not been drawn yet: once this frame is, its size is known.
+            cx.on_next_frame(window, |_, _, cx| cx.notify());
+            return;
+        }
+        self.revealing = None;
+        self.reveal(b.start, b.end, cx);
+    }
+
     /// Scrolls just enough for minutes `start`–`end` to be in view.
     fn reveal(&mut self, start: i64, end: i64, cx: &App) {
         let hour_px = self.hour_px(cx);
@@ -1541,6 +1573,7 @@ impl HasDateNav for CalendarView {
             NavEvent::Today => Local::now().date_naive(),
             NavEvent::Pick(d) => d,
         };
+        self.revealing = None;
         cx.notify();
     }
 }
@@ -1558,6 +1591,7 @@ impl Render for CalendarView {
         self.column_bounds.borrow_mut().truncate(days.len());
         self.rendered_days = days.clone();
         self.window = Some(window.window_handle());
+        self.reveal_shown_entry(window, cx);
         let (rendered, ghost) = self.rendered_entries();
         let columns: Vec<AnyElement> = days.iter().enumerate().map(|(i, &d)| self.render_column(i, d, &rendered, ghost.as_deref(), hour_px, cx)).collect();
         let picker_overlay = self.picker.as_ref().zip(self.picker_position(cx)).map(|((p, _), pos)| {

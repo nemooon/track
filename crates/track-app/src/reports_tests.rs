@@ -176,14 +176,229 @@ fn weekly_report_requires_template(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn weekly_copy_button_writes_clipboard(cx: &mut TestAppContext) {
+fn the_copy_button_writes_clipboard(cx: &mut TestAppContext) {
     let (app, cx, _f) = setup(cx);
     // Grouped by tag on screen; the copy is still per project.
     app.update(cx, |a, cx| a.reports.update(cx, |r, cx| r.set_group_by(GroupBy::Tag, cx)));
     wait_io(cx);
-    click(cx, "weekly-copy-totals");
+    click(cx, "copy-totals");
     wait_io(cx);
     assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()), Some("Alpha\t1.5\nプロジェクトなし\t0.5".into()));
+}
+
+/// The month's report on screen.
+fn show_month(app: &gpui::Entity<crate::app::TrackApp>, cx: &mut gpui::VisualTestContext) {
+    app.update(cx, |a, cx| {
+        a.reports.update(cx, |r, cx| {
+            r.range = track_core::model::ReportRange::Month;
+            cx.notify();
+        })
+    });
+    wait_io(cx);
+}
+
+#[gpui::test]
+fn the_output_buttons_are_alike_and_stay_put(cx: &mut TestAppContext) {
+    let (app, cx, _f) = setup(cx);
+    let at = |cx: &mut gpui::VisualTestContext, id: &'static str| cx.debug_bounds(id).unwrap_or_else(|| panic!("{id} not rendered"));
+    let [weekly, copy, output] = ["weekly-open", "copy-totals", "output-open"].map(|id| at(cx, id));
+    assert!(weekly.right() < copy.left() && copy.right() < output.left(), "{weekly:?} {copy:?} {output:?}");
+    for b in [weekly, copy] {
+        assert_eq!((b.top(), b.size.height), (output.top(), output.size.height), "one line, one height");
+    }
+    // 「コピーしました」 is shorter than the label it stands in for.
+    click(cx, "copy-totals");
+    wait_io(cx);
+    assert_eq!(["weekly-open", "copy-totals", "output-open"].map(|id| at(cx, id)), [weekly, copy, output], "nothing moves while it says so");
+    show_month(&app, cx);
+    assert!(cx.debug_bounds("weekly-open").is_none(), "a month has no weekly report");
+    assert_eq!(["copy-totals", "output-open"].map(|id| at(cx, id)), [copy, output], "the same places in the month");
+}
+
+fn clipboard(cx: &mut gpui::VisualTestContext) -> Option<String> {
+    cx.read_from_clipboard().and_then(|c| c.text())
+}
+
+fn copied(app: &gpui::Entity<crate::app::TrackApp>, cx: &mut gpui::VisualTestContext) -> Option<String> {
+    app.read_with(cx, |a, cx| a.reports.read(cx).copied.clone())
+}
+
+#[gpui::test]
+fn the_month_copies_its_totals(cx: &mut TestAppContext) {
+    // The 1st to the 28th are in the month whatever the day; the middle keeps clear of its ends.
+    let mid = chrono::Datelike::with_day(&Local::now().date_naive(), 15).unwrap();
+    let (app, cx, _f) = open_app_db(cx, |db| {
+        insert_entry(db, "a", local(mid, 1, 0), local(mid, 2, 0), Some("p1"), "定例");
+        let other = mid - chrono::Duration::days(8);
+        insert_entry(db, "b", local(other, 1, 0), local(other, 1, 45), Some("p1"), "定例");
+    });
+    cx.simulate_keystrokes("secondary-2");
+    wait_io(cx);
+    show_month(&app, cx);
+    click(cx, "copy-totals");
+    wait_io(cx);
+    assert_eq!(clipboard(cx), Some("Alpha\t1.75".into()), "both weeks");
+}
+
+#[gpui::test]
+fn pressing_a_time_copies_it_and_says_so(cx: &mut TestAppContext) {
+    let (app, cx, _f) = setup(cx);
+    click(cx, "time-p1");
+    assert_eq!((clipboard(cx), copied(&app, cx)), (Some("1.5".into()), Some("time-p1".into())));
+    assert!(app.read_with(cx, |a, cx| a.reports.read(cx).expanded.is_empty()), "the row did not open");
+    click(cx, "time-total");
+    assert_eq!((clipboard(cx), copied(&app, cx)), (Some("2".into()), Some("time-total".into())));
+    // Said for two seconds from the last copy.
+    cx.executor().advance_clock(std::time::Duration::from_millis(1900));
+    assert!(copied(&app, cx).is_some());
+    cx.executor().advance_clock(std::time::Duration::from_millis(200));
+    assert_eq!(copied(&app, cx), None);
+}
+
+#[gpui::test]
+fn an_entrys_time_copies_in_decimal_hours_either_way_it_is_shown(cx: &mut TestAppContext) {
+    let (_app, cx, _f) = setup(cx);
+    click(cx, "duration-hm");
+    click(cx, "row-p1");
+    wait_io(cx);
+    click(cx, "time-p1-e1");
+    assert_eq!(clipboard(cx), Some("0.5".into()));
+    click(cx, "group-same-titles");
+    cx.run_until_parked();
+    click(cx, "time-p1-定例");
+    assert_eq!(clipboard(cx), Some("1.5".into()), "the group's sum");
+}
+
+#[test]
+fn a_share_is_of_the_whole_and_a_little_is_not_nothing() {
+    use crate::reports::share_text;
+    assert_eq!([share_text(30, 120), share_text(120, 120), share_text(0, 120)], ["25%", "100%", "0%"]);
+    assert_eq!([share_text(15, 9600), share_text(48, 9600), share_text(0, 0)], ["<1%", "1%", "0%"]);
+}
+
+#[gpui::test]
+fn long_times_stay_in_their_column(cx: &mut TestAppContext) {
+    let (app, cx, _f) = setup(cx);
+    click(cx, "row-p1");
+    wait_io(cx);
+    click(cx, "duration-hm");
+    let (usual, before) = (cx.debug_bounds("time-column").unwrap(), cx.debug_bounds("time-total").unwrap());
+    app.update(cx, |a, cx| {
+        a.reports.update(cx, |r, cx| {
+            r.data.as_mut().unwrap().total_minutes = 1_234_567 * 60 + 45;
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    let (column, total) = (cx.debug_bounds("time-column").unwrap(), cx.debug_bounds("time-total").unwrap());
+    assert!(column.size.width > usual.size.width, "wider for a long time: {column:?} / {usual:?}");
+    // The cell has 4px around the figure, outside the column's text.
+    let inside = |c: gpui::Bounds<gpui::Pixels>, t: gpui::Bounds<gpui::Pixels>| t.left() + gpui::px(4.) >= c.left() && t.right() - gpui::px(4.) <= c.right();
+    assert!(inside(usual, before) && inside(column, total), "{total:?} in {column:?}");
+    for sel in ["time-p1", "time-p1-e1"] {
+        let time = cx.debug_bounds(sel).unwrap();
+        assert!((time.right() - total.right()).abs() < gpui::px(1.), "every row's times end together: {sel}");
+    }
+}
+
+#[gpui::test]
+fn open_all_looks_at_the_rows_on_screen(cx: &mut TestAppContext) {
+    let (app, cx, _f) = setup(cx);
+    let label = |app: &gpui::Entity<crate::app::TrackApp>, cx: &mut gpui::VisualTestContext| app.read_with(cx, |a, cx| a.reports.read(cx).toggle_all_label());
+    // Left open in another period: nothing on this screen is.
+    app.update(cx, |a, cx| a.reports.update(cx, |r, _| r.expanded.insert("project:p2".into())));
+    assert_eq!(label(&app, cx), "すべて開く");
+    click(cx, "toggle-all");
+    wait_io(cx);
+    assert!(cx.debug_bounds("time-p1-e1").is_some(), "opened, not closed");
+    assert_eq!(label(&app, cx), "すべて閉じる");
+    click(cx, "toggle-all");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("time-p1-e1").is_none());
+}
+
+#[gpui::test]
+fn pressing_an_entrys_row_shows_it_in_the_calendar(cx: &mut TestAppContext) {
+    use crate::app::Page;
+    // Three weeks back, late in the day: neither loaded nor in view.
+    let day = track_core::dates::week_start(Local::now().date_naive()) - chrono::Duration::days(19);
+    let (app, cx, _f) = open_app_db(cx, move |db| {
+        seed_week(db);
+        insert_entry(db, "old", local(day, 22, 0), local(day, 23, 0), Some("p1"), "夜の対応");
+    });
+    app.update(cx, |a, cx| a.calendar.update(cx, |c, cx| c.pin_daytime_scroll(cx)));
+    cx.simulate_keystrokes("secondary-2");
+    app.update(cx, |a, cx| a.reports.update(cx, |r, cx| {
+        r.anchor = day;
+        cx.notify();
+    }));
+    wait_io(cx);
+    click(cx, "row-p1");
+    wait_io(cx);
+    click(cx, "time-p1-old");
+    assert!(app.read_with(cx, |a, _| a.page) == Page::Reports, "its time only copies");
+    click(cx, "row-p1-old");
+    wait_io(cx);
+    let (page, anchor, selected) = app.read_with(cx, |a, cx| (a.page, a.calendar.read(cx).anchor, a.calendar.read(cx).selected.clone()));
+    assert_eq!((page, anchor, selected), (Page::Calendar, day, vec!["old".to_string()]));
+    let (grid, entry) = (cx.debug_bounds("calendar-scroll").unwrap(), cx.debug_bounds("entry-old").expect("the entry is drawn"));
+    assert!(entry.top() >= grid.top() && entry.bottom() <= grid.bottom(), "scrolled to it: {entry:?} in {grid:?}");
+    // The report is as it was left.
+    cx.simulate_keystrokes("secondary-2");
+    wait_io(cx);
+    assert!(cx.debug_bounds("row-p1-old").is_some());
+}
+
+#[gpui::test]
+fn work_on_a_day_off_opens_the_whole_week(cx: &mut TestAppContext) {
+    use crate::core::time::DayCount;
+    // Sunday is not a work day.
+    let sunday = track_core::dates::week_start(Local::now().date_naive());
+    let (app, cx, _f) = open_app_db(cx, move |db| insert_entry(db, "s", local(sunday, 10, 0), local(sunday, 11, 0), Some("p1"), "休日の対応"));
+    assert_eq!(app.read_with(cx, |a, cx| a.calendar.read(cx).day_count), DayCount::Workdays);
+    cx.simulate_keystrokes("secondary-2");
+    wait_io(cx);
+    click(cx, "row-p1");
+    wait_io(cx);
+    click(cx, "row-p1-s");
+    wait_io(cx);
+    assert_eq!(app.read_with(cx, |a, cx| a.calendar.read(cx).day_count), DayCount::Seven);
+    assert!(cx.debug_bounds("entry-s").is_some());
+}
+
+#[gpui::test]
+fn the_report_follows_what_was_changed_in_the_calendar(cx: &mut TestAppContext) {
+    let (app, cx, _f) = setup(cx);
+    cx.simulate_keystrokes("secondary-1");
+    wait_io(cx);
+    app.update_in(cx, |a, window, cx| a.calendar.update(cx, |c, cx| c.delete(&["e2".into()], window, cx)));
+    wait_io(cx);
+    cx.simulate_keystrokes("secondary-2");
+    wait_io(cx);
+    assert_eq!(app.read_with(cx, |a, cx| a.reports.read(cx).data.as_ref().map(|d| d.total_minutes)), Some(60));
+}
+
+#[gpui::test]
+fn only_a_cut_title_tells_itself_in_full(cx: &mut TestAppContext) {
+    let today = Local::now().date_naive();
+    let (_app, cx, _f) = open_app_db(cx, move |db| {
+        insert_entry(db, "short", local(today, 0, 0), local(today, 1, 0), Some("p1"), "定例");
+        insert_entry(db, "long", local(today, 1, 0), local(today, 2, 0), Some("p1"), leak("とても長いタイトル".repeat(30)));
+    });
+    cx.simulate_keystrokes("secondary-2");
+    wait_io(cx);
+    click(cx, "row-p1");
+    wait_io(cx);
+    let hover = |cx: &mut gpui::VisualTestContext, sel: &'static str| {
+        let b = cx.debug_bounds(sel).unwrap_or_else(|| panic!("{sel}"));
+        cx.simulate_mouse_move(gpui::point(gpui::px(2.), gpui::px(2.)), None, Modifiers::none());
+        cx.simulate_mouse_move(b.center(), None, Modifiers::none());
+        cx.executor().advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        cx.debug_bounds("title-tooltip").is_some()
+    };
+    assert!(hover(cx, "title-p1-long"), "all of it");
+    assert!(!hover(cx, "title-p1-short"), "it is already all there");
 }
 
 #[gpui::test]
