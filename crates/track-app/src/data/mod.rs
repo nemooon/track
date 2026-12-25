@@ -55,6 +55,10 @@ pub type DataResult<T> = Result<T, DataError>;
 
 type Job = Box<dyn FnOnce(Result<&mut Db, &DataError>) + Send>;
 
+/// A DB that could not be opened is tried again on a later call (「再試行」), but not for every call
+/// of the same moment: each try may wait for a lock.
+const REOPEN_AFTER: std::time::Duration = std::time::Duration::from_millis(500);
+
 #[derive(Clone)]
 pub struct DataClient {
     tx: mpsc::Sender<Job>,
@@ -100,11 +104,18 @@ impl DataClient {
         std::thread::Builder::new()
             .name("track-db".into())
             .spawn(move || {
+                // The guard's refusal stands; a DB that could not be opened is tried again.
+                let guarded = preset_error.is_some();
                 let mut db: Result<Db, DataError> = match preset_error {
                     Some(e) => Err(e),
                     None => Db::open(&dir).map_err(DataError::from),
                 };
+                let mut tried = std::time::Instant::now();
                 for job in rx {
+                    if db.is_err() && !guarded && tried.elapsed() >= REOPEN_AFTER {
+                        db = Db::open(&dir).map_err(DataError::from);
+                        tried = std::time::Instant::now();
+                    }
                     match &mut db {
                         Ok(db) => job(Ok(db)),
                         Err(e) => job(Err(e)),

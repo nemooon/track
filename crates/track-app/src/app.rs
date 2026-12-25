@@ -904,6 +904,7 @@ impl TrackApp {
                         .child(
                             div()
                                 .id("retry")
+                                .debug_selector(|| "retry".into())
                                 .px_3()
                                 .py_1()
                                 .rounded_md()
